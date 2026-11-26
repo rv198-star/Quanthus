@@ -105,6 +105,11 @@ class SubmitOutcome:
     rule_version: str
     matched_quote_time: datetime | None
     receipt_id: str | None
+    # E7 duplicate-confirm ruling (product adoption 2026-11-27): an idempotent
+    # retry echoes the stored terminal/open state verbatim AND marks the echo
+    # as previously processed, so the operator can tell a replayed answer
+    # from a fresh execution.  First-time admissions always carry False.
+    already_processed: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -117,6 +122,7 @@ class SubmitOutcome:
             "rule_version": self.rule_version,
             "matched_quote_time": None if self.matched_quote_time is None else self.matched_quote_time.isoformat(),
             "receipt_id": self.receipt_id,
+            "already_processed": self.already_processed,
         }
 
 
@@ -435,12 +441,17 @@ class PaperAccount:
             # Idempotent re-submit returns the stored terminal/open state
             # verbatim - a cancelled or expired order must not echo "open"
             # while its row stays terminal (R2 same-id retry consistency).
+            # The echo is explicitly marked as previously processed (E7
+            # duplicate-confirm ruling): the operator can distinguish a
+            # replayed answer from a fresh execution, while no new order,
+            # fill or ledger fact is ever written by the retry itself.
             st = existing.status
             return SubmitOutcome(
                 existing.order_id, st,
                 existing.reject_reason, REJECT.get(existing.reject_reason or "", None),
                 existing.filled_qty, existing.avg_price, existing.rule_version,
                 existing.last_quote_time, existing.receipt_id,
+                already_processed=True,
             )
 
         session = self._quotes.session()
@@ -462,6 +473,24 @@ class PaperAccount:
                 return self._reject(command, "PLAN_NOT_FOUND", None)
             if plan.side != command.side or plan.security_code != command.security_code:
                 return self._reject(command, "ORDER_CONTEXT_MISMATCH", None)
+            # E7 version gates: when the confirm carries the package digest
+            # and/or account revision it was issued against, both are compared
+            # with the currently effective values.  A mismatch means the
+            # operator confirmed against a superseded version - the confirm is
+            # refused before any cash commits, and no order row persists as a
+            # live instruction.  A missing token is the legacy unversioned
+            # confirm (named compatibility gap): it is admitted unchanged and
+            # never claimed to satisfy the version gate.
+            if command.plan_package_digest is not None:
+                version_reader = getattr(self._app, "paper_package_version", None)
+                current = version_reader() if callable(version_reader) else None
+                if current is None or current.get("package_digest") != command.plan_package_digest:
+                    return self._reject_ephemeral(command, "PLAN_VERSION_CHANGED", None)
+            if command.account_revision is not None:
+                version_reader = getattr(self._app, "paper_package_version", None)
+                current = version_reader() if callable(version_reader) else None
+                if current is None or current.get("account_revision") != command.account_revision:
+                    return self._reject_ephemeral(command, "ACCOUNT_VERSION_CHANGED", None)
             # Authoritative parameters come from the live plan, not the client.
             command = OrderCommand(
                 order_id=command.order_id,
@@ -469,6 +498,8 @@ class PaperAccount:
                 security_code=command.security_code,
                 quantity=plan.delta_qty,
                 limit_price=plan.price_cap,
+                plan_package_digest=command.plan_package_digest,
+                account_revision=command.account_revision,
             )
             # Issue #719 R12 / #723 (r2): typed unavailable gates for the
             # pre-open facts this plan's conditions declare apply ONLY to
@@ -555,6 +586,8 @@ class PaperAccount:
         return outcome
 
     def _reject(self, command: OrderCommand, reason: str, quote: Quote | None) -> SubmitOutcome:
+
+
         order = PaperOrder(
             account_id=self._account_id,
             order_id=command.order_id, side=command.side,
@@ -570,6 +603,18 @@ class PaperAccount:
         self._store.insert(order)
         return SubmitOutcome(command.order_id, "rejected", reason, REJECT[reason], 0, None, RULE_VERSION,
                              (quote.quote_time if quote else None), None)
+
+    def _reject_ephemeral(self, command: OrderCommand, reason: str, quote: Quote | None) -> SubmitOutcome:
+        # A pre-commitment refusal whose cause is a property of the submission
+        # instant (E7 version tokens) is NOT stored: nothing was accepted, the
+        # stored book is the record of accepted instructions, and persisting
+        # the refusal would permanently block the operator from refreshing
+        # the version and retrying the same confirm id.  The rejection is
+        # still returned with its typed reason; audit of the attempt lives in
+        # the caller log, while the ledger keeps only committed facts.
+        return SubmitOutcome(command.order_id, "rejected", reason, REJECT[reason], 0, None, RULE_VERSION,
+                             (quote.quote_time if quote else None), None)
+
 
     def _register_order(self, order: PaperOrder) -> str | None:
         """Post the order's opening observation to the shared ledger.

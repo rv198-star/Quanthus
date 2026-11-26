@@ -127,6 +127,7 @@ class PaperService:
         return {"orders": account.orders()}
 
     def submit(self, account_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        revision_raw = body.get("account_revision")
         command = OrderCommand(
             order_id=str(body.get("order_id") or ""),
             side=str(body.get("side") or ""),
@@ -136,6 +137,14 @@ class PaperService:
                 body.get("limit_price")
                 if isinstance(body.get("limit_price"), Decimal)
                 else Decimal(str(body.get("limit_price") or "0"))
+            ),
+            plan_package_digest=(
+                str(body["plan_package_digest"])
+                if body.get("plan_package_digest") is not None
+                else None
+            ),
+            account_revision=(
+                int(revision_raw) if revision_raw is not None else None
             ),
         )
         return self._account(account_id).submit(command).to_dict()

@@ -2471,17 +2471,11 @@ class P12DesktopApplication:
         window has already closed - the order path then refuses rather than
         fill against a stale suggestion.
         """
-        decisions = self._current_decisions()
+        resolved = self._current_visible_package()
+        if resolved is None:
+            return None
+        package, snapshot = resolved
         now = self._now()
-        if not self._visible(decisions, now):
-            return None
-        # A retracted package keeps its filled facts but its unconfirmed plans
-        # can no longer confirm: the order path then refuses with PLAN_NOT_FOUND.
-        is_retracted = getattr(self._decisions, "is_retracted", None)
-        if callable(is_retracted) and is_retracted(decisions.market_date):
-            return None
-        snapshot = self._facts.snapshot(self._context)
-        package = self._publish(decisions, snapshot.history)
         plan = next((p for p in package.plans if p.plan_id == plan_id), None)
         if plan is None or plan.delta_qty <= 0:
             return None
@@ -2497,6 +2491,46 @@ class P12DesktopApplication:
         if remaining <= 0:
             return None
         return dataclasses.replace(plan, delta_qty=remaining)
+
+    def _current_visible_package(self):
+        '''The currently effective published package plus its account snapshot.
+
+        Shared visibility and retraction logic for the confirm path: returns
+        None when the package is not yet visible or has been retracted, so
+        every consumer of the effective package version reads exactly the
+        version the plan resolver admits against.
+        '''
+        decisions = self._current_decisions()
+        now = self._now()
+        if not self._visible(decisions, now):
+            return None
+        # A retracted package keeps its filled facts but its unconfirmed plans
+        # can no longer confirm: the order path then refuses with PLAN_NOT_FOUND.
+        is_retracted = getattr(self._decisions, "is_retracted", None)
+        if callable(is_retracted) and is_retracted(decisions.market_date):
+            return None
+        snapshot = self._facts.snapshot(self._context)
+        return self._publish(decisions, snapshot.history), snapshot
+
+    def paper_package_version(self):
+        '''The version surface of the currently effective package and account.
+
+        The E7 confirm gate compares a caller version tokens against these
+        values: package_digest/package_id/schema_version from the live
+        published package and account_revision from the live account
+        projection.  Returns None when no package is currently effective - the
+        confirm path then refuses rather than compare against anything stale.
+        '''
+        resolved = self._current_visible_package()
+        if resolved is None:
+            return None
+        package, snapshot = resolved
+        return {
+            "package_id": package.package_id,
+            "package_digest": package.digest,
+            "schema_version": package.schema_version,
+            "account_revision": snapshot.projection.revision,
+        }
 
     def preopen_fact_for(self, security_code: str, fact: str):
         """Resolve one pre-open fact for a confirm-the-suggestion check (R12).

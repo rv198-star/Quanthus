@@ -52,6 +52,11 @@ REJECT = {
     "INVALID_ORDER": "order field is invalid",
     "PLAN_NOT_FOUND": "the referenced plan is not currently effective",
     "ORDER_CONTEXT_MISMATCH": "the order disagrees with the plan's side or security",
+    # E7 version gates: a confirm token carries the package digest and/or the
+    # account revision it was issued against; a mismatch means the operator
+    # confirmed against a superseded version and the confirm is refused.
+    "PLAN_VERSION_CHANGED": "the effective package version changed since this confirm was issued",
+    "ACCOUNT_VERSION_CHANGED": "the account revision changed since this confirm was issued",
     # Issue #719 R12: typed unavailable gates for the pre-open facts a plan's
     # conditions may depend on; never inferred from a zero-volume bar, a last
     # price or the prior session state.
@@ -76,6 +81,13 @@ class OrderCommand:
     security_code: str
     quantity: int
     limit_price: Decimal
+    # Optional E7 version tokens: the package digest and account revision the
+    # operator confirmed against.  When present they are authoritative
+    # admission inputs - a changed package or account version refuses the
+    # confirm before any cash commits.  None means the caller did not pin a
+    # version (legacy unversioned confirm, see the named compatibility gap).
+    plan_package_digest: str | None = None
+    account_revision: int | None = None
 
     def validate(self) -> str | None:
         if not isinstance(self.order_id, str) or not self.order_id.strip():

@@ -379,49 +379,179 @@ def test_e7_duplicate_confirm_rejected_per_contract_wording(env):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="E7-VERSION-SEAM-ABSENT: no version token exists on the confirm "
-    "path - neither the order command nor the plan resolution compares the "
-    "package/account version the user confirmed against, so a version-changed "
-    "package cannot be distinguished and refused",
-)
-def test_e7_version_changed_package_refused():
-    """Contract: confirming against a superseded package/account version must
-    refuse.  No version comparison point exists at the confirm seam."""
-    sig = inspect.signature(OrderCommand.__init__)
-    assert any("version" in name for name in sig.parameters), (
-        "no package/account version token exists on the confirm path"
-    )
-
-
-@pytest.mark.xfail(
-    strict=True,
     reason="E7-ADOPTION-GATE-ABSENT: the confirm path resolves plan, window, "
-    "funding and bucket capacity but never consults adoption state; the "
-    "rejection vocabulary carries no adoption/version codes, so an unadopted "
-    "action cannot be refused at the order seam today",
+    "funding, bucket capacity and now package/account versions, but never "
+    "consults adoption state; the rejection vocabulary carries no adoption code, "
+    "so an unadopted action cannot be refused at the order seam today",
 )
 def test_e7_unadopted_action_refused_at_confirm_gate():
-    assert UNIFIED_GATE_VOCABULARY.issubset(set(REJECT)), (
-        "rejection vocabulary has no adoption/version/duplicate-confirm codes: "
-        + str(sorted(UNIFIED_GATE_VOCABULARY - set(REJECT)))
+    adoption_vocabulary = {"ADOPTION_NOT_ADOPTED"}
+    assert adoption_vocabulary.issubset(set(REJECT)), (
+        "rejection vocabulary has no adoption code: "
+        + str(sorted(adoption_vocabulary - set(REJECT)))
     )
 
 
 @pytest.mark.xfail(
     strict=True,
-    reason="E7-UNIFIED-GATE-SEAM-ABSENT: no single implementation point checks "
-    "adoption + package version + account version + window + funding + risk "
-    "together; the existing gates are separate ordered checks (plan "
-    "resolution, funding, band, session) inside PaperAccount.submit",
+    reason="E7-UNIFIED-GATE-SEAM-ABSENT: package/account version, window, "
+    "funding and bucket capacity are checked in one ordered confirm path, "
+    "but adoption and risk are not consulted at the seam; there is no single "
+    "six-facet implementation point and legacy tokenless confirms stay unversioned",
 )
 def test_e7_unified_preconfirmation_checkpoint_exists():
     import quanthus.p12_paper.application as paper_app
 
     source = inspect.getsource(paper_app.PaperAccount.submit)
     adoption_checked = "adoption" in source or "missing_for_action" in source
-    version_checked = "version_token" in source or "package_version" in source
-    assert adoption_checked and version_checked, (
-        "submit() contains no adoption or package-version check: the unified "
-        "pre-confirmation checkpoint is not implemented at one seam"
+    risk_checked = "risk_check" in source
+    assert adoption_checked and risk_checked, (
+        "submit() checks versions/window/funding but not adoption and risk: "
+        "the unified six-facet pre-confirmation checkpoint is absent"
     )
+
+
+# ---------------------------------------------------------------------------
+# round e7-confirm-receipt-dev1-succ6-r1 additions
+# ---------------------------------------------------------------------------
+
+
+def _versioned_confirm(account, app, qty=400, cap="12.40", order_id=CONFIRM_ID,
+                       digest="USE_CURRENT", revision="USE_CURRENT"):
+    version = app.paper_package_version()
+    return account.submit(
+        OrderCommand(
+            order_id, "buy", "600000", qty, Decimal(cap),
+            plan_package_digest=(
+                version["package_digest"] if digest == "USE_CURRENT" else digest
+            ),
+            account_revision=(
+                version["account_revision"] if revision == "USE_CURRENT" else revision
+            ),
+        )
+    )
+
+
+def test_e7_retry_echo_marks_already_processed_and_replays_receipt(env):
+    """Product adoption 2026-11-27: a retry of the same accepted confirm
+    returns the stored terminal state and the original receipt, explicitly
+    marked as previously processed; order, fill and ledger each happen once."""
+    account, app, box, qbox, now = env
+    first = _confirm(account)
+    assert first.status == "filled"
+    assert first.already_processed is False
+    first_dict = first.to_dict()
+    assert first_dict["already_processed"] is False
+
+    retry = _confirm(account)
+    assert retry.already_processed is True
+    assert retry.status == first.status == "filled"
+    assert retry.receipt_id == first.receipt_id
+    assert retry.filled_qty == first.filled_qty == 400
+    assert retry.avg_price == first.avg_price
+    assert retry.rule_version == first.rule_version
+    retry_dict = retry.to_dict()
+    assert retry_dict["already_processed"] is True
+    assert retry_dict["receipt_id"] == first_dict["receipt_id"]
+
+    # a third retry is still the same replayed answer
+    third = _confirm(account)
+    assert third.already_processed is True
+    assert third.receipt_id == first.receipt_id
+
+    # ledger exactly once: one fill, one order row, position unchanged
+    reports = [r for r in app.paper_history().reports if getattr(r, "order_id", None) == CONFIRM_ID]
+    assert len(reports) == 1
+    assert len(account.orders()) == 1
+    assert app.paper_projection().quantity("600000") == 400
+
+
+def test_e7_version_rejection_is_ephemeral_and_retryable(env):
+    """A version-mismatch refusal is a property of the submission instant,
+    not an accepted instruction: it stores no order row, so refreshing the
+    token and retrying the same confirm id succeeds.  (Ledger persistence
+    starts at acceptance; persisted terminal states still echo with the
+    already-processed marker.)"""
+    account, app, box, qbox, now = env
+    out = _versioned_confirm(account, app, digest="sha256:" + "0" * 64)
+    assert out.status == "rejected" and out.reason_code == "PLAN_VERSION_CHANGED"
+    assert out.already_processed is False
+    assert account.orders() == []  # nothing persisted
+    retry = _versioned_confirm(account, app)  # fresh correct tokens
+    assert retry.status in ("filled", "open")
+    assert retry.already_processed is False
+    assert len(account.orders()) == 1
+
+
+def test_e7_correct_version_tokens_pass(env):
+    """A confirm carrying the currently effective package digest and account
+    revision passes the version gates and fills normally."""
+    account, app, box, qbox, now = env
+    version = app.paper_package_version()
+    assert version["package_digest"].startswith("sha256:")
+    out = _versioned_confirm(account, app)
+    assert out.status == "filled"
+    assert app.paper_projection().quantity("600000") == 400
+
+
+def test_e7_wrong_package_digest_rejected(env):
+    """A confirm issued against a superseded package digest is refused
+    before any cash commits; nothing fills."""
+    account, app, box, qbox, now = env
+    out = _versioned_confirm(account, app, digest="sha256:" + "f" * 64)
+    assert out.status == "rejected"
+    assert out.reason_code == "PLAN_VERSION_CHANGED"
+    assert app.paper_projection().quantity("600000") == 0
+    assert Decimal(account.account_view()["cash_held_open_buys"]) == Decimal("0.00")
+
+
+def test_e7_wrong_account_revision_rejected(env):
+    """A confirm issued against a stale account revision is refused with the
+    typed account-version reason."""
+    account, app, box, qbox, now = env
+    current = app.paper_package_version()["account_revision"]
+    out = _versioned_confirm(account, app, revision=current + 7)
+    assert out.status == "rejected"
+    assert out.reason_code == "ACCOUNT_VERSION_CHANGED"
+    assert app.paper_projection().quantity("600000") == 0
+
+
+def test_e7_revision_stale_after_intervening_fill_rejected(env):
+    """Account version moves with the ledger: a revision captured before an
+    intervening self-directed fill no longer matches, so the confirm is
+    refused; re-reading the version and confirming afresh passes."""
+    account, app, box, qbox, now = env
+    stale = app.paper_package_version()
+    direct = account.submit(OrderCommand("sd1", "buy", "600000", 100, Decimal("12.40")))
+    assert direct.status == "filled"
+    fresh = app.paper_package_version()
+    assert fresh["account_revision"] != stale["account_revision"]
+    out = _versioned_confirm(account, app, revision=stale["account_revision"])
+    assert out.status == "rejected"
+    assert out.reason_code == "ACCOUNT_VERSION_CHANGED"
+    # confirming against the fresh version passes with the recomputed delta
+    out2 = _versioned_confirm(account, app)
+    assert out2.status in ("filled", "open")
+    assert account.order(CONFIRM_ID)["quantity"] == 300
+
+
+def test_e7_version_vocabulary_present():
+    """The rejection vocabulary now carries both typed version codes."""
+    assert "PLAN_VERSION_CHANGED" in REJECT
+    assert "ACCOUNT_VERSION_CHANGED" in REJECT
+
+
+def test_e7_legacy_tokenless_confirm_compatibility_documented(env):
+    """CURRENT-STATE COMPATIBILITY RECORD, not version-gate satisfaction: a
+    confirm carrying no version tokens is still admitted in the paper-desk
+    slice for client compatibility.  This case documents that the legacy
+    path bypasses version pinning; making tokens mandatory is part of the
+    named unified-gate gap and must not be claimed as satisfied here."""
+    account, app, box, qbox, now = env
+    command = OrderCommand(CONFIRM_ID, "buy", "600000", 400, Decimal("12.40"))
+    assert command.plan_package_digest is None
+    assert command.account_revision is None
+    out = account.submit(command)
+    assert out.status in ("filled", "open")
+    assert account.order(CONFIRM_ID) is not None
 

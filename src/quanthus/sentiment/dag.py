@@ -380,13 +380,12 @@ def _revision_relation(incoming: SourceClock, observed: SourceClock) -> int | No
 
 def _select_disclosure_version(
     rows: list[Disclosure],
-    observed: SourceClock | None,
+    observed: tuple[SourceClock, ...],
 ) -> Disclosure | None:
     # Require one version to outrank every contender. Never use the text of an ID
     # to order distinct revisions. Repeated copies use the earliest eligible receipt.
     clocks = {row.clock for row in rows}
-    if observed is not None:
-        clocks.add(observed)
+    clocks.update(observed)
     best = [
         row
         for row in rows
@@ -451,6 +450,37 @@ def _news_cases(
     return tuple(cases)
 
 
+def _known_disclosure_clocks(finding: DisclosureFinding) -> tuple[SourceClock, ...]:
+    if finding.pending_review is None or finding.pending_review.clock == finding.clock:
+        return (finding.clock,)
+    return (finding.clock, finding.pending_review.clock)
+
+
+def _carry_disclosure_order_evidence(
+    prior: Receipt | None,
+    known: dict[_DisclosureKey, DisclosureFinding],
+) -> list[DisclosureOrderEvidence]:
+    if prior is None:
+        return []
+    carried = []
+    for entry in prior.disclosure_order_evidence:
+        observed, proof = entry.observed_clock, entry.order_clock
+        finding = known.get((entry.security, observed.source_id, entry.item_id))
+        if (
+            finding is not None
+            and observed in _known_disclosure_clocks(finding)
+            and proof.source_id == observed.source_id
+            and proof.revision == observed.revision
+            and proof.revision_order is not None
+            and aware(entry.checked_at)
+            and entry.checked_at <= prior.cutoff
+            and observed.check(entry.checked_at) is None
+            and proof.check(entry.checked_at) is None
+        ):
+            carried.append(entry)
+    return list(dict.fromkeys(carried))
+
+
 def _disclosure_cases(
     inp: TriggerInput,
     policy: Policy,
@@ -479,52 +509,62 @@ def _disclosure_cases(
         key = (row.security, row.clock.source_id, row.item_id)
         qualified.setdefault(key, []).append(row)
 
+    carried_clocks: dict[tuple[_DisclosureKey, SourceClock], set[SourceClock]] = {}
+    for entry in order_evidence:
+        key = (entry.security, entry.observed_clock.source_id, entry.item_id)
+        carried_clocks.setdefault((key, entry.observed_clock), set()).add(entry.order_clock)
+
     cases = []
     latest = {}
     for key, rows in sorted(qualified.items()):
         previous = known.get(key)
         attempt = previous.pending_review if previous else None
-        observed = attempt.clock if attempt else previous.clock if previous else None
-        comparison_clock = observed
-        order_clocks: set[SourceClock] = set()
+        observed = _known_disclosure_clocks(previous) if previous else ()
+        seen_revisions = {clock.revision for clock in observed}
+        needs_order = any(
+            row.clock.revision not in seen_revisions and row.clock.revision_order is not None
+            for row in rows
+        )
+        comparisons = []
+        possible_enrichments = []
+        order_clocks = set(observed)
         contradictory_order = False
-        if observed is not None:
-            order_clocks = {
+        for clock in observed:
+            supplied = {
                 row.clock
                 for row in rows
-                if row.clock.revision == observed.revision and row.clock.revision_order is not None
+                if row.clock.revision == clock.revision and row.clock.revision_order is not None
             }
-            if observed.revision_order is not None:
-                order_clocks.add(observed)
-            contradictory_order = len({clock.revision_order for clock in order_clocks}) > 1
-            needs_order = any(
-                row.clock.revision != observed.revision and row.clock.revision_order is not None
-                for row in rows
-            )
-            if (
-                observed.revision_order is None
-                and needs_order
-                and order_clocks
-                and not contradictory_order
-            ):
-                proof = min(order_clocks, key=lambda clock: (clock.received_at, digest(clock)))
-                # Use only the ordinal from this round. The prior finding retains its actual clocks.
-                comparison_clock = replace(observed, revision_order=proof.revision_order)
-                order_evidence.append(
-                    DisclosureOrderEvidence(key[0], key[2], inp.cutoff, observed, proof)
-                )
+            supplied.update(carried_clocks.get((key, clock), ()))
+            order_clocks.update(supplied)
+            if clock.revision_order is not None:
+                supplied.add(clock)
+            orders = {proof.revision_order for proof in supplied}
+            contradictory_order |= len(orders) > 1
+            if clock.revision_order is None and len(orders) == 1 and needs_order:
+                proof = min(supplied, key=lambda item: (item.received_at, digest(item)))
+                comparisons.append(replace(clock, revision_order=proof.revision_order))
+                if (key, clock) not in carried_clocks:
+                    possible_enrichments.append(
+                        DisclosureOrderEvidence(key[0], key[2], inp.cutoff, clock, proof)
+                    )
+            else:
+                comparisons.append(clock)
 
+        if not contradictory_order:
+            order_evidence.extend(possible_enrichments)
         candidates = []
         for row in rows:
-            relation = _revision_relation(row.clock, comparison_clock) if comparison_clock else 1
             retry = (
-                relation == 0
-                and inp.trigger is Trigger.OVERNIGHT
+                inp.trigger is Trigger.OVERNIGHT
                 and attempt is not None
                 and row.clock == attempt.clock
                 and _retryable(attempt.reason)
             )
-            if relation in (0, -1) and not retry:
+            # An effective-version resend remains a resend even with a newer review pending.
+            if row.clock.revision in seen_revisions and not retry:
+                continue
+            if any(_revision_relation(row.clock, clock) == -1 for clock in comparisons):
                 continue
             if inp.trigger is Trigger.PREOPEN and prior_cutoff is not None:
                 visible_at = max(
@@ -536,13 +576,11 @@ def _disclosure_cases(
         if not contradictory_order:
             if not candidates:
                 continue
-            selected = _select_disclosure_version(candidates, comparison_clock)
+            selected = _select_disclosure_version(candidates, tuple(comparisons))
             if selected is not None:
                 latest[key] = selected
                 continue
         clocks = {candidate.clock for candidate in candidates} | order_clocks
-        if observed is not None:
-            clocks.add(observed)
         issues.add((key[0].security_id, _VERSION_CONFLICT))
         conflicts.append(
             DisclosureVersionConflict(key[0], key[2], inp.cutoff, tuple(sorted(clocks, key=digest)))
@@ -816,7 +854,7 @@ def run_trigger(
     sectors = prior.sectors if preopen and prior else ()
     news_cases = () if preopen else _news_cases(inp, policy, fingerprints, issues, events)
     version_conflicts: list[DisclosureVersionConflict] = []
-    order_evidence: list[DisclosureOrderEvidence] = []
+    order_evidence = _carry_disclosure_order_evidence(prior, disclosures)
     individual_cases = _disclosure_cases(
         inp,
         policy,

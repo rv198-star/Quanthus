@@ -314,3 +314,171 @@ def test_v06_order_enrichment_does_not_reclock_retained_hazard(
     (evidence,) = pre.disclosure_order_evidence
     assert evidence.checked_at == source_clock.received_at == pre.cutoff
     assert evidence.order_clock == source_clock
+
+
+@pytest.mark.parametrize("resend_proof", [False, True])
+def test_r5_preopen_uses_overnight_order_for_late_older_revision(
+    batch,
+    envelope,
+    keys,
+    policy,
+    resend_proof,
+):
+    active, original = notice_chain(batch, envelope, keys[0], policy, hard=True)
+    (prior_finding,) = original.disclosures
+    before_night = original.cutoff - timedelta(minutes=2)
+    proof = replace(
+        active,
+        clock=replace(
+            active.clock,
+            received_at=before_night - timedelta(minutes=3),
+            revision_order=10,
+        ),
+    )
+    stale = revision(active, order=9)
+    stale = replace(stale, clock=replace(stale.clock, received_at=before_night))
+
+    # Replay 06:30 from its warmup receipt to establish the source fact on that cut.
+    warm = run_trigger(
+        trigger_input(batch, envelope, Trigger.WARMUP, disclosures=(active,)),
+        policy,
+    )
+    night = run_trigger(
+        trigger_input(batch, envelope, Trigger.OVERNIGHT, disclosures=(stale, proof)),
+        policy,
+        prior=warm,
+    )
+    assert night.disclosures == (prior_finding,)
+    (evidence,) = night.disclosure_order_evidence
+    assert evidence.observed_clock == active.clock and evidence.order_clock == proof.clock
+    assert evidence.checked_at == night.cutoff
+
+    rows = (stale, proof) if resend_proof else (stale,)
+    pre = check_preopen(batch, envelope, policy, night, *rows)
+    assert pre.parent_digest == night.sha256
+    assert pre.disclosures == night.disclosures and not pre.delta_disclosures
+    assert pre.disclosure_order_evidence == (evidence,)
+    assert pre.coverage == "COMPLETE" and not pre.issues
+    assert project_facts(pre, envelope)[0].veto_reason == "STATUTORY_HARD_HAZARD"
+
+
+@pytest.mark.parametrize("bad_proof", ["checked_after_parent", "seen_after_parent", "other_item"])
+def test_r5_overnight_evidence_must_be_eligible_on_its_own_cut(
+    batch,
+    envelope,
+    keys,
+    policy,
+    bad_proof,
+):
+    from quanthus.sentiment.dag import DisclosureOrderEvidence
+
+    active, night = notice_chain(batch, envelope, keys[0], policy, hard=True)
+    observed = active.clock
+    future = night.cutoff + timedelta(seconds=1)
+    proof_clock = replace(observed, revision_order=10)
+    checked_at = night.cutoff
+    item_id = active.item_id
+    if bad_proof == "checked_after_parent":
+        checked_at = future
+    elif bad_proof == "seen_after_parent":
+        proof_clock = replace(proof_clock, received_at=future)
+    elif bad_proof == "other_item":
+        item_id = "another-disclosure"
+    night = replace(
+        night,
+        disclosure_order_evidence=(
+            DisclosureOrderEvidence(keys[0], item_id, checked_at, observed, proof_clock),
+        ),
+    )
+    new = revision(active, order=11, hard=False)
+    pre = check_preopen(batch, envelope, policy, night, new)
+    assert pre.disclosures == night.disclosures and pre.disclosures[0].proposed_entry_veto
+    assert pre.coverage == "PARTIAL_COVERAGE"
+    assert not pre.disclosure_order_evidence
+    assert (keys[0].security_id, "DISCLOSURE_VERSION_CONFLICT") in pre.issues
+
+
+@pytest.mark.parametrize("resend_order", [None, 10, 12])
+def test_r5_effective_resend_preserves_newer_review_for_held_and_pending_sell(
+    batch,
+    keys,
+    bridges,
+    policy,
+    resend_order,
+):
+    key = keys[0]
+    envelope = build_watch_envelope(
+        batch,
+        (),
+        (AccountState(key, "held"), AccountState(key, "pending_sell")),
+        bridges,
+    )
+    active, _ = notice_chain(batch, envelope, key, policy, order=10, hard=True)
+    warm = run_trigger(
+        trigger_input(batch, envelope, Trigger.WARMUP, disclosures=(active,)),
+        policy,
+    )
+    pending = revision(active, order=11, delta=10, hard=False)
+    night = run_trigger(
+        trigger_input(batch, envelope, Trigger.OVERNIGHT, disclosures=(pending,)),
+        policy,
+        prior=warm,
+    )
+    (prior,) = night.disclosures
+    assert prior.pending_review.clock == pending.clock
+    assert prior.evaluated_at == warm.cutoff
+    resend = replace(
+        active,
+        clock=replace(
+            active.clock,
+            revision_order=resend_order,
+            received_at=cutoff(batch, Trigger.PREOPEN) - timedelta(minutes=1),
+        ),
+    )
+    result = check_preopen(batch, envelope, policy, night, resend)
+    assert result.disclosures == (prior,) and not result.delta_disclosures
+    assert prior.position_states == ("held", "pending_sell") and not prior.proposed_entry_veto
+    assert project_facts(result, envelope)[0].veto_reason is None
+    assert result.coverage == "PARTIAL_COVERAGE"
+    if resend_order == 12:
+        assert result.issues == ((key.security_id, "DISCLOSURE_VERSION_CONFLICT"),)
+        assert {active.clock, pending.clock, resend.clock} <= set(
+            result.disclosure_version_conflicts[0].clocks
+        )
+    else:
+        assert not result.issues and not result.disclosure_version_conflicts
+
+
+def test_r5_qualified_new_revision_replaces_effective_and_pending_pair(
+    batch,
+    envelope,
+    keys,
+    policy,
+):
+    active, _ = notice_chain(batch, envelope, keys[0], policy, order=10, hard=True)
+    warm = run_trigger(
+        trigger_input(batch, envelope, Trigger.WARMUP, disclosures=(active,)),
+        policy,
+    )
+    pending = revision(active, order=11, delta=1, hard=False)
+    night = run_trigger(
+        trigger_input(batch, envelope, Trigger.OVERNIGHT, disclosures=(pending,)),
+        policy,
+        prior=warm,
+    )
+    assert night.disclosures[0].pending_review.clock == pending.clock
+    newer = replace(
+        revision(active, order=12),
+        clock=replace(
+            active.clock,
+            revision="third",
+            revision_order=12,
+            received_at=cutoff(batch, Trigger.PREOPEN),
+        ),
+    )
+    resend = replace(active, clock=replace(active.clock, revision_order=None))
+    pre = check_preopen(batch, envelope, policy, night, resend, newer)
+    (effective,) = pre.disclosures
+    assert effective.clock == newer.clock and effective.evaluated_at == pre.cutoff
+    assert effective.pending_review is None and effective.proposed_entry_veto
+    assert pre.delta_disclosures == (effective,)

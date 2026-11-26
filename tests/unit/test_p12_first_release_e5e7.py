@@ -1,0 +1,427 @@
+"""P12 first-release acceptance cases: E5 use-adoption and E7 confirm gate.
+
+Round first-release-prep-dev1-succ5-r1.  These cases pin the current tree's
+executable behaviour against the E5/E7 contract in issue #723 and the D1-B
+runtime sheet.  Branches whose implementation seam does not yet exist are
+recorded as strict xfail with a named gap - they are evidence of the missing
+seam, not a pass.  Nothing here claims first-release acceptance: same-tree
+final acceptance still waits for the combined tree and the P11 signed scope.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from quanthus.p12_paper.application import PaperAccount, PaperOrderStore
+from quanthus.p12_paper.exec_rule import REJECT, OrderCommand
+from quanthus.p12_paper.quotes import SHANGHAI, Quote, QuoteService
+from quanthus.platform.adapters.p12_synthetic_fixture import load_synthetic_fixture
+from quanthus.platform.p12.assembly import synthetic_applications
+from quanthus.policy import find_project_root
+from quanthus.product_daily.application.desktop.policy import AdoptionBinding, DesktopPolicyBundle
+from quanthus.product_daily.contracts import ProductDailyError
+from quanthus.product_daily.recommendation.paper_replay_use import (
+    activate_use_receipt,
+    load_use_receipt,
+    load_use_receipt_file,
+)
+from quanthus.shared.fact_contracts import FactError
+
+FIXTURE = find_project_root() / "config/p12/synthetic-desktop.v1.json"
+PROD_USE_RECEIPT = (
+    find_project_root()
+    / "config/research/r11/d1b-20261124/personal-paper-replay-use-receipt.v1.json"
+)
+PLAN_ID = "plan-OPP-SYN-600000-2026-11-18"
+CONFIRM_ID = f"plan:{PLAN_ID}"
+
+# Rejection vocabulary the unified E7 confirm gate must be able to emit once
+# adoption / package-version / account-version checks exist at one seam.
+UNIFIED_GATE_VOCABULARY = {
+    "ADOPTION_NOT_ADOPTED",
+    "PLAN_VERSION_CHANGED",
+    "ACCOUNT_VERSION_CHANGED",
+    "DUPLICATE_CONFIRM",
+}
+
+
+def _clock(box):
+    return lambda: box[0].astimezone(SHANGHAI)
+
+
+def _quote(price, moment, prev="12.00"):
+    # prev=12.00 keeps the +/-10% band (10.80-13.20) wide enough for the
+    # fixture plan's server-side price cap of 12.40.
+    return Quote(
+        security_code="600000", security_name="浦发银行", exchange="上交所",
+        status="live", last_price=Decimal(price), previous_close=Decimal(prev),
+        open=Decimal("11.90"), high=Decimal("12.10"), low=Decimal("11.80"),
+        volume_lots=900000, quote_time=moment, received_at=moment,
+        source="tencent", market_state="trading", stale=False,
+    )
+
+
+class _StubFetcher:
+    def fetch_raw(self, code):
+        return None, None
+
+
+def _quotes(now, box):
+    svc = QuoteService(now=now, fetcher=_StubFetcher())
+    svc.quote = lambda code: box[0]
+    return svc
+
+
+@pytest.fixture()
+def env(tmp_path):
+    """Real synthetic desktop app (fixture plan 600000 target/delta 400)."""
+    box = [datetime(2026, 11, 19, 14, 0, 0, tzinfo=SHANGHAI)]
+    now = _clock(box)
+    fixture = load_synthetic_fixture(FIXTURE)
+    apps = synthetic_applications(state_dir=tmp_path / "st", fixture=fixture, clock=now)
+    qbox = [_quote("11.60", box[0])]
+    store = PaperOrderStore(tmp_path / "paper.sqlite", clock=now)
+    app = apps["SYN-P12-A"]
+    account = PaperAccount(app=app, store=store, quotes=_quotes(now, qbox), now=now)
+    return account, app, box, qbox, now
+
+
+# ---------------------------------------------------------------------------
+# E5 use-adoption (forged / expired / unadopted / registry contract shape)
+# ---------------------------------------------------------------------------
+
+
+def _receipt(**over):
+    doc = json.loads(PROD_USE_RECEIPT.read_text())
+    doc["adoption_state"] = "adopted"
+    doc["replay_scope"]["open_sessions_manifest_sha256"] = "sha256:" + "a" * 64
+    doc["replay_scope"]["protected_exclusions_manifest_sha256"] = "sha256:" + "b" * 64
+    doc["source_binding"]["member_set_sha256"] = "sha256:" + "c" * 64
+    doc["rule_binding"].update(
+        code_commit="abc123",
+        code_tree="def456",
+        rule_card_sha256="sha256:" + "d" * 64,
+        expert_topology_sha256="sha256:" + "e" * 64,
+        feature_registry_sha256="sha256:" + "f" * 64,
+    )
+    doc["consumer_binding"].update(
+        source_commit="aaa", source_tree="bbb", pin_sha256="sha256:" + "9" * 64
+    )
+    doc["execution_binding"]["new_entry"] = "execute"
+    doc["execution_binding"]["holding"] = "execute"
+    doc.update(over)
+    return doc
+
+
+def _expected(doc):
+    return {
+        "expected_source": doc["source_binding"],
+        "expected_rule": doc["rule_binding"],
+        "expected_consumer": doc["consumer_binding"],
+        "expected_execution": {
+            k: v
+            for k, v in doc["execution_binding"].items()
+            if k in ("ledger_namespace_rule", "model_id", "model_version", "logical_clock_separate_from_actual_time")
+        },
+        "expected_scope": {
+            k: doc["replay_scope"][k]
+            for k in (
+                "market_date_from", "market_date_through", "daily_bar_context_sessions",
+                "open_sessions_manifest_sha256", "protected_exclusions_manifest_sha256",
+            )
+        },
+        "expected_replay_run": {
+            k: doc["replay_run"][k] for k in ("scenario_id", "account_id", "ledger_namespace")
+        } if "replay_run" in doc else {"scenario_id": "paper-replay-202610",
+                                       "account_id": "replay-paper-202610",
+                                       "ledger_namespace": "historical-replay:paper-replay-202610"},
+    }
+
+
+def test_e5_forged_receipt_refused_by_pin_mismatch():
+    """A forged receipt is one that claims adoption with attacker-controlled
+    pins: activation against the independently verified pin set refuses it."""
+    forged = _receipt()
+    forged["rule_binding"]["rule_card_sha256"] = "sha256:" + "0" * 64
+    forged["consumer_binding"]["pin_sha256"] = "sha256:" + "0" * 64
+    expected = _expected(_receipt())
+    with pytest.raises(ProductDailyError) as err:
+        activate_use_receipt(forged, **expected)
+    assert "pin_mismatch" in str(err.value)
+
+
+def test_e5_forged_adoption_upgrade_of_proposed_receipt_refused():
+    """Re-signing the real proposed production receipt as adopted still
+    refuses: its required pins stay null, and null pins fail closed."""
+    doc = json.loads(PROD_USE_RECEIPT.read_text())
+    doc["adoption_state"] = "adopted"
+    with pytest.raises(ProductDailyError) as err:
+        load_use_receipt(doc)
+    assert "pin_missing" in str(err.value)
+
+
+def test_e5_proposed_production_receipt_not_activatable_as_is():
+    """Current-state evidence: the shipped production use receipt is proposed
+    with null pins, so it cannot activate anything today."""
+    with pytest.raises(ProductDailyError):
+        load_use_receipt_file(PROD_USE_RECEIPT)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="E5-EXPIRY-SEAM-ABSENT: the v1 use-receipt schema has no validity "
+    "window (not_before/not_after); an expired receipt is indistinguishable "
+    "from a live one, so time-based refusal cannot be enforced by the loader",
+)
+def test_e5_expired_receipt_refused():
+    """Contract: an expired use receipt must refuse activation.  The schema
+    carries no expiry field; this case fails until the versioned schema and
+    loader gain a checked validity window."""
+    doc = _receipt()
+    assert "not_after" in doc, "no validity-window field exists in the v1 schema"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="E5-REGISTRY-STATIC-WIRING: the adoption registry is static policy "
+    "wiring (policy.py ACTION_BINDINGS); no loader derives bindings from the "
+    "P11 use receipt plus P12 config as issue #723 requires",
+)
+def test_e5_adoption_registry_derives_from_use_receipt():
+    """Contract: the adoption registry reads from P11 use receipts + P12
+    config.  No such derivation seam exists; the registry is hand-wired."""
+    import quanthus.product_daily.application.desktop.policy as policy_mod
+
+    builder = getattr(policy_mod, "adoption_registry_from_use_receipt", None)
+    assert callable(builder), "no receipt-driven registry builder exists"
+
+
+def test_e5_unadopted_actions_surface_as_display_only_blockers():
+    """Positive contract shape: unadopted bindings block their mode's actions
+    (the workbench layer renders them display-only via missing_for_action)."""
+    fixture = load_synthetic_fixture(FIXTURE)
+    missing_simulation = fixture.policy.missing_for_action("simulation")
+    assert missing_simulation == ("A01", "A02", "A03", "A04", "A05", "A06")
+    # Synthetic mode admits configured bindings; formal/simulation modes do not.
+    assert fixture.policy.missing_for_action("synthetic") == ()
+    unadopted = [b for b in fixture.policy.adoption if b.mode == "simulation"]
+    assert unadopted and all(not b.admits_action("simulation") for b in unadopted)
+
+
+def test_e5_adopted_binding_constructor_requires_digest_and_no_gaps():
+    """The binding model enforces the E5 adoption invariant at construction:
+    an adopted status with a missing digest or open gaps is invalid policy."""
+    base = dict(
+        binding_id="A01", title="t", consumer="c", mode="simulation",
+        version="v1", digest="sha256:" + "1" * 64, source_ref="s",
+        allowed_uses=(), dependencies=(), status="adopted",
+        missing_fields=(), owner="o", acceptance_ref=None,
+    )
+    AdoptionBinding(**base)  # well-formed adopted binding constructs
+    with pytest.raises(FactError):
+        AdoptionBinding(**{**base, "digest": None})
+    with pytest.raises(FactError):
+        AdoptionBinding(**{**base, "missing_fields": ("rule_card",)})
+
+
+# ---------------------------------------------------------------------------
+# E7 confirm gate
+# ---------------------------------------------------------------------------
+
+
+def _confirm(account, qty=400, cap="12.40", order_id=CONFIRM_ID):
+    return account.submit(
+        OrderCommand(order_id, "buy", "600000", qty, Decimal(cap))
+    )
+
+
+def test_e7_confirm_before_window_refused(env):
+    account, app, box, qbox, now = env
+    box[0] = datetime(2026, 11, 19, 9, 20, 0, tzinfo=SHANGHAI)  # before 09:30 eligible
+    qbox[0] = _quote("11.60", box[0])
+    out = _confirm(account)
+    assert out.status == "rejected" and out.reason_code == "PLAN_NOT_FOUND"
+
+
+def test_e7_confirm_after_window_expiry_refused(env):
+    account, app, box, qbox, now = env
+    box[0] = datetime(2026, 11, 19, 15, 1, 0, tzinfo=SHANGHAI)  # after 15:00 expiry
+    qbox[0] = _quote("11.60", box[0])
+    out = _confirm(account)
+    assert out.status == "rejected" and out.reason_code == "PLAN_NOT_FOUND"
+
+
+def test_e7_oversize_client_quantity_rewritten_to_plan_delta(env):
+    """The server-side plan delta is authoritative: an inflated client
+    quantity never enters the book; the order carries the plan's delta."""
+    account, app, box, qbox, now = env
+    out = _confirm(account, qty=40000)
+    assert out.status in ("filled", "open")
+    stored = account.order(CONFIRM_ID)
+    assert stored["quantity"] == 400  # plan delta, not the client echo
+    assert stored["limit_price"] == "12.40"  # plan price cap, not client price
+
+
+def test_e7_spent_plan_refuses_reconfirm(env):
+    """After the confirm fill reaches the plan target, the remaining
+    executable delta is zero: the resolver withdraws the plan, so nothing
+    executable remains behind any repeated confirm."""
+    account, app, box, qbox, now = env
+    out = _confirm(account)
+    assert out.status == "filled"
+    assert app.paper_projection().quantity("600000") == 400
+    assert app.paper_current_plan(PLAN_ID) is None
+
+
+def test_e7_position_at_target_refuses_confirm(env):
+    """Oversize protection at the resolver: an account already holding the
+    plan target quantity has zero remaining delta, so the plan is not
+    visible and the confirm refuses before any cash commits."""
+    account, app, box, qbox, now = env
+    direct = account.submit(OrderCommand("sd1", "buy", "600000", 400, Decimal("12.40")))
+    assert direct.status == "filled"
+    assert app.paper_projection().quantity("600000") == 400
+    out = _confirm(account)
+    assert out.status == "rejected" and out.reason_code == "PLAN_NOT_FOUND"
+
+
+def test_e7_remaining_delta_recomputed_against_position(env):
+    """A partial position shrinks the confirmable delta: target 400 with 100
+    already held leaves 300, and the confirm order carries exactly 300."""
+    account, app, box, qbox, now = env
+    direct = account.submit(OrderCommand("sd1", "buy", "600000", 100, Decimal("12.40")))
+    assert direct.status == "filled"
+    out = _confirm(account)
+    assert out.status in ("filled", "open")
+    stored = account.order(CONFIRM_ID)
+    assert stored["quantity"] == 300
+
+
+def test_e7_fill_carries_suggestion_id_backlink(env):
+    """A fill from a plan confirm posts an ExecutionReport whose suggestion_id
+    links back to the published plan that authorized it."""
+    account, app, box, qbox, now = env
+    out = _confirm(account)
+    assert out.status == "filled"
+    reports = list(app.paper_history().reports)
+    linked = [r for r in reports if getattr(r, "order_id", None) == CONFIRM_ID]
+    assert linked, "no fill posted for the confirm order"
+    assert all(getattr(r, "suggestion_id", None) == PLAN_ID for r in linked)
+
+
+def test_e7_post_window_unfilled_order_expired_and_reservation_released(env):
+    """An unfilled confirm does not carry past the close: the day-close sweep
+    expires it and the open-buy hold is released back to available cash."""
+    account, app, box, qbox, now = env
+    qbox[0] = _quote("12.80", box[0])  # above the 12.40 cap: not marketable, stays open
+    out = _confirm(account)
+    assert out.status == "open"
+    view_before = account.account_view()
+    held_before = Decimal(view_before["cash_held_open_buys"])
+    assert held_before == Decimal("4960.00")  # 400 x 12.40
+    avail_before = Decimal(view_before["cash_available"])
+
+    box[0] = datetime(2026, 11, 19, 15, 10, 0, tzinfo=SHANGHAI)  # session closed
+    qbox[0] = _quote("12.80", box[0])
+    account.poll()
+    stored = account.order(CONFIRM_ID)
+    assert stored["status"] == "expired"
+    view_after = account.account_view()
+    assert Decimal(view_after["cash_held_open_buys"]) == Decimal("0.00")
+    assert Decimal(view_after["cash_available"]) == avail_before + held_before
+
+    # The stale order never fills on a later session even if marketable.
+    box[0] = datetime(2026, 11, 20, 10, 0, 0, tzinfo=SHANGHAI)
+    qbox[0] = _quote("11.60", box[0])
+    account.poll()
+    assert account.order(CONFIRM_ID)["status"] == "expired"
+    reports = [r for r in app.paper_history().reports if getattr(r, "order_id", None) == CONFIRM_ID]
+    assert reports == []
+
+
+def test_e7_duplicate_confirm_never_double_executes(env):
+    """Resubmitting the same confirm id returns the stored terminal state
+    verbatim - one fill total, identical receipt - so a repeated confirm can
+    never double-execute the plan."""
+    account, app, box, qbox, now = env
+    out = _confirm(account)
+    assert out.status == "filled"
+    again = _confirm(account)
+    assert again.status == "filled"
+    assert again.receipt_id == out.receipt_id
+    assert again.filled_qty == out.filled_qty == 400
+    reports = [r for r in app.paper_history().reports if getattr(r, "order_id", None) == CONFIRM_ID]
+    assert len(reports) == 1
+    assert app.paper_projection().quantity("600000") == 400
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="E7-DUPLICATE-SEMANTIC: the contract text lists duplicate-confirm "
+    "REJECTION; the current seam implements idempotent acceptance (same "
+    "terminal state echoed). Whether the contract means reject-the-repeat or "
+    "reject-the-double-execution needs adjudication; the literal rejection is "
+    "absent",
+)
+def test_e7_duplicate_confirm_rejected_per_contract_wording(env):
+    account, app, box, qbox, now = env
+    out = _confirm(account)
+    assert out.status == "filled"
+    again = _confirm(account)
+    assert again.status == "rejected" and again.reason_code == "DUPLICATE_ORDER"
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="E7-VERSION-SEAM-ABSENT: no version token exists on the confirm "
+    "path - neither the order command nor the plan resolution compares the "
+    "package/account version the user confirmed against, so a version-changed "
+    "package cannot be distinguished and refused",
+)
+def test_e7_version_changed_package_refused():
+    """Contract: confirming against a superseded package/account version must
+    refuse.  No version comparison point exists at the confirm seam."""
+    sig = inspect.signature(OrderCommand.__init__)
+    assert any("version" in name for name in sig.parameters), (
+        "no package/account version token exists on the confirm path"
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="E7-ADOPTION-GATE-ABSENT: the confirm path resolves plan, window, "
+    "funding and bucket capacity but never consults adoption state; the "
+    "rejection vocabulary carries no adoption/version codes, so an unadopted "
+    "action cannot be refused at the order seam today",
+)
+def test_e7_unadopted_action_refused_at_confirm_gate():
+    assert UNIFIED_GATE_VOCABULARY.issubset(set(REJECT)), (
+        "rejection vocabulary has no adoption/version/duplicate-confirm codes: "
+        + str(sorted(UNIFIED_GATE_VOCABULARY - set(REJECT)))
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="E7-UNIFIED-GATE-SEAM-ABSENT: no single implementation point checks "
+    "adoption + package version + account version + window + funding + risk "
+    "together; the existing gates are separate ordered checks (plan "
+    "resolution, funding, band, session) inside PaperAccount.submit",
+)
+def test_e7_unified_preconfirmation_checkpoint_exists():
+    import quanthus.p12_paper.application as paper_app
+
+    source = inspect.getsource(paper_app.PaperAccount.submit)
+    adoption_checked = "adoption" in source or "missing_for_action" in source
+    version_checked = "version_token" in source or "package_version" in source
+    assert adoption_checked and version_checked, (
+        "submit() contains no adoption or package-version check: the unified "
+        "pre-confirmation checkpoint is not implemented at one seam"
+    )
+

@@ -278,6 +278,8 @@ class SourceClock:
     received_at: datetime
     precision: str = "EXACT"
     first_eligible_at: datetime | None = None
+    # Monotonic ordinal supplied by the source for this disclosure identity.
+    revision_order: int | None = None
 
     def check(self, cutoff: datetime) -> str | None:
         if (
@@ -301,6 +303,10 @@ class SourceClock:
             return "UNKNOWN_CLOCK"
         if self.received_at > cutoff or self.published_at > cutoff:
             return "NOT_YET_VISIBLE"
+        if self.revision_order is not None and (
+            type(self.revision_order) is not int or self.revision_order < 0
+        ):
+            return "INVALID_REVISION_ORDER"
         return None
 
 

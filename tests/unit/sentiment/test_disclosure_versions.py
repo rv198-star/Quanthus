@@ -1,0 +1,191 @@
+"""S04 regressions for version identity, source order and disclosure clocks."""
+
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+from test_dag import clock, cutoff, trigger_input, view
+
+from quanthus.sentiment.contracts import (
+    AccountState,
+    Disclosure,
+    ScanCandidate,
+    build_watch_envelope,
+)
+from quanthus.sentiment.dag import Trigger, run_trigger
+from quanthus.sentiment.experts import project_facts
+
+
+def notice_chain(batch, envelope, key, policy, *, order=None, hard=False):
+    at = batch.signal_close + timedelta(hours=2)
+    old = Disclosure(
+        "same-id",
+        key,
+        "收到中国证监会立案告知书" if hard else "股东大会通知",
+        "" if hard else "召开股东大会。",
+        replace(clock(at), revision="old-z", revision_order=order),
+    )
+    warm = run_trigger(
+        trigger_input(batch, envelope, Trigger.WARMUP, disclosures=(old,)),
+        policy,
+    )
+    night = run_trigger(trigger_input(batch, envelope, Trigger.OVERNIGHT), policy, prior=warm)
+    return old, night
+
+
+def revision(old, *, order=None, delta=0, hard=True):
+    return replace(
+        old,
+        title="收到中国证监会立案告知书" if hard else "股东大会通知",
+        public_text="" if hard else "召开股东大会。",
+        clock=replace(
+            old.clock,
+            revision="new-a",
+            revision_order=order,
+            received_at=old.clock.received_at + timedelta(seconds=delta),
+        ),
+    )
+
+
+def check_preopen(batch, envelope, policy, night, *rows):
+    return run_trigger(
+        trigger_input(batch, envelope, Trigger.PREOPEN, disclosures=rows),
+        policy,
+        prior=night,
+        lane=object(),
+    )
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+def test_s04_source_order_checks_missed_revision_despite_receipt_tie_or_reordering(
+    batch,
+    envelope,
+    keys,
+    policy,
+    delta,
+):
+    old, night = notice_chain(batch, envelope, keys[0], policy, order=10)
+    update = revision(old, order=11, delta=delta)
+    result = check_preopen(batch, envelope, policy, night, update)
+    current = result.disclosures[0]
+    assert result.coverage == "PARTIAL_COVERAGE"
+    assert result.issues == ((keys[0].security_id, "PREOPEN_MISSING_FROM_OVERNIGHT"),)
+    assert current.status == "STATUTORY_HARD_HAZARD" and current.proposed_entry_veto
+    assert current.clock == update.clock and current.evaluated_at == result.cutoff
+    assert result.delta_disclosures == (current,)
+    assert not result.disclosure_version_conflicts
+    assert project_facts(result, envelope)[0].veto_reason == "STATUTORY_HARD_HAZARD"
+
+
+@pytest.mark.parametrize("hard", [False, True])
+@pytest.mark.parametrize("order", [None, 10])
+def test_s04_tied_unresolved_versions_preserve_prior_evidence(
+    batch,
+    envelope,
+    keys,
+    policy,
+    hard,
+    order,
+):
+    old, night = notice_chain(batch, envelope, keys[0], policy, order=order, hard=hard)
+    update = revision(old, order=order, hard=not hard)
+    result = check_preopen(batch, envelope, policy, night, update)
+    original = night.disclosures[0]
+    assert result.disclosures == (original,) and not result.delta_disclosures
+    assert original.proposed_entry_veto is hard
+    assert result.coverage == "PARTIAL_COVERAGE"
+    assert set(result.issues) == {
+        (keys[0].security_id, "DISCLOSURE_VERSION_CONFLICT"),
+        (keys[0].security_id, "PREOPEN_MISSING_FROM_OVERNIGHT"),
+    }
+    (conflict,) = result.disclosure_version_conflicts
+    assert conflict.checked_at == result.cutoff and conflict.item_id == old.item_id
+    assert conflict.security == keys[0]
+    assert set(conflict.clocks) == {old.clock, update.clock}
+    assert project_facts(result, envelope)[0].veto_reason == (
+        "STATUTORY_HARD_HAZARD" if hard else None
+    )
+
+
+@pytest.mark.parametrize("offset", [0, 5, 14 * 3600])
+def test_same_version_redelivery_is_idempotent(batch, envelope, keys, policy, offset):
+    old, night = notice_chain(batch, envelope, keys[0], policy)
+    repeated = replace(
+        old,
+        clock=replace(
+            old.clock,
+            received_at=old.clock.received_at + timedelta(seconds=offset),
+        ),
+    )
+    result = check_preopen(batch, envelope, policy, night, repeated)
+    assert result.disclosures == night.disclosures and not result.delta_disclosures
+    assert (result.coverage, result.issues) == ("COMPLETE", ())
+
+
+def test_later_legacy_revision_is_checked_under_existing_clock_contract(
+    batch,
+    envelope,
+    keys,
+    policy,
+):
+    old, night = notice_chain(batch, envelope, keys[0], policy)
+    result = check_preopen(batch, envelope, policy, night, revision(old, delta=1))
+    assert result.disclosures[0].proposed_entry_veto
+    assert result.issues == ((keys[0].security_id, "PREOPEN_MISSING_FROM_OVERNIGHT"),)
+    assert not result.disclosure_version_conflicts
+
+
+def test_preopen_declaration_obeys_publication_and_receipt_cutoff(batch, envelope, keys, policy):
+    old, night = notice_chain(batch, envelope, keys[0], policy, order=10)
+    update = revision(old, order=11)
+    late = cutoff(batch, Trigger.PREOPEN) + timedelta(seconds=1)
+    for released in (old.clock.published_at, late):
+        outside = replace(
+            update, clock=replace(update.clock, published_at=released, received_at=late)
+        )
+        result = check_preopen(batch, envelope, policy, night, outside)
+        assert result.disclosures == night.disclosures and not result.issues
+
+
+@pytest.mark.parametrize("position", ["held", "pending_buy", "pending_sell", "unresolved_unknown"])
+def test_tied_ordered_hard_revision_remains_advisory_for_nonempty_positions(
+    batch,
+    keys,
+    bridges,
+    policy,
+    position,
+):
+    env = build_watch_envelope(
+        batch,
+        (ScanCandidate(keys[0], "scan"),),
+        (AccountState(keys[0], position),),
+        bridges,
+    )
+    old, night = notice_chain(batch, env, keys[0], policy, order=10)
+    result = check_preopen(batch, env, policy, night, revision(old, order=11))
+    current = result.disclosures[0]
+    assert current.status == "STATUTORY_HARD_HAZARD" and current.alert
+    assert not current.proposed_entry_veto
+    assert view(result, env)["event_cards"][0]["label"] == "资讯提醒"
+
+
+def test_two_unordered_candidates_in_one_slice_stay_conflicted(batch, envelope, keys, policy):
+    old, night = notice_chain(batch, envelope, keys[0], policy)
+    first = revision(old, delta=1)
+    second = replace(first, clock=replace(first.clock, revision="other-c"), title="股东大会通知")
+    for rows in ((first, second), (second, first)):
+        result = check_preopen(batch, envelope, policy, night, *rows)
+        assert result.disclosures == night.disclosures
+        assert set(result.disclosure_version_conflicts[0].clocks) == {
+            old.clock,
+            first.clock,
+            second.clock,
+        }
+        assert (keys[0].security_id, "DISCLOSURE_VERSION_CONFLICT") in result.issues
+
+
+def test_explicit_source_order_rejects_older_version_received_later(batch, envelope, keys, policy):
+    old, night = notice_chain(batch, envelope, keys[0], policy, order=10)
+    result = check_preopen(batch, envelope, policy, night, revision(old, order=9, delta=5))
+    assert result.disclosures == night.disclosures
+    assert not result.issues and not result.disclosure_version_conflicts

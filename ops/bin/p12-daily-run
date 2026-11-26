@@ -28,6 +28,15 @@ CALENDAR_ROOT="${QUANTHUS_P12_CALENDAR_ROOT:-/srv/agentdock/quanthus-ops/p10-for
 # input-blocked receipt path, consistent with the wrapper failure semantics.
 SIDECAR_ROOT="${QUANTHUS_P12_SIDECAR_ROOT:-}"
 EVIDENCE_DIR="${QUANTHUS_P12_EVIDENCE_DIR:-}"
+# Round h1-sidecar-wiring-dev1-succ6-r1: the H1 raw-history mapping package
+# root (BASE-MEMBERS.json + DAILY-MEMBERS.json).  Unset keeps the legacy
+# behaviour - the job blocks at the history gate with history_inputs_unavailable.
+# A set-but-invalid root is an input fault on the shared writer path, never a
+# silently skipped injection.
+RAW_HISTORY_ROOT="${QUANTHUS_P12_RAW_HISTORY_ROOT:-}"
+# Optional deployment-local Base package root override for the H1 SourceMap;
+# unset keeps the frozen pinned Base root inside the reader.
+RAW_HISTORY_BASE_ROOT="${QUANTHUS_P12_RAW_HISTORY_BASE_ROOT:-}"
 # Issue #722 r8-2: the wrapper file digest is the fixed runner identity written
 # into every input-fault receipt - traceable and contract-conformant
 # (sha256:<64-hex>), never the empty string that broke the workbench reader.
@@ -163,6 +172,61 @@ if [ -n "$EVIDENCE_DIR" ]; then
     # The evidence output never blocks the day itself: the param is
     # omitted and the omission is visible on stderr.
     echo "p12-daily-run: QUANTHUS_P12_EVIDENCE_DIR $EVIDENCE_DIR is not a directory; evidence output omitted for this run" >&2
+  fi
+fi
+
+# Round h1-sidecar-wiring-dev1-succ6-r1: a configured H1 raw-history root
+# must be a directory carrying the mapping package; a set-but-invalid root
+# is an input fault on the same shared writer path as every other wrapper
+# input fault - never a day run on a silently absent injection.
+if [ -n "$RAW_HISTORY_ROOT" ]; then
+  if [ -d "$RAW_HISTORY_ROOT" ]; then
+    args+=(--raw-history-root "$RAW_HISTORY_ROOT")
+    if [ -n "$RAW_HISTORY_BASE_ROOT" ]; then
+      if [ -d "$RAW_HISTORY_BASE_ROOT" ]; then
+        args+=(--raw-history-base-root "$RAW_HISTORY_BASE_ROOT")
+      else
+        echo "p12-daily-run: QUANTHUS_P12_RAW_HISTORY_BASE_ROOT $RAW_HISTORY_BASE_ROOT is not a directory; injection will degrade honestly through the reader" >&2
+      fi
+    fi
+  else
+    "$PY_BIN" - "$STATE_DIR" "$ACCOUNT" "$WRAPPER_SHA" "$RAW_HISTORY_ROOT" <<'PYRH'
+import sys
+from pathlib import Path
+try:
+    from quanthus.p12_daily.daily_job import write_input_blocked_receipt
+except ImportError:
+    import os
+    for cand in (Path(os.environ.get("QUANTHUS_P12_SRC_ROOT") or "/nonexistent"), Path.cwd() / "src"):
+        if (cand / "quanthus/p12_daily/daily_job.py").is_file():
+            sys.path.insert(0, str(cand))
+            break
+    from quanthus.p12_daily.daily_job import write_input_blocked_receipt
+import os as _os
+state_dir, account, wrapper_sha, raw_history_root = (
+    Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+)
+write_input_blocked_receipt(
+    state_dir,
+    account_id=account,
+    market_date=None,
+    detail=(
+        "configured QUANTHUS_P12_RAW_HISTORY_ROOT is missing or not a directory: "
+        + raw_history_root
+    ),
+    runner_ref=("p12-daily-run", "wrapper", "sha256:" + wrapper_sha),
+    missing_members=("raw_history_root",),
+    evidence_dir=(
+        Path(_os.environ["QUANTHUS_P12_EVIDENCE_DIR"])
+        if _os.environ.get("QUANTHUS_P12_EVIDENCE_DIR")
+        else None
+    ),
+)
+sys.exit(2)
+PYRH
+    rc=$?
+    echo "p12-daily-run: raw-history root unavailable (receipt written to $STATE_DIR)" >&2
+    exit "$rc"
   fi
 fi
 

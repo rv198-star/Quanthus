@@ -2992,7 +2992,14 @@ def test_evidence_record_written_on_publish(tmp_path):
     assert "consumer_evidence_output" not in receipt
 
 
-def test_evidence_record_withdraw_terminal_selected(tmp_path):
+def test_evidence_record_withdraw_visible_at_cutoff_blocks(tmp_path):
+    """Round h1-sidecar-wiring-dev1-succ6-r1 / addendum A1: a whole-version
+    WITHDRAW already channel-visible at the consumer cutoff is refused at
+    resolution (WITHDRAWN_VERSION) - the day never consumes a version the
+    channel had already retracted.  This supersedes the pre-A1 fixture
+    semantics under which the withdraw terminal was recorded while the day
+    still published; decision b is untouched because no same-day
+    replacement advice is ever fabricated - the day simply blocks."""
     prod = tmp_path / "job"
     prod.mkdir()
     state = tmp_path / "state"
@@ -3006,22 +3013,56 @@ def test_evidence_record_withdraw_terminal_selected(tmp_path):
         evidence_dir=evidence, sidecar_root=root,
         **_run_kwargs(),
     )
-    # Frozen decision b: the WITHDRAW terminal is recorded, the same-day
-    # advice still publishes once from the last qualified publish.
-    assert receipt["status"] == "PUBLISHED"
-    assert receipt["consumer_receipt"]["event"] == "WITHDRAW"
-    resolution = receipt["consumer_sidecar_resolution"]
-    assert resolution["same_day_purpose_records"] == 2
-    assert resolution["selected_event"] == "WITHDRAW"
-    assert resolution["selected_record_id"] == receipt["consumer_receipt"]["record_id"]
+    assert receipt["status"] == "INPUT_BLOCKED"
+    assert "consumer_sidecar" in receipt["input_block"]["missing_members"]
+    assert "WITHDRAWN_VERSION" in receipt["input_block"]["detail"]
     files = _evidence_files(evidence)
     assert len(files) == 1
     record = json.loads(files[0].read_text())
-    assert record["consumer_receipt_identity"]["event"] == "WITHDRAW"
-    assert record["consumer_receipt_identity"]["record_file_sha256"] == (
-        resolution["selected_record_file_sha256"]
+    assert record["status"] == "INPUT_BLOCKED"
+    assert record["members"] == []
+
+
+def test_evidence_record_late_withdraw_after_cutoff_selects_publish(tmp_path):
+    """Round h1-sidecar-wiring-dev1-succ6-r1 / addendum A1: a WITHDRAW whose
+    visibility post-dates the consumer cutoff never replaces the in-cutoff
+    version - resolution selects the PUBLISH visible at the cutoff."""
+    prod = tmp_path / "job"
+    prod.mkdir()
+    state = tmp_path / "state"
+    make_product(prod, MARKET_DATE.isoformat())
+
+    def late_withdraw(pub, withdraw):
+        # The withdraw's visibility lands after the 22:30+08 cutoff: every
+        # member clock and the publish time shift past it, so the withdraw
+        # is not_yet visible at the consumption cutoff.
+        for member in withdraw["members"]:
+            for key in ("available_at",):
+                if isinstance(member.get(key), dict):
+                    member[key] = {
+                        **member[key],
+                        "start": "2026-11-20T23:05:00+08:00",
+                        "end": "2026-11-20T23:05:00+08:00",
+                    }
+
+    root = _prepare_sidecar_root(tmp_path, mutate=late_withdraw)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    runner = SyntheticRuleRunner(candidates=(one_candidate(),))
+    receipt = run_daily(
+        state_dir=state, job_root=prod, runner=runner,
+        evidence_dir=evidence, sidecar_root=root,
+        **_run_kwargs(),
     )
-    assert len(record["members"]) == 5
+    assert receipt["status"] == "PUBLISHED"
+    resolution = receipt["consumer_sidecar_resolution"]
+    assert resolution["same_day_purpose_records"] == 2
+    assert resolution["selected_event"] == "PUBLISH"
+    verdicts = resolution["selection"]["visibility_verdicts"]
+    assert {v["event"]: v["verdict"] for v in verdicts} == {
+        "PUBLISH": "visible", "WITHDRAW": "not_yet",
+    }
+    assert receipt["consumer_receipt"]["event"] == "PUBLISH"
 
 
 def test_evidence_record_precheck_run(tmp_path):

@@ -175,6 +175,36 @@ def build_e1_entry(
         forward = None
         if snap_ref is not None:
             forward = dict(snap_ref)
+            # 749 B receipt-reference closeout: the caller/scenario entry
+            # boundary names the already-verified generation receipt by an
+            # absolute path.  The sealed snapshot often carries a relative
+            # ``held/generation-receipt.json`` (already including the case
+            # directory); resolving that blindly against the snapshot's
+            # directory produced ``held/held``.  The boundary's absolute
+            # path is the authoritative file location; the verified
+            # snapshot bytes still supply the expected receipt sha.  No
+            # new search path is invented here.
+            gr_ref = forward.get("generation_receipt")
+            if isinstance(gr_ref, dict):
+                gr = dict(gr_ref)
+                caller_path = gr.get("path")
+                abs_path = None
+                if isinstance(caller_path, str) and caller_path:
+                    if Path(caller_path).is_absolute():
+                        abs_path = caller_path
+                if abs_path is None:
+                    for key in ("generation_receipt_path", "receipt_path"):
+                        cand = forward.get(key)
+                        if isinstance(cand, str) and cand and Path(cand).is_absolute():
+                            abs_path = cand
+                            break
+                if abs_path is not None:
+                    gr["path"] = abs_path
+                forward["generation_receipt"] = gr
+            elif isinstance(forward.get("generation_receipt_path"), str):
+                forward["generation_receipt"] = {
+                    "path": forward["generation_receipt_path"],
+                }
             if "account_id" not in forward:
                 acct_src = scenario.get("account") or {}
                 if isinstance(acct_src, dict) and acct_src.get("account_id"):
@@ -186,14 +216,18 @@ def build_e1_entry(
             ns = (snap_ref.get("account_namespace") if isinstance(snap_ref, dict) else None) or scenario.get("account_namespace")
             if ns and "account_namespace" not in forward:
                 forward["account_namespace"] = ns
+        read_kwargs = {
+            "holdings": day_holdings,
+            "pending": day_pending,
+            "source_map": smap,
+            "replay_exclusion": replay_exclusion,
+        }
+        if forward is not None:
+            read_kwargs["account_snapshot"] = forward
         result = read_history(
             day,
             decision_cutoff,
-            holdings=day_holdings,
-            pending=day_pending,
-            account_snapshot=forward,
-            source_map=smap,
-            replay_exclusion=replay_exclusion,
+            **read_kwargs,
         )
         state["result"] = result
         mc = (result.coverage or {}).get("member_consumption") or {}

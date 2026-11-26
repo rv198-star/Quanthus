@@ -546,6 +546,133 @@ def test_history_reader_forwards_replay_exclusion_pin(monkeypatch):
     assert captured["replay_exclusion"] == pin
 
 
+def test_history_reader_without_snapshot_keeps_legacy_call_contract(monkeypatch):
+    """With no account snapshot bound the read uses the original keyword
+    closure exactly: account_snapshot is absent rather than passed as None,
+    so pre-749 readers keep their original call contract."""
+    captured = {}
+
+    def fake(day, cutoff, *, holdings, pending, source_map, replay_exclusion=None):
+        captured["kwargs"] = {
+            "holdings": holdings,
+            "pending": pending,
+            "source_map": source_map,
+            "replay_exclusion": replay_exclusion,
+        }
+        return _Result()
+
+    monkeypatch.setattr(e1_assembly, "read_history", fake)
+    monkeypatch.setattr(
+        _e1_rt, "load_e1_rule_assets", lambda root: {"assets": "fake"}
+    )
+    _runner, reader = e1_assembly.build_e1_entry(
+        repo_root=Path("/tmp/repo"),
+        scenario=SCENARIO,
+        action_coverage=ACTION_COVERAGE,
+    )
+    reader(T, CUTOFF)
+    assert "account_snapshot" not in captured["kwargs"]
+
+
+def test_history_reader_with_snapshot_forwards_same_reference(monkeypatch):
+    """With a verified snapshot reference bound, the SAME reference reaches
+    the same read_history call as account_snapshot."""
+    captured = {}
+
+    def fake(day, cutoff, *, holdings, pending, source_map, replay_exclusion=None, account_snapshot=None):
+        captured["account_snapshot"] = account_snapshot
+        return _Result()
+
+    monkeypatch.setattr(e1_assembly, "read_history", fake)
+    monkeypatch.setattr(
+        _e1_rt, "load_e1_rule_assets", lambda root: {"assets": "fake"}
+    )
+    snap = {
+        "snapshot_path": "/frozen/held/snapshot.json",
+        "snapshot_sha256": "f" * 64,
+        "scenario": "held_after_bound_open_fill",
+    }
+    _runner, reader = e1_assembly.build_e1_entry(
+        repo_root=Path("/tmp/repo"),
+        scenario=SCENARIO,
+        action_coverage=ACTION_COVERAGE,
+        account_snapshot=snap,
+    )
+    reader(T, CUTOFF)
+    forwarded = captured["account_snapshot"]
+    assert forwarded["snapshot_path"] == snap["snapshot_path"]
+    assert forwarded["snapshot_sha256"] == snap["snapshot_sha256"]
+    assert forwarded["scenario"] == snap["scenario"]
+    assert forwarded["account_id"] == "SYN-PAPER-A"
+    assert forwarded["account_namespace"] == SCENARIO["account_namespace"]
+
+
+def test_scenario_account_snapshot_absolute_receipt_reaches_reader(tmp_path, monkeypatch):
+    import json as _json
+
+    from quanthus.p12_replay import e1_assembly as asm
+
+    captured = {}
+
+    def fake(day, cutoff, *, holdings, pending, source_map, replay_exclusion=None, account_snapshot=None):
+        captured["account_snapshot"] = account_snapshot
+        return _Result()
+
+    monkeypatch.setattr(asm, "read_history", fake)
+    monkeypatch.setattr(
+        _e1_rt, "load_e1_rule_assets", lambda root: {"assets": "fake"}
+    )
+    receipt = tmp_path / "held" / "generation-receipt.json"
+    receipt.parent.mkdir()
+    receipt.write_text("{}")
+    doc = _scenario_doc(tmp_path)
+    d = _json.loads(doc.read_text())
+    d["account_snapshot"] = {
+        "snapshot_path": str(tmp_path / "held" / "snapshot.json"),
+        "snapshot_sha256": "f" * 64,
+        "generation_receipt": {
+            "path": "held/generation-receipt.json",
+            "sha256": "7d05c625",
+        },
+        "generation_receipt_path": str(receipt),
+    }
+    doc.write_text(_json.dumps(d))
+    _runner, reader = asm.load_e1_scenario(doc, repo_root=tmp_path)
+    reader(T, CUTOFF)
+    forwarded = captured["account_snapshot"]
+    assert forwarded["generation_receipt"]["path"] == str(receipt)
+    assert forwarded["generation_receipt"]["sha256"] == "7d05c625"
+
+
+def test_cli_shape_account_snapshot_generation_receipt_path(monkeypatch):
+    captured = {}
+
+    def fake(day, cutoff, *, holdings, pending, source_map, replay_exclusion=None, account_snapshot=None):
+        captured["account_snapshot"] = account_snapshot
+        return _Result()
+
+    monkeypatch.setattr(e1_assembly, "read_history", fake)
+    monkeypatch.setattr(
+        _e1_rt, "load_e1_rule_assets", lambda root: {"assets": "fake"}
+    )
+    receipt = Path("/tmp/absolute/generation-receipt.json")
+    _runner, reader = e1_assembly.build_e1_entry(
+        repo_root=Path("/tmp/repo"),
+        scenario=SCENARIO,
+        action_coverage=ACTION_COVERAGE,
+        account_snapshot={
+            "snapshot_path": "/frozen/held/snapshot.json",
+            "snapshot_sha256": "f" * 64,
+            "scenario": "held_after_bound_open_fill",
+            "account_id": "SYN-PAPER-A",
+            "generation_receipt_path": str(receipt),
+        },
+    )
+    reader(T, CUTOFF)
+    forwarded = captured["account_snapshot"]
+    assert forwarded["generation_receipt"]["path"] == str(receipt)
+
+
 def test_p12_evidence_carries_p1_exceptions_from_this_read(monkeypatch):
     """The specialised-P1 ledger read evidence rides p12_evidence beside
     the ordinary member_consumption so e1_runtime._p1_read_evidence can

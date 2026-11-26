@@ -426,6 +426,18 @@ def main(argv=None) -> int:
         help="expected scenario_id inside --account-snapshot.",
     )
     parser.add_argument(
+        "--account-generation-receipt",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help=(
+            "already-verified generation receipt file belonging to the bound "
+            "account snapshot.  The e1 read boundary passes this absolute path "
+            "explicitly so a sealed relative receipt reference cannot resolve "
+            "to a duplicated case directory."
+        ),
+    )
+    parser.add_argument(
         "--name-map",
         default=None,
         metavar="PATH",
@@ -628,6 +640,10 @@ def main(argv=None) -> int:
                     "scenario": args.account_snapshot_scenario,
                     "account_id": args.account,
                 }
+                if args.account_generation_receipt is not None:
+                    _e1_snap["generation_receipt_path"] = str(
+                        args.account_generation_receipt
+                    )
             e1_runner, e1_history_reader = load_e1_scenario(
                 args.e1_scenario,
                 repo_root=Path(__file__).resolve().parents[3],

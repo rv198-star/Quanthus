@@ -1999,6 +1999,70 @@ def test_seg_b_wire_pending_records_keep_order_key_and_source(tmp_path):
     assert rec["order_id"] == "q749-b-paper-buy-600000-20261020"
     assert rec["receipt_id"] == "receipt-sha256:2c4b"
     assert rec["source"] == "pending/generation-receipt.json"
+    assert rec["kind"] == "open_buy_order"
+    assert rec["quantity"] == 1200
+    assert rec["order_key"] == "q749-b-paper-buy-600000-20261020"
+    assert rec["source_receipt"] == "receipt-sha256:2c4b"
+
+
+def test_seg_b_pending_zero_quantity_is_not_replaced(tmp_path):
+    """Projection uses explicit presence, not truthiness: a legitimate zero
+    pending_quantity stays zero rather than falling through to another key."""
+    pend = [{"security_id": _B_SID, "security_code": "600000",
+             "listing_id": _B_LID, "venue_id": "SSE",
+             "order_id": "zero-q", "pending_kind": "open_buy_order",
+             "pending_quantity": 0, "quantity": 1200,
+             "receipt_id": "receipt-zero"}]
+    res = _seg_b_read(tmp_path, [], pend)
+    sec = next(x for x in res.raw_history["securities"]
+               if x["identity"]["security_id"] == _B_SID)
+    assert sec["pending_quantity"] == 0
+    rec = sec["pending_records"][0]
+    assert rec["pending_quantity"] == 0
+    assert rec["quantity"] == 0
+
+
+def test_seg_b_reader_pending_shape_reaches_p11_replay_envelope(tmp_path):
+    """Integration closeout: the #749 reader's real pending record (with
+    order_id/pending_kind/pending_quantity/receipt_id/source) must project
+    the canonical keys P11's build_replay_envelope consumes, so the order
+    reaches pending_securities rather than surviving only as forensic
+    pending_records."""
+    from quanthus.product_daily.recommendation.paper_replay import (
+        build_replay_envelope,
+    )
+    from tests.unit import test_p11_paper_replay as paper_fx
+
+    pend = [{"security_id": _B_SID, "security_code": "600000",
+             "listing_id": _B_LID, "venue_id": "SSE",
+             "order_id": "q749-b-paper-buy-600000-20261020",
+             "pending_kind": "open_buy_order", "pending_quantity": 1200,
+             "receipt_id": "receipt-sha256:2c4b",
+             "source": "pending/generation-receipt.json"}]
+    res = _seg_b_read(tmp_path, [], pend)
+    sec = next(x for x in res.raw_history["securities"]
+               if x["identity"]["security_id"] == _B_SID)
+    rec = sec["pending_records"][0]
+    # Feed the same record shape through the P11 replay projection.  This is
+    # the exact consumer boundary that previously read only kind/quantity and
+    # therefore missed the real #749 pending order.
+    psec = dict(sec)
+    psec["pending"] = [dict(rec)]
+    req = paper_fx._request(market_dates=(paper_fx.T1,), securities=[psec])
+    env, _, _, _ = build_replay_envelope(
+        __import__("quanthus.product_daily.recommendation.paper_replay", fromlist=["load_replay_request"]).load_replay_request(req),
+        paper_fx.T1,
+    )
+    assert env["pending_securities"] == [
+        {
+            "security_code": "600000",
+            "kind": "open_buy_order",
+            "quantity": 1200,
+            "order_key": "q749-b-paper-buy-600000-20261020",
+            "source_receipt": "receipt-sha256:2c4b",
+            "direction": None,
+        }
+    ]
 
 
 def test_seg_b_wire_held_and_pending_coexist(tmp_path):

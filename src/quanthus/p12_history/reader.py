@@ -1333,13 +1333,32 @@ def read_history(
         # quantity and source receipt - never summed, never collapsed to
         # a last record.  An unsupported kind (e.g. a sell order whose
         # enum is sell/5) keeps its original kind string and direction.
+        def _first_present(*values):
+            for value in values:
+                if value is not None:
+                    return value
+            return None
+
         pending_records = [
             {
-                "order_id": p.get("order_id") or p.get("receipt_id"),
-                "pending_kind": p.get("pending_kind") or p.get("kind"),
-                "pending_quantity": p.get("pending_quantity") or p.get("quantity"),
+                "order_id": _first_present(p.get("order_id"), p.get("receipt_id")),
+                "pending_kind": _first_present(p.get("pending_kind"), p.get("kind")),
+                "pending_quantity": _first_present(p.get("pending_quantity"), p.get("quantity")),
                 "receipt_id": p.get("receipt_id"),
                 "source": p.get("source"),
+                # P11's replay consumer binds the canonical per-order keys
+                # kind/quantity/order_key/source_receipt/direction.  The
+                # #749 snapshot names the same facts order_id/receipt_id and
+                # pending_kind/pending_quantity; project the canonical keys
+                # alongside the verbatim snapshot keys so the typed pending
+                # fact actually reaches pending_securities without rewriting
+                # or collapsing the original record.  Direction is not
+                # invented here: an absent direction stays absent.
+                "kind": _first_present(p.get("pending_kind"), p.get("kind")),
+                "quantity": _first_present(p.get("pending_quantity"), p.get("quantity")),
+                "order_key": _first_present(p.get("order_key"), p.get("order_id"), p.get("receipt_id")),
+                "source_receipt": _first_present(p.get("source_receipt"), p.get("receipt_id"), p.get("source")),
+                "direction": p.get("direction"),
             }
             for p in pends
         ]
@@ -1465,13 +1484,28 @@ def read_history(
         # Per-record in-flight orders keep their original order key, kind,
         # quantity and source receipt verbatim - a sell/5 order keeps its
         # own direction and enum, never rewritten to a supported buy.
+        def _op_first_present(*values):
+            for value in values:
+                if value is not None:
+                    return value
+            return None
+
         op_pending_records = [
             {
-                "order_id": p.get("order_id") or p.get("receipt_id"),
-                "pending_kind": p.get("pending_kind") or p.get("kind"),
-                "pending_quantity": p.get("pending_quantity") or p.get("quantity"),
+                "order_id": _op_first_present(p.get("order_id"), p.get("receipt_id")),
+                "pending_kind": _op_first_present(p.get("pending_kind"), p.get("kind")),
+                "pending_quantity": _op_first_present(p.get("pending_quantity"), p.get("quantity")),
                 "receipt_id": p.get("receipt_id"),
                 "source": p.get("source"),
+                # Same canonical projection as in-pool pending records: the
+                # out-of-pool audit branch keeps the original keys verbatim
+                # while the consumer can bind the typed order identity.  A
+                # sell/5 kind and direction remain exactly as sourced.
+                "kind": _op_first_present(p.get("pending_kind"), p.get("kind")),
+                "quantity": _op_first_present(p.get("pending_quantity"), p.get("quantity")),
+                "order_key": _op_first_present(p.get("order_key"), p.get("order_id"), p.get("receipt_id")),
+                "source_receipt": _op_first_present(p.get("source_receipt"), p.get("receipt_id"), p.get("source")),
+                "direction": p.get("direction"),
             }
             for p in pends
         ]

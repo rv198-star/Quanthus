@@ -121,6 +121,15 @@ class DisclosureVersionConflict:
 
 
 @dataclass(frozen=True)
+class DisclosureOrderEvidence:
+    security: SecurityKey
+    item_id: str
+    checked_at: datetime
+    observed_clock: SourceClock
+    order_clock: SourceClock
+
+
+@dataclass(frozen=True)
 class Receipt:
     batch: BatchKey
     trigger: Trigger
@@ -140,6 +149,7 @@ class Receipt:
     parent_digest: str | None
     input_digest: str
     disclosure_version_conflicts: tuple[DisclosureVersionConflict, ...] = ()
+    disclosure_order_evidence: tuple[DisclosureOrderEvidence, ...] = ()
 
     @property
     def sha256(self) -> str:
@@ -449,6 +459,7 @@ def _disclosure_cases(
     known: dict[_DisclosureKey, DisclosureFinding],
     prior_cutoff: datetime | None,
     conflicts: list[DisclosureVersionConflict],
+    order_evidence: list[DisclosureOrderEvidence],
 ) -> tuple[_DisclosureCase, ...]:
     watches = {row.security: row for row in inp.envelope.rows}
     measurements: dict[SecurityKey, SecurityMeasurements | None] = {}
@@ -474,9 +485,38 @@ def _disclosure_cases(
         previous = known.get(key)
         attempt = previous.pending_review if previous else None
         observed = attempt.clock if attempt else previous.clock if previous else None
+        comparison_clock = observed
+        order_clocks: set[SourceClock] = set()
+        contradictory_order = False
+        if observed is not None:
+            order_clocks = {
+                row.clock
+                for row in rows
+                if row.clock.revision == observed.revision and row.clock.revision_order is not None
+            }
+            if observed.revision_order is not None:
+                order_clocks.add(observed)
+            contradictory_order = len({clock.revision_order for clock in order_clocks}) > 1
+            needs_order = any(
+                row.clock.revision != observed.revision and row.clock.revision_order is not None
+                for row in rows
+            )
+            if (
+                observed.revision_order is None
+                and needs_order
+                and order_clocks
+                and not contradictory_order
+            ):
+                proof = min(order_clocks, key=lambda clock: (clock.received_at, digest(clock)))
+                # Use only the ordinal from this round. The prior finding retains its actual clocks.
+                comparison_clock = replace(observed, revision_order=proof.revision_order)
+                order_evidence.append(
+                    DisclosureOrderEvidence(key[0], key[2], inp.cutoff, observed, proof)
+                )
+
         candidates = []
         for row in rows:
-            relation = _revision_relation(row.clock, observed) if observed else 1
+            relation = _revision_relation(row.clock, comparison_clock) if comparison_clock else 1
             retry = (
                 relation == 0
                 and inp.trigger is Trigger.OVERNIGHT
@@ -493,13 +533,14 @@ def _disclosure_cases(
                 if visible_at <= prior_cutoff:
                     issues.add((row.security.security_id, "PREOPEN_MISSING_FROM_OVERNIGHT"))
             candidates.append(row)
-        if not candidates:
-            continue
-        selected = _select_disclosure_version(candidates, observed)
-        if selected is not None:
-            latest[key] = selected
-            continue
-        clocks = {candidate.clock for candidate in candidates}
+        if not contradictory_order:
+            if not candidates:
+                continue
+            selected = _select_disclosure_version(candidates, comparison_clock)
+            if selected is not None:
+                latest[key] = selected
+                continue
+        clocks = {candidate.clock for candidate in candidates} | order_clocks
         if observed is not None:
             clocks.add(observed)
         issues.add((key[0].security_id, _VERSION_CONFLICT))
@@ -775,6 +816,7 @@ def run_trigger(
     sectors = prior.sectors if preopen and prior else ()
     news_cases = () if preopen else _news_cases(inp, policy, fingerprints, issues, events)
     version_conflicts: list[DisclosureVersionConflict] = []
+    order_evidence: list[DisclosureOrderEvidence] = []
     individual_cases = _disclosure_cases(
         inp,
         policy,
@@ -783,6 +825,7 @@ def run_trigger(
         disclosures,
         prior.cutoff if prior else None,
         version_conflicts,
+        order_evidence,
     )
     if not preopen:
         outcomes = _model_outcomes((*news_cases, *individual_cases), inp, lane, policy, exterior)
@@ -887,4 +930,5 @@ def run_trigger(
             )
         ),
         disclosure_version_conflicts=tuple(version_conflicts),
+        disclosure_order_evidence=tuple(order_evidence),
     )

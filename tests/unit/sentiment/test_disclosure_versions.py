@@ -189,3 +189,128 @@ def test_explicit_source_order_rejects_older_version_received_later(batch, envel
     result = check_preopen(batch, envelope, policy, night, revision(old, order=9, delta=5))
     assert result.disclosures == night.disclosures
     assert not result.issues and not result.disclosure_version_conflicts
+
+
+@pytest.mark.parametrize("prior_order", [None, 10])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_v06_qualified_same_version_order_enrichment_checks_new_revision(
+    batch,
+    envelope,
+    keys,
+    policy,
+    prior_order,
+    reverse,
+):
+    old, night = notice_chain(batch, envelope, keys[0], policy, order=prior_order)
+    updated_old = replace(old, clock=replace(old.clock, revision_order=10))
+    new = revision(old, order=11)
+    rows = (new, updated_old) if reverse else (updated_old, new)
+    pre = check_preopen(batch, envelope, policy, night, *rows)
+
+    (finding,) = pre.disclosures
+    assert finding.status == "STATUTORY_HARD_HAZARD" and finding.clock == new.clock
+    assert finding.evaluated_at == pre.cutoff
+    assert finding.proposed_entry_veto and pre.delta_disclosures == (finding,)
+    assert pre.issues == ((keys[0].security_id, "PREOPEN_MISSING_FROM_OVERNIGHT"),)
+    assert pre.coverage == "PARTIAL_COVERAGE"
+    assert not pre.disclosure_version_conflicts
+    if prior_order is None:
+        (evidence,) = pre.disclosure_order_evidence
+        assert evidence.security == keys[0] and evidence.item_id == old.item_id
+        assert evidence.observed_clock == old.clock and evidence.order_clock == updated_old.clock
+        assert evidence.checked_at == pre.cutoff and evidence.order_clock.check(pre.cutoff) is None
+    else:
+        assert not pre.disclosure_order_evidence
+    assert night.disclosures[0].clock == old.clock
+    assert view(pre, envelope)["event_cards"][0]["label"] == "观望提示"
+
+
+@pytest.mark.parametrize("prior_order", [None, 10])
+def test_v06_order_enrichment_alone_is_idempotent(batch, envelope, keys, policy, prior_order):
+    old, night = notice_chain(batch, envelope, keys[0], policy, order=prior_order, hard=True)
+    updated_old = replace(
+        old,
+        clock=replace(
+            old.clock,
+            revision_order=10,
+            received_at=old.clock.received_at + timedelta(seconds=1),
+        ),
+    )
+    pre = check_preopen(batch, envelope, policy, night, updated_old)
+    assert pre.disclosures == night.disclosures
+    assert not pre.issues and not pre.delta_disclosures and not pre.disclosure_order_evidence
+    assert pre.coverage == "COMPLETE"
+
+
+@pytest.mark.parametrize("bad_proof", ["absent", "after_cutoff", "invalid", "other_source"])
+def test_v06_unqualified_enrichment_reports_conflict_and_keeps_existing_hazard(
+    batch,
+    envelope,
+    keys,
+    policy,
+    bad_proof,
+):
+    old, night = notice_chain(batch, envelope, keys[0], policy, hard=True)
+    update = revision(old, order=11, hard=False)
+    proof = replace(old.clock, revision_order=10)
+    if bad_proof == "after_cutoff":
+        proof = replace(proof, received_at=cutoff(batch, Trigger.PREOPEN) + timedelta(seconds=1))
+    elif bad_proof == "invalid":
+        proof = replace(proof, revision_order=-1)
+    elif bad_proof == "other_source":
+        proof = replace(proof, source_id="other-source")
+    rows = (update,) if bad_proof == "absent" else (replace(old, clock=proof), update)
+    pre = check_preopen(batch, envelope, policy, night, *rows)
+    (hazard,) = (finding for finding in pre.disclosures if finding.clock.source_id == "exchange")
+    assert hazard == night.disclosures[0] and hazard.proposed_entry_veto
+    assert not pre.disclosure_order_evidence
+    assert pre.coverage == "PARTIAL_COVERAGE"
+    assert (keys[0].security_id, "DISCLOSURE_VERSION_CONFLICT") in pre.issues
+    assert set(pre.disclosure_version_conflicts[0].clocks) == {old.clock, update.clock}
+
+
+@pytest.mark.parametrize("prior_order", [None, 10])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_v06_conflicting_order_enrichment_blocks_selection_in_both_permutations(
+    batch,
+    envelope,
+    keys,
+    policy,
+    prior_order,
+    reverse,
+):
+    old, night = notice_chain(batch, envelope, keys[0], policy, order=prior_order, hard=True)
+    order_ten = replace(old, clock=replace(old.clock, revision_order=10))
+    order_twelve = replace(old, clock=replace(old.clock, revision_order=12))
+    update = revision(old, order=11, hard=False)
+    rows = (order_ten, update, order_twelve)
+    pre = check_preopen(batch, envelope, policy, night, *(rows[::-1] if reverse else rows))
+    assert pre.disclosures == night.disclosures and pre.disclosures[0].proposed_entry_veto
+    assert not pre.delta_disclosures and not pre.disclosure_order_evidence
+    assert pre.coverage == "PARTIAL_COVERAGE"
+    assert (keys[0].security_id, "DISCLOSURE_VERSION_CONFLICT") in pre.issues
+    assert {old.clock, order_ten.clock, order_twelve.clock} <= set(
+        pre.disclosure_version_conflicts[0].clocks
+    )
+
+
+def test_v06_order_enrichment_does_not_reclock_retained_hazard(
+    batch,
+    envelope,
+    keys,
+    policy,
+):
+    old, night = notice_chain(batch, envelope, keys[0], policy, hard=True)
+    source_clock = replace(
+        old.clock,
+        revision_order=10,
+        received_at=cutoff(batch, Trigger.PREOPEN),
+    )
+    update = revision(old, order=11, hard=False)
+    pre = check_preopen(batch, envelope, policy, night, replace(old, clock=source_clock), update)
+    (carry,) = pre.disclosures
+    assert carry.pending_review is not None and carry.pending_review.clock == update.clock
+    assert replace(carry, pending_review=None) == night.disclosures[0]
+    (evidence,) = pre.disclosure_order_evidence
+    assert evidence.checked_at == source_clock.received_at == pre.cutoff
+    assert evidence.order_clock == source_clock

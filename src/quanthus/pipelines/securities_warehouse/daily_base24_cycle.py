@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quanthus.p10_daily_sidecar_publisher import publish_sidecar_if_configured
+
 from .base22 import canonical, file_sha
 from .base22_sources import disjoint_output, physical_path
 from .daily_base24 import build, verify
@@ -387,6 +389,22 @@ def publish(config: dict[str, Any], value: dict[str, Any]) -> None:
         day = value["market_date"]
         index["dates"][day] = value
         atomic(index_path, index)
+        sidecar_result = publish_sidecar_if_configured(config, value)
+        if sidecar_result is not None:
+            sidecar_receipt = Path(value["core"]).parent / "p10-sidecar-publication.json"
+            if not sidecar_receipt.exists():
+                write(sidecar_receipt, sidecar_result)
+            else:
+                existing = object_at(sidecar_receipt)
+                if existing != sidecar_result:
+                    same_event = (
+                        existing.get("record_id") == sidecar_result.get("record_id")
+                        and existing.get("delivery_id") == sidecar_result.get("delivery_id")
+                        and existing.get("core_manifest_sha256")
+                        == sidecar_result.get("core_manifest_sha256")
+                    )
+                    if not same_event:
+                        raise ValueError("P10_SIDECAR_PUBLICATION_RECEIPT_CONFLICT")
         for field, filename in [
             ("core", "CURRENT_DAILY_CORE_BASE24.json"),
             ("product", "CURRENT_DAILY_1D5M_BASE24.json"),

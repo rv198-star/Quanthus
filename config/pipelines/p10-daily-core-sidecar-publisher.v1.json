@@ -1,0 +1,48 @@
+{
+  "schema": "quanthus.p10.daily-core-sidecar-publisher-seam-contract.v1",
+  "id": "p10-726-publisher-runtime-r1-20261126",
+  "work_item": "P10-DATA-P12-DAILY-001",
+  "issue": 726,
+  "status": "BOUNDED_LOCAL_CANDIDATE_DEFAULT_OFF",
+  "grants_authority": false,
+  "created_for": {
+    "task": "p10-726-publisher-adapter",
+    "round": "p10-726-publisher-runtime-r1-20261126",
+    "brief": "artifacts/p12/experience-20261120/coordination/handoffs/20261126-dispatch-recovery/726-PUBLISHER-RUNTIME-R1-BRIEF.md",
+    "brief_sha256": "e6b7b7097b9338754b50cd53147b3221c6f02e8e8c47e9996eeb96631fb1fcb5",
+    "start_order": "artifacts/p12/experience-20261120/coordination/handoffs/20261126-dispatch-recovery/726-PUBLISHER-RUNTIME-R1-START-ORDER.json",
+    "start_order_sha256": "05486c871e4fc540ebd78039aae9f5397bdf3bacafdf2d809f279e11bc5ecd22",
+    "library_commit": "5b7da8128dbc6ebe0a008b4f22dcede75aac1c90",
+    "library_tree": "b18279113f6da636cdf66da664ae2339cb51fab0"
+  },
+  "seam": {
+    "cycle_config_key": "p10_daily_sidecar_publisher",
+    "activation": "absent key or enabled not true is a no-op; an explicit key requires enabled true and a config path",
+    "adapter_config_schema": "quanthus.p10.daily-core-sidecar-publisher-config.v1",
+    "adapter_version": "p10-daily-core-sidecar-publisher-v1",
+    "module": "src/quanthus/p10_daily_sidecar_publisher.py",
+    "hook": "src/quanthus/pipelines/securities_warehouse/daily_base24_cycle.py::publish inside publication.lock",
+    "default": "off",
+    "no_default_production_root": true
+  },
+  "scope": {
+    "hard_members": ["dwd_security_bar", "dwd_trading_calendar"],
+    "intervals": ["1d"],
+    "alias": {
+      "dwd-daily-calendar": "same physical member when version and bytes match"
+    },
+    "purpose": "production_daily",
+    "consumer": "CN02 8791 / P12 #749 A to E1/P11",
+    "m0_binding": "sha256 of the P11 first-launch input table carried as binding.m0_ref",
+    "reads": "verified Core manifest/receipt/catalog bytes only; never payload rows",
+    "writes": "explicit disjoint sidecar metadata root plus one isolated p10-sidecar-publication.json receipt beside core-receipt.json",
+    "excludes": "no timers, no deployment, no source collection, no consumer admission, no production activation, no P11/P12 contract change"
+  },
+  "acceptance_focus": [
+    "default-off leaves existing DATES/CURRENT pointer behavior byte-identical",
+    "invalid explicit config or forged caller strings fail closed",
+    "same-core retry and 5m status transitions never mint revisions",
+    "crash between index write and seam recovers without duplicates or backfilled clocks",
+    "source/validation/commit/visibility clocks keep their original evidence semantics"
+  ]
+}

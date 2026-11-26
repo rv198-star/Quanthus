@@ -37,6 +37,10 @@ def digest(value: object) -> str:
     return "sha256:" + hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
 
 
+def nonblank(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def aware(value: datetime) -> bool:
     return isinstance(value, datetime) and value.utcoffset() is not None
 
@@ -277,8 +281,8 @@ class SourceClock:
 
     def check(self, cutoff: datetime) -> str | None:
         if (
-            not self.source_id.strip()
-            or not self.revision.strip()
+            not nonblank(self.source_id)
+            or not nonblank(self.revision)
             or not aware(self.published_at)
             or not aware(self.received_at)
             or self.received_at < self.published_at
@@ -317,6 +321,23 @@ class TimedMetric:
             and aware(self.received_at)
             and self.observed_at <= self.received_at <= cutoff
             and (cutoff - self.observed_at).total_seconds() <= max_age_seconds
+        )
+
+
+@dataclass(frozen=True)
+class AnchorSession:
+    anchor_id: str
+    session_open: datetime
+    session_close: datetime
+    available_at: datetime
+
+    def visible(self, cutoff: datetime) -> bool:
+        return (
+            aware(self.session_open)
+            and aware(self.session_close)
+            and aware(self.available_at)
+            and self.available_at <= cutoff
+            and self.session_open < self.session_close
         )
 
 

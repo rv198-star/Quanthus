@@ -1,0 +1,431 @@
+"""Regressions from the independent review of #759."""
+
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
+
+import pytest
+from test_dag import clock, cutoff, trigger_input, view
+
+from quanthus.decision_api import DecisionTimeoutError
+from quanthus.sentiment.contracts import (
+    AccountState,
+    AnchorBar,
+    AnchorSession,
+    Disclosure,
+    NewsItem,
+    ScanCandidate,
+    TimedMetric,
+    build_watch_envelope,
+)
+from quanthus.sentiment.dag import Trigger, run_trigger
+from quanthus.sentiment.decisions import (
+    DecisionLane,
+    DecisionResult,
+    OnlineBudget,
+    Opinion,
+    Reservation,
+)
+from quanthus.sentiment.experts import project_facts
+from quanthus.sentiment.trees import EventFinding, Gauge, price_tree
+
+
+class OfflineLane:
+    def __init__(self, *results):
+        self.results = iter(results)
+
+    def classify(self, cases, *_args, **_kwargs):
+        return tuple(next(self.results) for _ in cases)
+
+
+def opinion(p, evidence, *, confidence=".95"):
+    return DecisionResult(
+        Opinion(Decimal(p), "NOT_AN_AGREEMENT", None, Decimal(confidence), 2, evidence),
+        "MODEL_OK",
+    )
+
+
+def warm_hazard(batch, env, key, policy):
+    disclosed = batch.signal_close + timedelta(hours=1)
+    row = Disclosure(
+        "hazard",
+        key,
+        "债务进展",
+        "尚存未入表的担保。",
+        clock(disclosed),
+    )
+    warm = run_trigger(
+        trigger_input(batch, env, Trigger.WARMUP, disclosures=(row,)),
+        policy,
+        lane=OfflineLane(opinion(".95", "old-evidence")),
+    )
+    assert warm.disclosures[0].status == "HIDDEN_HARD_HAZARD"
+    return row, warm
+
+
+def revised(row, cut, *, title=None):
+    return replace(
+        row,
+        clock=replace(row.clock, revision="r2", received_at=cut - timedelta(minutes=1)),
+        title=title or row.title,
+        public_text=row.public_text + "更正附录。",
+    )
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_d05_preopen_preserves_prior_hard_hazard_and_exposes_pending_review(
+    batch,
+    keys,
+    bridges,
+    policy,
+    held,
+):
+    security = keys[0]
+    env = build_watch_envelope(
+        batch,
+        (ScanCandidate(security, "scan"),),
+        (AccountState(security, "held"),) if held else (),
+        bridges,
+    )
+    prior_row, warm = warm_hazard(batch, env, security, policy)
+    night = run_trigger(trigger_input(batch, env, Trigger.OVERNIGHT), policy, prior=warm)
+    updated = revised(prior_row, cutoff(batch, Trigger.PREOPEN))
+
+    # The preopen trigger cannot use a decision lane, even when passed one.
+    pre = run_trigger(
+        trigger_input(batch, env, Trigger.PREOPEN, disclosures=(updated,)),
+        policy,
+        prior=night,
+        lane=object(),
+    )
+    carry = pre.disclosures[0]
+    assert replace(carry, pending_review=None) == warm.disclosures[0]
+    assert carry.evaluated_at == cutoff(batch, Trigger.WARMUP)
+    assert carry.pending_review.clock == updated.clock
+    assert carry.pending_review.checked_at == pre.cutoff
+    assert carry.pending_review.reason == "PREOPEN_HARD_CHECK_ONLY"
+    assert carry.alert and carry.proposed_entry_veto is (not held)
+    assert pre.coverage == "PARTIAL_COVERAGE" and pre.delta_disclosures == (carry,)
+    assert project_facts(pre, env)[0].veto_reason == (None if held else "HIDDEN_HARD_HAZARD")
+    card = view(pre, env)["event_cards"][0]
+    assert card["revision"] == "r1" and card["pending_review"]["revision"] == "r2"
+    assert card["evaluated_at"] == warm.cutoff.isoformat()
+
+    statutory = replace(updated, title="收到立案告知书")
+    confirmed = run_trigger(
+        trigger_input(batch, env, Trigger.PREOPEN, disclosures=(statutory,)),
+        policy,
+        prior=night,
+        lane=object(),
+    ).disclosures[0]
+    assert confirmed.status == "STATUTORY_HARD_HAZARD" and confirmed.clock == updated.clock
+    assert confirmed.evaluated_at == pre.cutoff and confirmed.pending_review is None
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "ONLINE_DECISION_TIMEOUT",
+        "BUDGET_SKIPPED",
+        "MODEL_REPLAY_UNAVAILABLE",
+        "BUDGET_LEDGER_UNAVAILABLE",
+        "MODEL_ANSWER_UNAVAILABLE",
+    ],
+)
+@pytest.mark.parametrize("during_review", [False, True])
+def test_d06_incomplete_primary_or_review_keeps_effective_veto(
+    batch,
+    envelope,
+    keys,
+    policy,
+    reason,
+    during_review,
+):
+    original, warm = warm_hazard(batch, envelope, keys[0], policy)
+    update = revised(original, cutoff(batch, Trigger.OVERNIGHT))
+    primary = (opinion(".70", "new-primary"),) if during_review else ()
+    night = run_trigger(
+        trigger_input(batch, envelope, Trigger.OVERNIGHT, disclosures=(update,)),
+        policy,
+        prior=warm,
+        lane=OfflineLane(*primary, DecisionResult(None, reason)),
+    )
+    carry = night.disclosures[0]
+    assert replace(carry, pending_review=None) == warm.disclosures[0]
+    assert carry.pending_review.reason == reason
+    assert carry.pending_review.clock == update.clock
+    assert carry.pending_review.decision_digests == (("new-primary",) if during_review else ())
+    assert (keys[0].security_id, reason) in night.issues
+    assert night.coverage == "PARTIAL_COVERAGE"
+    assert project_facts(night, envelope)[0].veto_reason == "HIDDEN_HARD_HAZARD"
+
+    # The same update seen again at 09:05 was already checked at 06:30.
+    pre = run_trigger(
+        trigger_input(batch, envelope, Trigger.PREOPEN, disclosures=(update,)),
+        policy,
+        prior=night,
+        lane=object(),
+    )
+    assert pre.disclosures == night.disclosures and not pre.delta_disclosures
+
+
+def test_d06_complete_fresh_opinion_replaces_old_hazard(batch, envelope, keys, policy):
+    original, warm = warm_hazard(batch, envelope, keys[0], policy)
+    update = revised(original, cutoff(batch, Trigger.OVERNIGHT))
+    inp = trigger_input(batch, envelope, Trigger.OVERNIGHT, disclosures=(update,))
+    ambiguous = run_trigger(
+        inp,
+        policy,
+        prior=warm,
+        lane=OfflineLane(opinion(".67", "p"), opinion(".66", "r")),
+    )
+    assert ambiguous.disclosures[0].pending_review.reason == "HAZARD_NOT_RESOLVED"
+    assert ambiguous.disclosures[0].proposed_entry_veto
+    fresh = run_trigger(inp, policy, prior=warm, lane=OfflineLane(opinion(".12", "fresh")))
+    effective = fresh.disclosures[0]
+    assert effective.status == "NO_DISCLOSURE_ALERT" and effective.clock == update.clock
+    assert effective.decision_digests == ("fresh",) and effective.evaluated_at == fresh.cutoff
+    assert effective.pending_review is None and fresh.coverage == "COMPLETE"
+    assert project_facts(fresh, envelope)[0].veto_reason is None
+
+
+def test_n1_n2_preopen_reconciles_by_record_and_marks_unchecked(batch, envelope, keys, policy):
+    night = run_trigger(trigger_input(batch, envelope, Trigger.OVERNIGHT), policy)
+    before = night.cutoff - timedelta(minutes=10)
+    hard = Disclosure("missed", keys[0], "收到立案告知书", "", clock(before))
+    unchecked = Disclosure(
+        "unchecked", keys[1], "担保公告", "", clock(night.cutoff + timedelta(hours=1))
+    )
+    pre = run_trigger(
+        trigger_input(batch, envelope, Trigger.PREOPEN, disclosures=(hard, unchecked)),
+        policy,
+        prior=night,
+        lane=object(),
+    )
+    findings = {d.item_id: d for d in pre.disclosures}
+    assert findings["missed"].proposed_entry_veto
+    assert pre.delta_disclosures == (findings["missed"],)
+    assert (keys[0].security_id, "PREOPEN_MISSING_FROM_OVERNIGHT") in pre.issues
+    assert findings["unchecked"].pending_review.reason == "PREOPEN_HARD_CHECK_ONLY"
+    assert findings["unchecked"].evaluated_at is None
+    assert pre.coverage == "PARTIAL_COVERAGE"
+    assert len(view(pre, envelope)["event_cards"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("exc", "reason"),
+    [
+        (ValueError, "MODEL_REQUEST_FAILED"),
+        (OSError, "MODEL_REQUEST_FAILED"),
+        (KeyError, "MODEL_REQUEST_FAILED"),
+        (RuntimeError, "MODEL_REQUEST_FAILED"),
+        (DecisionTimeoutError, "ONLINE_DECISION_TIMEOUT"),
+        (None, "MODEL_REQUEST_FAILED"),
+    ],
+)
+def test_d09_transport_failure_keeps_reservation_and_local_outputs(
+    tmp_path,
+    batch,
+    envelope,
+    keys,
+    policy,
+    exc,
+    reason,
+):
+    invoked = []
+
+    def failed(request, deadline):
+        invoked.append((request.model, deadline))
+        if exc:
+            raise exc("injected detail")
+        return {"invalid": "wrong response type"}
+
+    ledger = tmp_path / "used.sqlite"
+    budget = OnlineBudget(
+        policy,
+        lambda _: Reservation(Decimal(".20"), 10),
+        failed,
+        lambda: 1.0,
+        ledger_path=ledger,
+    )
+    at = batch.signal_close + timedelta(minutes=1)
+    inp = trigger_input(
+        batch,
+        envelope,
+        Trigger.WARMUP,
+        news=(NewsItem("news", "美联储利率", "", clock(at, "feed")),),
+        disclosures=(Disclosure("hard", keys[0], "收到立案告知书", "", clock(at)),),
+        metrics=(
+            TimedMetric("vix_level", Decimal(20), at, at, "metrics"),
+            TimedMetric("turnover_p20", Decimal(".95"), at, at, "metrics"),
+        ),
+    )
+    control = run_trigger(inp, policy)
+    receipt = run_trigger(inp, policy, lane=DecisionLane("p", "s", online=budget))
+    assert (receipt.external, receipt.internal) == (control.external, control.internal)
+    assert receipt.internal.metrics and receipt.disclosures[0].proposed_entry_veto
+    assert ("DECISION", reason) in receipt.issues and receipt.coverage == "PARTIAL_COVERAGE"
+    assert invoked == [("p", 11.0)]
+    with closing(sqlite3.connect(ledger)) as db:
+        assert db.execute("SELECT usd, seconds, primaries FROM use_by_day").fetchone() == (
+            "0.20",
+            10.0,
+            1,
+        )
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        None,
+        RuntimeError,
+        OSError,
+        KeyError,
+        {},
+        Reservation(0.05, 10),
+        Reservation(True, 10),
+        Reservation("0.05", 10),
+        Reservation(Decimal("-0.05"), 10),
+        Reservation(Decimal("NaN"), 10),
+        Reservation(Decimal("Infinity"), 10),
+        Reservation(Decimal(".05"), float("nan")),
+        Reservation(Decimal(".05"), "10"),
+        Reservation(Decimal(".05"), True),
+        Reservation(Decimal(".05"), None),
+        Reservation(Decimal(".05"), float("inf")),
+    ],
+)
+def test_d09_quote_failures_create_no_reservation(
+    tmp_path,
+    batch,
+    envelope,
+    keys,
+    policy,
+    quote,
+):
+    def get_quote(_):
+        if isinstance(quote, type) and issubclass(quote, Exception):
+            raise quote("injected detail")
+        return quote
+
+    def unexpected(_request, _deadline):
+        pytest.fail("invalid quotes must never invoke the transport")
+
+    ledger = tmp_path / "unused.sqlite"
+    budget = OnlineBudget(policy, get_quote, unexpected, ledger_path=ledger)
+    at = batch.signal_close + timedelta(minutes=10)
+    inp = trigger_input(
+        batch,
+        envelope,
+        Trigger.WARMUP,
+        news=(NewsItem("news", "美联储利率", "", clock(at, "feed")),),
+        disclosures=(Disclosure("hard", keys[0], "收到立案告知书", "", clock(at)),),
+    )
+    receipt = run_trigger(inp, policy, lane=DecisionLane("p", "s", online=budget))
+    assert ("DECISION", "BUDGET_SKIPPED") in receipt.issues
+    assert receipt.disclosures[0].proposed_entry_veto and not ledger.exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        ("item_id", None),
+        ("item_id", 42),
+        ("source_id", None),
+        ("source_id", 43),
+        ("revision", None),
+        ("revision", 44),
+    ],
+)
+def test_n4_bad_identifier_isolated_with_qualified_neighbor(
+    batch,
+    envelope,
+    keys,
+    policy,
+    field,
+    bad,
+):
+    at = batch.signal_close + timedelta(minutes=30)
+    poor = Disclosure("bad", keys[0], "收到立案告知书", "", clock(at))
+    malformed = (
+        replace(poor, item_id=bad)
+        if field == "item_id"
+        else replace(poor, clock=replace(poor.clock, **{field: bad}))
+    )
+    hard = replace(poor, security=keys[1], item_id="valid")
+    receipt = run_trigger(
+        trigger_input(batch, envelope, Trigger.WARMUP, disclosures=(malformed, hard)),
+        policy,
+    )
+    assert [item.item_id for item in receipt.disclosures] == ["valid"]
+    assert receipt.coverage == "PARTIAL_COVERAGE"
+    assert receipt.issues[0][0] == keys[0].security_id
+
+
+def test_n3_first_scheduled_session_required_even_when_only_later_bar_received(batch, policy):
+    at = batch.signal_close + timedelta(minutes=10)
+    event = EventFinding(
+        "e",
+        "消息",
+        clock(at),
+        "",
+        ("semiconductor",),
+        "ACCEPTED",
+        "TAILWIND",
+        "OFFICIAL_CONFIRMED",
+        Decimal(".95"),
+        2,
+    )
+    opened = at + timedelta(hours=7)
+    closed = opened + timedelta(hours=6)
+    first = AnchorSession("SOX", opened, closed, at)
+    second = replace(
+        first, session_open=opened + timedelta(days=1), session_close=closed + timedelta(days=1)
+    )
+    bar = AnchorBar(
+        "SOX",
+        opened,
+        closed,
+        closed + timedelta(minutes=1),
+        *map(Decimal, ("102", "104", "101", "104", "100")),
+        "bars",
+    )
+    later = replace(
+        bar,
+        session_open=second.session_open,
+        session_close=second.session_close,
+        received_at=second.session_close + timedelta(minutes=1),
+    )
+    gauge = Gauge("INT_NEUTRAL", "COMPLETE", (), ())
+    checked_at = later.received_at
+    both = (first, second)
+    assert (
+        price_tree(event, "semiconductor", (later,), checked_at, gauge, policy).status
+        == "ANCHOR_UNAVAILABLE"
+    )
+    assert (
+        price_tree(
+            event,
+            "semiconductor",
+            (later,),
+            checked_at,
+            gauge,
+            policy,
+            sessions=both,
+        ).status
+        == "ANCHOR_UNAVAILABLE"
+    )
+    assert (
+        price_tree(
+            event,
+            "semiconductor",
+            (later, bar),
+            checked_at,
+            gauge,
+            policy,
+            sessions=both,
+        ).status
+        == "GENUINE_OVERNIGHT_BID"
+    )

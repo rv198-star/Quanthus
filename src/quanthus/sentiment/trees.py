@@ -13,7 +13,17 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 from types import MappingProxyType
 
-from .contracts import AnchorBar, Disclosure, SourceClock, TimedMetric, aware, digest, fixed
+from .contracts import (
+    AnchorBar,
+    AnchorSession,
+    Disclosure,
+    SourceClock,
+    TimedMetric,
+    aware,
+    digest,
+    fixed,
+    nonblank,
+)
 
 
 @dataclass(frozen=True)
@@ -256,6 +266,8 @@ def price_tree(
     cutoff: datetime,
     internal: Gauge,
     policy: Policy,
+    *,
+    sessions: tuple[AnchorSession, ...] = (),
 ) -> SectorFinding:
     anchor_id = policy.clusters[cluster_id][0]
     if event.status != "ACCEPTED" or event.clock.check(cutoff) is not None:
@@ -264,18 +276,29 @@ def price_tree(
         return SectorFinding(cluster_id, event, "NO_DIRECTIONAL_CONFIRMATION", "CONTESTED", None)
     if event.clock.precision != "EXACT":
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
-    # Inspect the first post-event session only. A later bar cannot absorb a missing first close.
-    candidates = [
+    # Use the declared session calendar even when its first print is missing.
+    relevant = [session for session in sessions if session.anchor_id == anchor_id]
+    if any(not session.visible(cutoff) for session in relevant):
+        return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
+    expected = {
+        (session.session_open, session.session_close)
+        for session in relevant
+        if event.clock.published_at < session.session_close
+    }
+    if not expected:
+        return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
+    first_close = min(end for _, end in expected)
+    first_sessions = {(start, end) for start, end in expected if end == first_close}
+    if len(first_sessions) != 1:
+        return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
+    first = {
         row
         for row in bars
         if row.anchor_id == anchor_id
+        and aware(row.session_open)
         and aware(row.session_close)
-        and event.clock.published_at < row.session_close
-    ]
-    if not candidates:
-        return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
-    first_close = min(row.session_close for row in candidates)
-    first = {row for row in candidates if row.session_close == first_close}
+        and (row.session_open, row.session_close) in first_sessions
+    }
     if len(first) != 1:
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
     row = next(iter(first))
@@ -377,7 +400,7 @@ def disclosure_valid(row: Disclosure) -> bool:
     if (
         not isinstance(row.title, str)
         or not isinstance(row.public_text, str)
-        or not row.item_id.strip()
+        or not nonblank(row.item_id)
         or not row.title.strip()
         or row.truncated
     ):
@@ -387,7 +410,7 @@ def disclosure_valid(row: Disclosure) -> bool:
     return bool(
         row.extraction_status == "DERIVED_OK"
         and row.extraction_version
-        and row.parent_pdf_sha256
+        and isinstance(row.parent_pdf_sha256, str)
         and re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", row.parent_pdf_sha256)
         and 0 < len(row.public_text.encode("utf-8")) < 32 * 1024
     )

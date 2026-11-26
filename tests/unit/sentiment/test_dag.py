@@ -19,6 +19,7 @@ from quanthus.decision_api import (
 from quanthus.sentiment.contracts import (
     AccountState,
     AnchorBar,
+    AnchorSession,
     Disclosure,
     NewsItem,
     ScanCandidate,
@@ -306,6 +307,7 @@ def test_anchor_dst_holiday_late_incomplete_and_price_controls(policy):
             Decimal(".95"),
             2,
         )
+        sessions = (AnchorSession("SOX", row.session_open, close, at - timedelta(days=1)),)
         assert close.astimezone(tz).hour == hour
         before = close - timedelta(hours=5)
         after = close + timedelta(minutes=3)
@@ -316,21 +318,29 @@ def test_anchor_dst_holiday_late_incomplete_and_price_controls(policy):
             (replace(row, status="INCOMPLETE"), after),
         ):
             assert (
-                price_tree(event, "semiconductor", (sample,), limit, gauge, policy).status
+                price_tree(
+                    event, "semiconductor", (sample,), limit, gauge, policy, sessions=sessions
+                ).status
                 == "ANCHOR_UNAVAILABLE"
             )
         assert (
-            price_tree(event, "semiconductor", (row,), after, gauge, policy).status
+            price_tree(
+                event, "semiconductor", (row,), after, gauge, policy, sessions=sessions
+            ).status
             == "GENUINE_OVERNIGHT_BID"
         )
         fading = replace(row, low=Decimal("99"), close=Decimal("100"))
         assert (
-            price_tree(event, "semiconductor", (fading,), after, gauge, policy).status
+            price_tree(
+                event, "semiconductor", (fading,), after, gauge, policy, sessions=sessions
+            ).status
             == "GAP_AND_FADE_TRAP"
         )
         later = replace(event, clock=clock(close))
         assert (
-            price_tree(later, "semiconductor", (row,), after, gauge, policy).status
+            price_tree(
+                later, "semiconductor", (row,), after, gauge, policy, sessions=sessions
+            ).status
             == "ANCHOR_UNAVAILABLE"
         )
 

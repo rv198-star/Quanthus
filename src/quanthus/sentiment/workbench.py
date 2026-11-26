@@ -23,6 +23,7 @@ def _url(value: str) -> str | None:
 
 
 def _card(item: DisclosureFinding) -> dict[str, Any]:
+    pending = item.pending_review
     return {
         "security_id": item.security.security_id,
         "listing_code": item.security.listing_code,
@@ -36,6 +37,16 @@ def _card(item: DisclosureFinding) -> dict[str, Any]:
         "published_at": item.clock.published_at.isoformat(),
         "received_at": item.clock.received_at.isoformat(),
         "precision": item.clock.precision,
+        "evaluated_at": item.evaluated_at.isoformat() if item.evaluated_at else None,
+        "pending_review": {
+            "reason": pending.reason,
+            "label": "待复核",
+            "revision": pending.clock.revision,
+            "received_at": pending.clock.received_at.isoformat(),
+            "checked_at": pending.checked_at.isoformat(),
+        }
+        if pending
+        else None,
         "first_eligible_at": item.clock.first_eligible_at.isoformat()
         if item.clock.first_eligible_at
         else None,

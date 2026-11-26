@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .contracts import (
     AnchorBar,
+    AnchorSession,
     BatchKey,
     Disclosure,
     NewsItem,
@@ -22,6 +23,7 @@ from .contracts import (
     WatchRow,
     aware,
     digest,
+    nonblank,
 )
 from .decisions import DecisionLane, DecisionResult, Opinion, PublicCase
 from .trees import (
@@ -63,6 +65,18 @@ class TriggerInput:
     anchors: tuple[AnchorBar, ...] = ()
     measurements: tuple[SecurityMeasurements, ...] = ()
     window_deadline: float | None = None
+    anchor_sessions: tuple[AnchorSession, ...] = ()
+
+
+_HARD_HAZARDS = frozenset({"STATUTORY_HARD_HAZARD", "HIDDEN_HARD_HAZARD"})
+
+
+@dataclass(frozen=True)
+class DisclosureReview:
+    clock: SourceClock
+    checked_at: datetime
+    reason: str
+    decision_digests: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -79,13 +93,12 @@ class DisclosureFinding:
     amount_denominator: TimedMetric | None = None
     decision_digests: tuple[str, ...] = ()
     binding_force: str | None = None
+    evaluated_at: datetime | None = None
+    pending_review: DisclosureReview | None = None
 
     @property
     def proposed_entry_veto(self) -> bool:
-        return self.position_states == ("empty",) and self.status in {
-            "STATUTORY_HARD_HAZARD",
-            "HIDDEN_HARD_HAZARD",
-        }
+        return self.position_states == ("empty",) and self.status in _HARD_HAZARDS
 
     @property
     def alert(self) -> bool:
@@ -288,6 +301,61 @@ def _retryable(status: str) -> bool:
     }
 
 
+_UNRESOLVED_DISCLOSURES = frozenset(
+    {
+        "PREOPEN_HARD_CHECK_ONLY",
+        "DUPLICATE",
+        "NO_QUALIFIED_PUBLIC_TEXT",
+        "MODEL_LOW_CONFIDENCE",
+        "DISCLOSURE_CONTESTED_BY_MODELS",
+        "HAZARD_NOT_RESOLVED",
+        "STATUTORY_REVIEW_REQUIRED",
+    }
+)
+_DisclosureKey = tuple[SecurityKey, str, str]
+
+
+def _record_disclosure(
+    findings: dict[_DisclosureKey, DisclosureFinding],
+    issues: set[tuple[str, str]],
+    candidate: DisclosureFinding,
+    cutoff: datetime,
+) -> None:
+    key = (candidate.security, candidate.clock.source_id, candidate.item_id)
+    previous = findings.get(key)
+    reason = candidate.status
+    unresolved = _retryable(reason) or reason in _UNRESOLVED_DISCLOSURES
+    if previous and previous.status in _HARD_HAZARDS and reason == "SUSPENSION":
+        unresolved = True
+    if unresolved:
+        issues.add((candidate.security.security_id, reason))
+        attempt = DisclosureReview(candidate.clock, cutoff, reason, candidate.decision_digests)
+        effective = (
+            previous
+            if previous and (previous.evaluated_at is not None or previous.status in _HARD_HAZARDS)
+            else candidate
+        )
+        findings[key] = replace(effective, pending_review=attempt)
+    else:
+        findings[key] = replace(candidate, evaluated_at=cutoff)
+
+
+def _should_evaluate(
+    previous: DisclosureFinding | None,
+    clock: SourceClock,
+    trigger: Trigger,
+) -> bool:
+    if previous is None:
+        return True
+    attempt = previous.pending_review
+    latest = attempt.clock if attempt else previous.clock
+    if clock.received_at > latest.received_at:
+        return True
+    return bool(
+        trigger is Trigger.OVERNIGHT and attempt and clock == latest and _retryable(attempt.reason)
+    )
+
+
 def _news_cases(
     inp: TriggerInput,
     policy: Policy,
@@ -297,16 +365,14 @@ def _news_cases(
 ) -> tuple[_NewsCase, ...]:
     qualified = []
     for row in inp.news:
+        if not nonblank(row.item_id):
+            issues.add(("NEWS", "NEWS_MALFORMED"))
+            continue
         key = (row.clock.source_id, row.item_id)
         clock_issue = row.clock.check(inp.cutoff)
         if clock_issue == "NOT_YET_VISIBLE":
             continue
-        if (
-            clock_issue
-            or not row.item_id.strip()
-            or not isinstance(row.title, str)
-            or not isinstance(row.public_text, str)
-        ):
+        if clock_issue or not isinstance(row.title, str) or not isinstance(row.public_text, str):
             issues.add((row.item_id, clock_issue or "NEWS_MALFORMED"))
         elif key not in known or (
             row.clock.received_at > known[key].clock.received_at
@@ -369,19 +435,14 @@ def _disclosure_cases(
         if clock_issue or not disclosure_valid(row):
             issues.add((row.security.security_id, clock_issue or "DISCLOSURE_MALFORMED"))
             continue
-        if inp.trigger is Trigger.PREOPEN and prior_cutoff is not None:
-            visible_at = max(
-                row.clock.received_at, row.clock.first_eligible_at or row.clock.received_at
-            )
-            if visible_at <= prior_cutoff:
-                continue
         key = (row.security, row.clock.source_id, row.item_id)
-        if key not in known or (
-            row.clock.received_at > known[key].clock.received_at
-            or inp.trigger is Trigger.OVERNIGHT
-            and _retryable(known[key].status)
-            and known[key].clock == row.clock
-        ):
+        if _should_evaluate(known.get(key), row.clock, inp.trigger):
+            if inp.trigger is Trigger.PREOPEN and prior_cutoff is not None:
+                visible_at = max(
+                    row.clock.received_at, row.clock.first_eligible_at or row.clock.received_at
+                )
+                if visible_at <= prior_cutoff:
+                    issues.add((row.security.security_id, "PREOPEN_MISSING_FROM_OVERNIGHT"))
             qualified.append(row)
 
     cases = []
@@ -395,15 +456,20 @@ def _disclosure_cases(
     ):
         watch = watches[row.security]
         key = (row.security, row.clock.source_id, row.item_id)
+        previous = known.get(key)
+        prior_hazard = previous is not None and previous.status in _HARD_HAZARDS
         if statutory_hazard(row.title, row.public_text):
-            known[key] = _finding(row, watch, "STATUTORY_HARD_HAZARD")
+            _record_disclosure(
+                known, issues, _finding(row, watch, "STATUTORY_HARD_HAZARD"), inp.cutoff
+            )
             continue
         if row.suspension:
-            known[key] = _finding(row, watch, "SUSPENSION")
+            _record_disclosure(known, issues, _finding(row, watch, "SUSPENSION"), inp.cutoff)
             continue
         if inp.trigger is Trigger.PREOPEN:
-            if key in known:
-                known[key] = _finding(row, watch, "PREOPEN_HARD_CHECK_ONLY")
+            _record_disclosure(
+                known, issues, _finding(row, watch, "PREOPEN_HARD_CHECK_ONLY"), inp.cutoff
+            )
             continue
         fp = fingerprint(
             f"disclosure:{row.security.security_id}",
@@ -412,16 +478,22 @@ def _disclosure_cases(
             row.public_text,
             row.clock,
         )
-        if is_duplicate(fp, fingerprints, policy):
-            known[key] = _finding(row, watch, "DUPLICATE")
+        if not prior_hazard and is_duplicate(fp, fingerprints, policy):
+            # A duplicate is an evaluated quiet result for records without a prior finding.
+            if previous is None:
+                known[key] = replace(_finding(row, watch, "DUPLICATE"), evaluated_at=inp.cutoff)
+            else:
+                _record_disclosure(known, issues, _finding(row, watch, "DUPLICATE"), inp.cutoff)
             continue
-        if routine_disclosure(row.title, row.public_text):
-            known[key] = _finding(row, watch, "ROUTINE_QUIET")
+        if not prior_hazard and routine_disclosure(row.title, row.public_text):
+            _record_disclosure(known, issues, _finding(row, watch, "ROUTINE_QUIET"), inp.cutoff)
             fingerprints.append(fp)
             continue
         clean = _texts(row.title, row.public_text, policy)
         if not clean:
-            known[key] = _finding(row, watch, "NO_QUALIFIED_PUBLIC_TEXT")
+            _record_disclosure(
+                known, issues, _finding(row, watch, "NO_QUALIFIED_PUBLIC_TEXT"), inp.cutoff
+            )
             continue
         measure = measurements.get(row.security)
         amount, cap = _amount(measure, row.item_id, inp.cutoff, policy)
@@ -545,6 +617,7 @@ def _evaluate_disclosure(
     review: DecisionResult | None,
     policy: Policy,
     sector_status: str | None,
+    previous: DisclosureFinding | None,
 ) -> DisclosureFinding:
     one, t = main.opinion, policy.t
     refs: tuple[str, ...] = () if one is None else (one.request_sha256,)
@@ -584,6 +657,21 @@ def _evaluate_disclosure(
             status = "GAP_AND_FADE_WARNING"
         else:
             status = "NO_DISCLOSURE_ALERT"
+        if previous and not _retryable(status) and status not in _UNRESOLVED_DISCLOSURES:
+            if previous.status == "STATUTORY_HARD_HAZARD":
+                # Only statutory evidence has the authority to supersede this finding.
+                status = "STATUTORY_REVIEW_REQUIRED"
+            elif previous.status == "HIDDEN_HARD_HAZARD" and status != "HIDDEN_HARD_HAZARD":
+                confidently_clear = one.probability < t("hazard_gray_min") and (
+                    review is None
+                    or (
+                        two is not None
+                        and two.probability < t("hazard_gray_min")
+                        and two.confidence >= t("model_confidence")
+                    )
+                )
+                if not confidently_clear:
+                    status = "HAZARD_NOT_RESOLVED"
     return _finding(
         case.row,
         case.watch,
@@ -645,7 +733,15 @@ def run_trigger(
             events[(news_case.row.clock.source_id, news_case.row.item_id)] = event
         if inp.trigger is Trigger.OVERNIGHT:
             sectors = tuple(
-                price_tree(event, cluster, inp.anchors, cutoff, interior, policy)
+                price_tree(
+                    event,
+                    cluster,
+                    inp.anchors,
+                    cutoff,
+                    interior,
+                    policy,
+                    sessions=inp.anchor_sessions,
+                )
                 for _, event in sorted(events.items())
                 if event.status == "ACCEPTED"
                 for cluster in event.clusters
@@ -655,13 +751,16 @@ def run_trigger(
         for case, (main, review) in zip(individual_cases, outcomes[len(news_cases) :], strict=True):
             cluster = case.watch.cluster
             row = case.row
-            disclosures[(row.security, row.clock.source_id, row.item_id)] = _evaluate_disclosure(
+            key = (row.security, row.clock.source_id, row.item_id)
+            candidate = _evaluate_disclosure(
                 case,
                 main,
                 review,
                 policy,
                 "GAP_AND_FADE_TRAP" if cluster and cluster.cluster_id in traps else None,
+                disclosures.get(key),
             )
+            _record_disclosure(disclosures, issues, candidate, cutoff)
         if traps:
             watch_clusters = {row.security: row.cluster for row in inp.envelope.rows}
             for key, item in disclosures.items():
@@ -722,6 +821,7 @@ def run_trigger(
                 inp.news if not preopen else (),
                 inp.disclosures,
                 inp.anchors if not preopen else (),
+                inp.anchor_sessions if inp.trigger is Trigger.OVERNIGHT else (),
                 inp.measurements if not preopen else (),
                 parent,
                 policy.policy_digest,

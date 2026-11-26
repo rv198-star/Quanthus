@@ -286,11 +286,17 @@ class OnlineBudget:
         window_deadline: float | None,
     ) -> tuple[DecisionResponse | None, str]:
         start = self._clock()
-        quote = self._quote(request)
+        try:
+            quote = self._quote(request)
+        except Exception:
+            return None, "BUDGET_SKIPPED"
         if (
-            quote is None
+            not isinstance(quote, Reservation)
+            or not isinstance(quote.worst_case_usd, Decimal)
             or not quote.worst_case_usd.is_finite()
             or quote.worst_case_usd < 0
+            or not isinstance(quote.max_seconds, (int, float))
+            or isinstance(quote.max_seconds, bool)
             or not 0 < quote.max_seconds <= self._policy.online_seconds
         ):
             return None, "BUDGET_SKIPPED"
@@ -307,10 +313,12 @@ class OnlineBudget:
             response = self._call(request, deadline)
         except (DecisionTimeoutError, TimeoutError):
             return None, "ONLINE_DECISION_TIMEOUT"
-        except DecisionError:
+        except Exception:
             return None, "MODEL_REQUEST_FAILED"
         if self._clock() >= deadline:
             return None, "ONLINE_DECISION_TIMEOUT"
+        if not isinstance(response, DecisionResponse):
+            return None, "MODEL_REQUEST_FAILED"
         return response, "MODEL_OK"
 
 
@@ -377,8 +385,10 @@ class DecisionLane:
                 if self.replay is not None:
                     try:
                         response = self.replay.decide(request)
-                    except DecisionError:
+                    except Exception:
                         status = "MODEL_REPLAY_UNAVAILABLE"
+                    if not isinstance(response, DecisionResponse):
+                        response, status = None, "MODEL_REPLAY_UNAVAILABLE"
                 elif self.online is not None:
                     response, status = self.online.invoke(
                         day, night, review, request, window_deadline
@@ -389,7 +399,14 @@ class DecisionLane:
                         continue
                     try:
                         opinion = _opinion(response, request, index, case.tree)
-                    except (DecisionError, ValueError):
+                    except (
+                        DecisionError,
+                        ValueError,
+                        TypeError,
+                        LookupError,
+                        AttributeError,
+                        ArithmeticError,
+                    ):
                         output[key] = DecisionResult(None, "MODEL_ANSWER_UNAVAILABLE")
                     else:
                         self._cache[key] = opinion

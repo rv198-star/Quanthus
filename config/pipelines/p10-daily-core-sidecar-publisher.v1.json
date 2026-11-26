@@ -1,17 +1,21 @@
 {
   "schema": "quanthus.p10.daily-core-sidecar-publisher-seam-contract.v1",
-  "id": "p10-726-publisher-runtime-r1-20261126",
+  "id": "p10-726-publisher-runtime-r2-20261126",
   "work_item": "P10-DATA-P12-DAILY-001",
   "issue": 726,
   "status": "BOUNDED_LOCAL_CANDIDATE_DEFAULT_OFF",
   "grants_authority": false,
   "created_for": {
     "task": "p10-726-publisher-adapter",
-    "round": "p10-726-publisher-runtime-r1-20261126",
-    "brief": "artifacts/p12/experience-20261120/coordination/handoffs/20261126-dispatch-recovery/726-PUBLISHER-RUNTIME-R1-BRIEF.md",
-    "brief_sha256": "e6b7b7097b9338754b50cd53147b3221c6f02e8e8c47e9996eeb96631fb1fcb5",
-    "start_order": "artifacts/p12/experience-20261120/coordination/handoffs/20261126-dispatch-recovery/726-PUBLISHER-RUNTIME-R1-START-ORDER.json",
-    "start_order_sha256": "05486c871e4fc540ebd78039aae9f5397bdf3bacafdf2d809f279e11bc5ecd22",
+    "round": "p10-726-publisher-runtime-r2-20261126",
+    "brief": "artifacts/p12/experience-20261120/coordination/handoffs/20261126-dispatch-recovery/726-PUBLISHER-RUNTIME-R2-REWORK-BRIEF.md",
+    "brief_sha256": "52d5ca93421188ebf286176f40f41d568437e14e102593b4a4431e5ff31253c3",
+    "start_order": "artifacts/p12/experience-20261120/coordination/handoffs/20261126-dispatch-recovery/726-PUBLISHER-RUNTIME-R2-START-INTENT-V2.json",
+    "start_order_sha256": "9ecafb21b7bb4e52f6ac1cd68f1a94e4ca87fcc4611b66fdf36c12e71ce4c3de",
+    "owner_rework": "artifacts/p12/experience-20261120/coordination/handoffs/20261126-dispatch-recovery/P10-726-PUBLISHER-R1-OWNER-REWORK.json",
+    "owner_rework_sha256": "db13254d47ab8d796925c032a0dad80a291faf3c5bd63911c26966b21771e1cc",
+    "candidate_base_commit": "34ddab40c84ea4e248a7d2d8eda4f49196fbf62d",
+    "candidate_base_tree": "c1025f03aafb137c19f2544bc8e2d9f42d992fa5",
     "library_commit": "5b7da8128dbc6ebe0a008b4f22dcede75aac1c90",
     "library_tree": "b18279113f6da636cdf66da664ae2339cb51fab0"
   },
@@ -19,11 +23,43 @@
     "cycle_config_key": "p10_daily_sidecar_publisher",
     "activation": "absent key or enabled not true is a no-op; an explicit key requires enabled true and a config path",
     "adapter_config_schema": "quanthus.p10.daily-core-sidecar-publisher-config.v1",
-    "adapter_version": "p10-daily-core-sidecar-publisher-v1",
+    "adapter_version": "p10-daily-core-sidecar-publisher-v2",
+    "attestation_schema": "quanthus.p10.daily-core-sidecar-attestation.v1",
     "module": "src/quanthus/p10_daily_sidecar_publisher.py",
     "hook": "src/quanthus/pipelines/securities_warehouse/daily_base24_cycle.py::publish inside publication.lock",
+    "hook_order": "DATES.json and every eligible CURRENT pointer complete first; the optional sidecar seam runs strictly after them",
+    "failure_scope": "adapter/config/evidence/append/receipt failures become structured SIDECAR_USE_BLOCKED outcomes and diagnostics for the new use only",
     "default": "off",
     "no_default_production_root": true
+  },
+  "receipt": {
+    "path": "p10-sidecar-publication.json beside the corresponding core-receipt.json",
+    "diagnostics_path": "p10-sidecar-publication-diagnostics.jsonl beside the corresponding core-receipt.json",
+    "atomic_write": "same-directory temporary file, file fsync, os.replace, then directory fsync",
+    "conflict_policy": "complete incompatible receipts are never overwritten; retry state and receipt metadata are the only volatile fields",
+    "torn_policy": "indistinguishable torn bytes fail as P10_SIDECAR_RECEIPT_TORN_UNKNOWN; exact persisted same-target events may quarantine original bytes and atomically recover",
+    "failure_replacement": "only same-target prior failure receipts may be atomically replaced after repair"
+  },
+  "version_events": {
+    "PUBLISH": "first explicit chain event; ordinary Core updates, pointer changes, missing files, DATES or 5m status changes never imply a version event",
+    "REVISE": "explicit version_event with reason and corrects_record_id; same market date/purpose current head, different delivery/descriptor/manifest, unchanged source identity, new validation/publication/visibility evidence",
+    "WITHDRAW": "explicit whole-version event with reason and corrects_record_id; retained source identity, inventory, members, original validation receipt and evidence plus new withdrawal publication/visibility evidence",
+    "retry": "an exact already persisted event is reused and never duplicated"
+  },
+  "attestation_binding": {
+    "required_fields": [
+      "market_date",
+      "purpose_id",
+      "consumer_id",
+      "m0_ref",
+      "descriptor_sha256",
+      "manifest_sha256",
+      "member_ids"
+    ],
+    "validation": "validation_complete requires the configured subject, PASS and core_receipt_sha256 equal to the actual core-receipt.json bytes",
+    "publication_commit": "must match the configured publisher/channel, expected event and committed descriptor/manifest bytes",
+    "consumer_channel_visible": "must match the expected event/channel/consumer, observed descriptor/manifest bytes and publication evidence id",
+    "upstream_chain": "source chain COMPLETE requires explicit byte-bound upstream_release_chain evidence matching catalog lane, artifact, release and source_revision; otherwise UNKNOWN"
   },
   "scope": {
     "hard_members": ["dwd_security_bar", "dwd_trading_calendar"],
@@ -35,14 +71,17 @@
     "consumer": "CN02 8791 / P12 #749 A to E1/P11",
     "m0_binding": "sha256 of the P11 first-launch input table carried as binding.m0_ref",
     "reads": "verified Core manifest/receipt/catalog bytes only; never payload rows",
-    "writes": "explicit disjoint sidecar metadata root plus one isolated p10-sidecar-publication.json receipt beside core-receipt.json",
+    "writes": "explicit disjoint sidecar metadata root plus isolated p10-sidecar-publication receipt/diagnostics beside core-receipt.json",
     "excludes": "no timers, no deployment, no source collection, no consumer admission, no production activation, no P11/P12 contract change"
   },
   "acceptance_focus": [
     "default-off leaves existing DATES/CURRENT pointer behavior byte-identical",
-    "invalid explicit config or forged caller strings fail closed",
+    "invalid explicit config or forged caller strings fail closed and do not truncate Core publication",
     "same-core retry and 5m status transitions never mint revisions",
-    "crash between index write and seam recovers without duplicates or backfilled clocks",
-    "source/validation/commit/visibility clocks keep their original evidence semantics"
+    "append/receipt crashes and torn or conflicting receipts are classified before mutation and recovered only under exact same-target evidence",
+    "validation/publication/visibility attestation bytes are intrinsically bound to the actual Core descriptor, manifest, market date, purpose, consumer, member closure, actor and channel",
+    "missing upstream chain stays UNKNOWN; wrong byte-bound chain blocks new use",
+    "explicit REVISE and WITHDRAW are the only correction paths; select_as_of preserves pre-cutoff visibility and blocks withdrawn or unknown-clock versions",
+    "SOURCE_OBSERVED remains SOURCE_QUALIFICATION_UNBOUND until privileged real-source validation exists"
   ]
 }

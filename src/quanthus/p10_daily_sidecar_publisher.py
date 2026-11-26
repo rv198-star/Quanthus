@@ -2,16 +2,22 @@
 
 The adapter is deliberately narrow and default-off. It consumes an already verified
 Base 2.4 Core receipt/manifest and caller-supplied real channel/source evidence,
-then appends one immutable sidecar event through the accepted library. It never
-reads market payload rows, never changes CURRENT/source files, and never promotes a
-caller string into source qualification.
+then appends immutable sidecar events through the accepted library. It never reads
+market payload rows, never changes CURRENT/source files, and never promotes a caller
+string into source qualification.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import re
-from collections.abc import Mapping
+import shutil
+import sys
+import tempfile
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -23,6 +29,8 @@ from quanthus.p10_daily_sidecar import (
     ConsumerConfig,
     InputVerification,
     SidecarStore,
+    assess,
+    canonical,
     input_identity,
     inventory_digest,
     record_id,
@@ -34,7 +42,10 @@ from quanthus.pipelines.securities_warehouse.daily_core_ods_catalog import (
 )
 
 ADAPTER_SCHEMA = "quanthus.p10.daily-core-sidecar-publisher-config.v1"
-ADAPTER_VERSION = "p10-daily-core-sidecar-publisher-v1"
+ADAPTER_VERSION = "p10-daily-core-sidecar-publisher-v2"
+ATTESTATION_SCHEMA = "quanthus.p10.daily-core-sidecar-attestation.v1"
+RESULT_SCHEMA = "quanthus.p10.daily-core-sidecar-publisher-result.v1"
+DIAGNOSTIC_SCHEMA = "quanthus.p10.daily-core-sidecar-publisher-diagnostic.v1"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 HARD_MEMBERS = {
     "dwd_security_bar": (
@@ -49,6 +60,24 @@ MEMBER_SOURCE_ARTIFACTS = {
     "dwd_trading_calendar": ("market_daily_core", "trading_calendar"),
 }
 REVISION = re.compile(r"[0-9a-f]{40}")
+RECEIPT_NAME = "p10-sidecar-publication.json"
+DIAGNOSTICS_NAME = "p10-sidecar-publication-diagnostics.jsonl"
+SEMANTICS = {
+    "source_artifact_known",
+    "validation_complete",
+    "publication_commit",
+    "consumer_channel_visible",
+}
+COMMON_BINDING_FIELDS = {
+    "market_date",
+    "purpose_id",
+    "consumer_id",
+    "m0_ref",
+    "descriptor_sha256",
+    "manifest_sha256",
+    "member_ids",
+}
+ATTEMPT_VOLATILE_RECEIPT_KEYS = {"appended", "append_state", "receipt"}
 
 
 class PublisherAdapterError(ValueError):
@@ -131,12 +160,6 @@ def _read_json(path: Path) -> dict[str, Any]:
     return _object(value, "EVIDENCE_OBJECT_REQUIRED")
 
 
-def _read_json_if_exists(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    return _read_json(path)
-
-
 def _file_uri(path: Path) -> str:
     return "file://" + str(path.absolute())
 
@@ -144,6 +167,12 @@ def _file_uri(path: Path) -> str:
 def _sha256_prefixed_file(path: Path) -> str:
     value = file_sha(path)
     return value if value.startswith("sha256:") else "sha256:" + value
+
+
+def _sha256_bytes(raw: bytes) -> str:
+    import hashlib
+
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -157,16 +186,7 @@ class EvidenceRef:
 
     def __post_init__(self) -> None:
         _text(self.evidence_id, "EVIDENCE_ID_REQUIRED")
-        _require(
-            self.semantic
-            in {
-                "source_artifact_known",
-                "validation_complete",
-                "publication_commit",
-                "consumer_channel_visible",
-            },
-            "INVALID_EVIDENCE_SEMANTIC",
-        )
+        _require(self.semantic in SEMANTICS, "INVALID_EVIDENCE_SEMANTIC")
         _require(type(self.covered_member_ids) is tuple, "INVALID_EVIDENCE_COVERAGE")
         _require(
             bool(self.covered_member_ids)
@@ -185,6 +205,40 @@ class EvidenceRef:
             "descriptor_sha256": descriptor_sha256,
             "covered_member_ids": sorted(self.covered_member_ids),
         }
+
+
+@dataclass(frozen=True)
+class VersionEvent:
+    """Explicit publisher-owned correction instruction; Core updates never imply it."""
+
+    event: str
+    reason: str | None = None
+    corrects_record_id: str | None = None
+
+    def __post_init__(self) -> None:
+        _require(self.event in {"PUBLISH", "REVISE", "WITHDRAW"}, "INVALID_VERSION_EVENT")
+        if self.event == "PUBLISH":
+            _require(
+                self.reason is None and self.corrects_record_id is None,
+                "PUBLISH_EXPLICIT_TARGET_UNEXPECTED",
+            )
+            return
+        _text(self.reason, "VERSION_EVENT_REASON_REQUIRED")
+        target = _text(self.corrects_record_id, "VERSION_EVENT_TARGET_REQUIRED")
+        _require(
+            target.startswith("sha256:")
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", target) is not None,
+            "INVALID_VERSION_EVENT_TARGET",
+        )
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> VersionEvent:
+        item = _object(raw, "INVALID_VERSION_EVENT")
+        return cls(
+            _text(item.get("event"), "VERSION_EVENT_REQUIRED"),
+            item.get("reason"),
+            item.get("corrects_record_id"),
+        )
 
 
 @dataclass(frozen=True)
@@ -207,12 +261,20 @@ class PublisherAdapterConfig:
     evidence_grade: str = "HISTORICAL_METADATA_ONLY"
     m0_ref: str | None = None
     delivery_id_prefix: str = "p10-daily-core"
+    validation_subject: str = "daily_base24_cycle.assemble"
+    version_event: VersionEvent | None = None
 
     def __post_init__(self) -> None:
         _require(self.schema == ADAPTER_SCHEMA, "INVALID_ADAPTER_SCHEMA")
         _require(type(self.enabled) is bool, "ADAPTER_ENABLED_MUST_BE_BOOLEAN")
         _require(isinstance(self.consumer_config, ConsumerConfig), "INVALID_CONSUMER_CONFIG")
-        for field in (self.publisher, self.channel, self.purpose_id, self.delivery_id_prefix):
+        for field in (
+            self.publisher,
+            self.channel,
+            self.purpose_id,
+            self.delivery_id_prefix,
+            self.validation_subject,
+        ):
             _text(field, "ADAPTER_IDENTITY_REQUIRED")
         _require(self.purpose_id == self.consumer_config.purpose_id, "PURPOSE_CONFIG_MISMATCH")
         cutoff = _instant(self.decision_cutoff, "DECISION_CUTOFF_REQUIRED")
@@ -235,6 +297,8 @@ class PublisherAdapterConfig:
         )
         if self.m0_ref is not None:
             _require(_sha_text(self.m0_ref) == self.m0_ref, "INVALID_M0_REFERENCE")
+        if self.version_event is not None:
+            _require(isinstance(self.version_event, VersionEvent), "INVALID_VERSION_EVENT")
 
     @classmethod
     def from_file(cls, path: Path) -> PublisherAdapterConfig:
@@ -286,6 +350,7 @@ class PublisherAdapterConfig:
         )
         catalog_path = catalog_path.resolve()
         protected = tuple(item.resolve() for item in (*protected, catalog_path))
+        version_event = raw.get("version_event")
         return cls(
             schema=_text(raw.get("schema"), "ADAPTER_SCHEMA_REQUIRED"),
             enabled=raw.get("enabled") is True,
@@ -303,6 +368,10 @@ class PublisherAdapterConfig:
             evidence_grade=raw.get("evidence_grade", "HISTORICAL_METADATA_ONLY"),
             m0_ref=raw.get("m0_ref"),
             delivery_id_prefix=raw.get("delivery_id_prefix", "p10-daily-core"),
+            validation_subject=raw.get("validation_subject", "daily_base24_cycle.assemble"),
+            version_event=(
+                VersionEvent.from_dict(version_event) if version_event is not None else None
+            ),
         )
 
 
@@ -315,30 +384,6 @@ def load_optional_adapter_config(cycle_config: Mapping[str, Any]) -> PublisherAd
     _require(item.get("enabled") is True, "PUBLISHER_SEAM_NOT_EXPLICITLY_ENABLED")
     path = Path(_text(item.get("config"), "PUBLISHER_SEAM_CONFIG_REQUIRED"))
     return PublisherAdapterConfig.from_file(path)
-
-
-def _selected_release(manifest: Mapping[str, Any], lane: str) -> Mapping[str, Any]:
-    selected = _object(manifest.get("selected_releases"), "CORE_SELECTED_RELEASES_REQUIRED")
-    return _object(selected.get(lane), "CORE_SELECTED_RELEASE_MISSING")
-
-
-def _artifact_from_release(
-    release: Mapping[str, Any], lane: str, artifact_name: str
-) -> Mapping[str, Any] | None:
-    artifacts = release.get("artifacts")
-    if not isinstance(artifacts, list):
-        return None
-    for raw in artifacts:
-        item = _object(raw, "INVALID_SOURCE_ARTIFACT_ROW")
-        if item.get("name") == artifact_name:
-            return item
-    return None
-
-
-def _source_version(manifest: Mapping[str, Any], lane: str, artifact_name: str) -> str:
-    selected = _selected_release(manifest, lane)
-    release_id = _text(selected.get("release_id"), "SOURCE_RELEASE_ID_REQUIRED")
-    return f"{lane}/{artifact_name}/{release_id}"
 
 
 def _catalog_lane(catalog: Mapping[str, Any], lane: str) -> Mapping[str, Any]:
@@ -443,105 +488,7 @@ def _covering_evidence(
     return candidates[0] if candidates else None
 
 
-def _apply_clocks(
-    members: list[dict[str, Any]],
-    config: PublisherAdapterConfig,
-    validation_clock: dict[str, str],
-) -> tuple[dict[str, str] | None, dict[str, str] | None]:
-    member_ids = {item["id"] for item in members}
-    visible_evidence = _covering_evidence(config, "consumer_channel_visible", member_ids)
-    visible_clock = None
-    if visible_evidence is not None:
-        raw = _read_json(visible_evidence.path)
-        visible_clock = _clock(raw.get("clock"), "consumer_channel_visible")
-        if visible_clock is not None:
-            visible_clock["evidence_ref"] = visible_evidence.evidence_id
-    covered_visible: tuple[str, ...] = ()
-    if visible_clock is not None and visible_evidence is not None:
-        covered_visible = visible_evidence.covered_member_ids
-    for item in members:
-        item["validated_at"] = dict(validation_clock)
-        if visible_clock is not None and item["id"] in covered_visible:
-            item["available_at"] = dict(visible_clock)
-    source_times = [item.get("source_available_at") for item in members]
-    source_clock = None
-    if source_times and all(item is not None for item in source_times):
-        start = max(_instant(item["start"]) for item in source_times if item is not None)
-        end = max(_instant(item["end"]) for item in source_times if item is not None)
-        source_clock = {
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-            "evidence_ref": "core-catalog",
-            "semantic": "source_artifact_known",
-        }
-    return source_clock, visible_clock
-
-
-def _validation_clock(config: PublisherAdapterConfig) -> tuple[str, str, str]:
-    raw = _read_json(config.validation_receipt)
-    evidence_id = _text(raw.get("evidence_id"), "VERIFICATION_ID_REQUIRED")
-    clock_raw = _object(raw.get("clock"), "VERIFICATION_CLOCK_REQUIRED")
-    start = _text(clock_raw.get("start"), "VERIFICATION_TIME_REQUIRED")
-    end = _text(clock_raw.get("end"), "VERIFICATION_TIME_REQUIRED")
-    _require(_instant(start) <= _instant(end), "VERIFICATION_TIME_REVERSED")
-    _require(
-        raw.get("core_receipt_sha256") is None
-        or _sha_text(raw.get("core_receipt_sha256")) == raw.get("core_receipt_sha256"),
-        "INVALID_CORE_RECEIPT_REFERENCE",
-    )
-    return evidence_id, start, end
-
-
-def _validation_receipt(
-    config: PublisherAdapterConfig,
-    record: Mapping[str, Any],
-    members: list[dict[str, Any]],
-    evidence_id: str,
-    start: str,
-    end: str,
-) -> InputVerification:
-    covered = {m["id"] for m in members}
-    validation_evidence = _covering_evidence(config, "validation_complete", covered)
-    _require(
-        validation_evidence is not None and validation_evidence.path == config.validation_receipt,
-        "VALIDATION_RECEIPT_NOT_IN_EVIDENCE_CLOSURE",
-    )
-    assert validation_evidence is not None
-    _require(
-        validation_evidence.evidence_id == evidence_id,
-        "VALIDATION_EVIDENCE_ID_MISMATCH",
-    )
-    return InputVerification(
-        input_identity(record, config.consumer_config),
-        evidence_id,
-        _file_uri(config.validation_receipt),
-        _sha256_prefixed_file(config.validation_receipt),
-        start,
-        end,
-    )
-
-
-def _publication_clock(
-    config: PublisherAdapterConfig, member_ids: set[str]
-) -> dict[str, str] | None:
-    evidence = _covering_evidence(config, "publication_commit", member_ids)
-    if evidence is None:
-        return None
-    raw = _read_json(evidence.path)
-    clock = _clock(raw.get("clock"), "publication_commit")
-    if clock is not None:
-        clock["evidence_ref"] = evidence.evidence_id
-    return clock
-
-
-def build_publish_record(
-    *,
-    cycle_config: Mapping[str, Any],
-    entry: Mapping[str, Any],
-    adapter: PublisherAdapterConfig,
-) -> tuple[dict[str, Any], InputVerification]:
-    """Build one PUBLISH record from an already verified immutable Core package."""
-    _require(adapter.enabled, "PUBLISHER_ADAPTER_DISABLED")
+def _core_context(*, entry: Mapping[str, Any], adapter: PublisherAdapterConfig) -> dict[str, Any]:
     day = _text(entry.get("market_date"), "MARKET_DATE_REQUIRED")
     observation_date = _instant(adapter.observation_end).astimezone(SHANGHAI).date().isoformat()
     _require(observation_date == day, "OBSERVATION_DATE_MISMATCH")
@@ -596,7 +543,6 @@ def build_publish_record(
         raise PublisherAdapterError("SECURITY_BAR_REQUIRED")
     if not any(member["id"] == "dwd_trading_calendar" for member in members):
         raise PublisherAdapterError("TRADING_CALENDAR_REQUIRED")
-
     source_ref = {
         "uri": _file_uri(receipt_path),
         "sha256": _sha256_prefixed_file(receipt_path),
@@ -605,37 +551,368 @@ def build_publish_record(
         "uri": _file_uri(core_root / "manifest.json"),
         "sha256": _sha256_prefixed_file(core_root / "manifest.json"),
     }
-    descriptor_sha256 = source_ref["sha256"]
     member_ids = {item["id"] for item in members}
-    publication_clock = _publication_clock(adapter, member_ids)
+    return {
+        "day": day,
+        "core_root": core_root,
+        "verified": verified,
+        "receipt_path": receipt_path,
+        "catalog_root": catalog_root,
+        "catalog": catalog,
+        "members": members,
+        "member_ids": member_ids,
+        "source_ref": source_ref,
+        "manifest_ref": manifest_ref,
+        "descriptor_sha256": source_ref["sha256"],
+        "manifest_sha256": manifest_ref["sha256"],
+        "m0_ref": m0_ref,
+    }
+
+
+def _binding_context(adapter: PublisherAdapterConfig, context: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "market_date": context["day"],
+        "purpose_id": adapter.purpose_id,
+        "consumer_id": adapter.consumer_config.consumer_id,
+        "m0_ref": context["m0_ref"],
+        "descriptor_sha256": context["descriptor_sha256"],
+        "manifest_sha256": context["manifest_sha256"],
+        "member_ids": sorted(context["member_ids"]),
+    }
+
+
+def _attestation(
+    ref: EvidenceRef,
+    adapter: PublisherAdapterConfig,
+    context: Mapping[str, Any],
+    *,
+    publication_evidence_id: str | None = None,
+    expected_event: str = "PUBLISH",
+) -> tuple[dict[str, Any], dict[str, str] | None]:
+    """Read one byte-bound attestation and verify intrinsic target, actor and channel fields."""
+    raw = _read_json(ref.path)
+    _require(raw.get("schema") == ATTESTATION_SCHEMA, "ATTESTATION_SCHEMA_MISMATCH")
+    _require(raw.get("evidence_id") == ref.evidence_id, "ATTESTATION_ID_MISMATCH")
+    _require(raw.get("semantic") == ref.semantic, "ATTESTATION_SEMANTIC_MISMATCH")
+    binding = _object(raw.get("binding"), "ATTESTATION_BINDING_REQUIRED")
+    _require(set(binding) == COMMON_BINDING_FIELDS, "ATTESTATION_BINDING_FIELDS_MISMATCH")
+    expected = _binding_context(adapter, context)
+    for key, value in expected.items():
+        actual = binding.get(key)
+        if key == "member_ids":
+            _require(
+                isinstance(actual, list) and sorted(actual) == value,
+                "ATTESTATION_MEMBER_CLOSURE_MISMATCH",
+            )
+        else:
+            _require(actual == value, "ATTESTATION_BINDING_MISMATCH")
+    _require(
+        sorted(ref.covered_member_ids) == expected["member_ids"],
+        "ATTESTATION_COVERAGE_NOT_MEMBER_CLOSURE",
+    )
+    action = _object(raw.get("action"), "ATTESTATION_ACTION_REQUIRED")
+    _require(
+        action.get("type") == ref.semantic or action.get("type") == "upstream_release_chain",
+        "ATTESTATION_ACTION_MISMATCH",
+    )
+    if ref.semantic == "validation_complete":
+        _require(action.get("type") == "validation_complete", "ATTESTATION_ACTION_MISMATCH")
+        _require(action.get("subject") == adapter.validation_subject, "VALIDATION_SUBJECT_MISMATCH")
+        _require(action.get("result") == "PASS", "VALIDATION_RESULT_NOT_PASS")
+        _require(
+            _sha_text(raw.get("core_receipt_sha256"), "VALIDATION_CORE_RECEIPT_BINDING_REQUIRED")
+            == context["descriptor_sha256"],
+            "VALIDATION_CORE_RECEIPT_BINDING_MISMATCH",
+        )
+    elif ref.semantic == "publication_commit":
+        _require(action.get("type") == "publication_commit", "ATTESTATION_ACTION_MISMATCH")
+        _require(action.get("event") == expected_event, "PUBLICATION_EVENT_MISMATCH")
+        _require(action.get("publisher") == adapter.publisher, "PUBLICATION_ACTOR_MISMATCH")
+        _require(action.get("channel") == adapter.channel, "PUBLICATION_CHANNEL_MISMATCH")
+        _require(
+            _sha_text(
+                action.get("committed_descriptor_sha256"), "PUBLICATION_DESCRIPTOR_BINDING_REQUIRED"
+            )
+            == context["descriptor_sha256"],
+            "PUBLICATION_DESCRIPTOR_BINDING_MISMATCH",
+        )
+        _require(
+            _sha_text(
+                action.get("committed_manifest_sha256"), "PUBLICATION_MANIFEST_BINDING_REQUIRED"
+            )
+            == context["manifest_sha256"],
+            "PUBLICATION_MANIFEST_BINDING_MISMATCH",
+        )
+    elif ref.semantic == "consumer_channel_visible":
+        _require(action.get("type") == "consumer_channel_visible", "ATTESTATION_ACTION_MISMATCH")
+        _require(action.get("event") == expected_event, "VISIBILITY_EVENT_MISMATCH")
+        _require(action.get("channel") == adapter.channel, "VISIBILITY_CHANNEL_MISMATCH")
+        _require(
+            action.get("consumer_id") == adapter.consumer_config.consumer_id,
+            "VISIBILITY_CONSUMER_MISMATCH",
+        )
+        _require(
+            _sha_text(
+                action.get("observed_descriptor_sha256"), "VISIBILITY_DESCRIPTOR_BINDING_REQUIRED"
+            )
+            == context["descriptor_sha256"],
+            "VISIBILITY_DESCRIPTOR_BINDING_MISMATCH",
+        )
+        _require(
+            _sha_text(
+                action.get("observed_manifest_sha256"), "VISIBILITY_MANIFEST_BINDING_REQUIRED"
+            )
+            == context["manifest_sha256"],
+            "VISIBILITY_MANIFEST_BINDING_MISMATCH",
+        )
+        if publication_evidence_id is not None:
+            _require(
+                action.get("publication_evidence_id") == publication_evidence_id,
+                "VISIBILITY_PUBLICATION_LINK_MISMATCH",
+            )
+    elif ref.semantic == "source_artifact_known":
+        _require(
+            action.get("type") == "upstream_release_chain",
+            "FREE_SOURCE_CLOCK_EVIDENCE_NOT_ACCEPTED",
+        )
+    clock = _clock(raw.get("clock"), ref.semantic)
+    if clock is not None:
+        _require(clock["evidence_ref"] == ref.evidence_id, "CLOCK_EVIDENCE_REF_MISMATCH")
+    return raw, clock
+
+
+def _validation_attestation(
+    config: PublisherAdapterConfig, context: Mapping[str, Any]
+) -> tuple[EvidenceRef, dict[str, Any], str, str]:
+    covered = set(context["member_ids"])
+    validation_evidence = _covering_evidence(config, "validation_complete", covered)
+    _require(
+        validation_evidence is not None and validation_evidence.path == config.validation_receipt,
+        "VALIDATION_RECEIPT_NOT_IN_EVIDENCE_CLOSURE",
+    )
+    assert validation_evidence is not None
+    raw, clock = _attestation(validation_evidence, config, context)
+    _require(clock is not None, "VERIFICATION_CLOCK_REQUIRED")
+    assert clock is not None
+    _text(raw.get("evidence_id"), "VERIFICATION_ID_REQUIRED")
+    return validation_evidence, raw, clock["start"], clock["end"]
+
+
+def _publication_clock(
+    config: PublisherAdapterConfig,
+    context: Mapping[str, Any],
+    member_ids: set[str],
+    *,
+    expected_event: str = "PUBLISH",
+) -> tuple[EvidenceRef | None, dict[str, str] | None]:
+    evidence = _covering_evidence(config, "publication_commit", member_ids)
+    if evidence is None:
+        return None, None
+    _, clock = _attestation(evidence, config, context, expected_event=expected_event)
+    return evidence, clock
+
+
+def _visibility_clock(
+    config: PublisherAdapterConfig,
+    context: Mapping[str, Any],
+    member_ids: set[str],
+    publication_evidence: EvidenceRef | None,
+    *,
+    expected_event: str = "PUBLISH",
+) -> tuple[EvidenceRef | None, dict[str, str] | None]:
+    evidence = _covering_evidence(config, "consumer_channel_visible", member_ids)
+    if evidence is None:
+        return None, None
+    publication_id = publication_evidence.evidence_id if publication_evidence is not None else None
+    _, clock = _attestation(
+        evidence,
+        config,
+        context,
+        publication_evidence_id=publication_id,
+        expected_event=expected_event,
+    )
+    return evidence, clock
+
+
+def _apply_clocks(
+    members: list[dict[str, Any]],
+    config: PublisherAdapterConfig,
+    context: Mapping[str, Any],
+    validation_clock: dict[str, str],
+    publication_evidence: EvidenceRef | None,
+    *,
+    expected_event: str = "PUBLISH",
+) -> tuple[dict[str, str] | None, dict[str, str] | None]:
+    member_ids = {item["id"] for item in members}
+    visible_evidence, visible_clock = _visibility_clock(
+        config, context, member_ids, publication_evidence, expected_event=expected_event
+    )
+    covered_visible: tuple[str, ...] = ()
+    if visible_clock is not None and visible_evidence is not None:
+        covered_visible = visible_evidence.covered_member_ids
+    for item in members:
+        item["validated_at"] = dict(validation_clock)
+        if visible_clock is not None and item["id"] in covered_visible:
+            item["available_at"] = dict(visible_clock)
+    source_times = [item.get("source_available_at") for item in members]
+    source_clock = None
+    if source_times and all(item is not None for item in source_times):
+        start = max(_instant(item["start"]) for item in source_times if item is not None)
+        end = max(_instant(item["end"]) for item in source_times if item is not None)
+        source_clock = {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "evidence_ref": "core-catalog",
+            "semantic": "source_artifact_known",
+        }
+    return source_clock, visible_clock
+
+
+def _upstream_chain_state(
+    config: PublisherAdapterConfig,
+    context: Mapping[str, Any],
+    member_ids: set[str],
+) -> str:
+    """Upstream supplier chain is unknown unless byte-bound full-chain evidence matches.
+
+    The complete chain must match the catalog release and source revision exactly.
+    """
+    evidence = _covering_evidence(config, "source_artifact_known", member_ids)
+    if evidence is None:
+        return "UNKNOWN"
+    raw, _ = _attestation(evidence, config, context)
+    action = _object(raw.get("action"), "ATTESTATION_ACTION_REQUIRED")
+    rows = action.get("artifacts")
+    _require(isinstance(rows, list), "UPSTREAM_CHAIN_ARTIFACTS_REQUIRED")
+    assert isinstance(rows, list)
+    expected = set()
+    for member in context["members"]:
+        lane, artifact_name = MEMBER_SOURCE_ARTIFACTS[member["id"]]
+        artifact = _catalog_artifact(context["catalog"], lane, artifact_name)
+        lane_row = _catalog_lane(context["catalog"], lane)
+        expected.add(
+            (
+                lane,
+                artifact_name,
+                _text(lane_row.get("release_id"), "SOURCE_RELEASE_ID_REQUIRED"),
+                _text(artifact.get("source_revision"), "SOURCE_REVISION_REQUIRED"),
+            )
+        )
+    actual = set()
+    for row in rows:
+        item = _object(row, "INVALID_UPSTREAM_CHAIN_ROW")
+        key = (
+            _text(item.get("lane"), "UPSTREAM_CHAIN_LANE_REQUIRED"),
+            _text(item.get("name"), "UPSTREAM_CHAIN_ARTIFACT_REQUIRED"),
+            _text(item.get("release_id"), "UPSTREAM_CHAIN_RELEASE_REQUIRED"),
+            _text(item.get("source_revision"), "UPSTREAM_CHAIN_REVISION_REQUIRED"),
+        )
+        _require(key not in actual, "DUPLICATE_UPSTREAM_CHAIN_ARTIFACT")
+        actual.add(key)
+        predecessors = item.get("predecessor_revisions")
+        _require(
+            isinstance(predecessors, list)
+            and all(isinstance(value, str) and value for value in predecessors),
+            "UPSTREAM_CHAIN_PREDECESSORS_REQUIRED",
+        )
+    _require(actual == expected, "UPSTREAM_CHAIN_ARTIFACT_MISMATCH")
+    _require(action.get("chain_state") == "COMPLETE", "UPSTREAM_CHAIN_NOT_COMPLETE")
+    return "COMPLETE"
+
+
+def _validation_receipt(
+    config: PublisherAdapterConfig,
+    record: Mapping[str, Any],
+    evidence_id: str,
+    start: str,
+    end: str,
+) -> InputVerification:
+    return InputVerification(
+        input_identity(record, config.consumer_config),
+        evidence_id,
+        _file_uri(config.validation_receipt),
+        _sha256_prefixed_file(config.validation_receipt),
+        start,
+        end,
+    )
+
+
+def _delivery_id(adapter: PublisherAdapterConfig, day: str, manifest_sha256: str) -> str:
+    return adapter.delivery_id_prefix + ":" + day + ":" + manifest_sha256[7:19]
+
+
+def _event_type(adapter: PublisherAdapterConfig) -> str:
+    return adapter.version_event.event if adapter.version_event is not None else "PUBLISH"
+
+
+def _revision_fields(
+    adapter: PublisherAdapterConfig,
+    event: str,
+    chain_state: str,
+    previous: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    if event == "PUBLISH":
+        return {
+            "state": "COMPLETE",
+            "source_chain_state": chain_state,
+            "previous_record_id": None,
+            "reason": None,
+            "replaces_descriptor_sha256": None,
+        }
+    _require(previous is not None, "PREDECESSOR_REQUIRED")
+    assert previous is not None
+    assert adapter.version_event is not None
+    return {
+        "state": "COMPLETE",
+        "source_chain_state": chain_state,
+        "previous_record_id": previous["record_id"],
+        "reason": adapter.version_event.reason,
+        "replaces_descriptor_sha256": previous["source"]["descriptor"]["sha256"],
+    }
+
+
+def _build_current_version_record(
+    *,
+    entry: Mapping[str, Any],
+    adapter: PublisherAdapterConfig,
+    event: str,
+    previous: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], InputVerification, dict[str, Any]]:
+    """Build one PUBLISH or REVISE record from an already verified immutable Core package."""
+    _require(adapter.enabled, "PUBLISHER_ADAPTER_DISABLED")
+    context = _core_context(entry=entry, adapter=adapter)
+    day = context["day"]
+    members = context["members"]
+    member_ids = set(context["member_ids"])
+    publication_evidence, publication_clock = _publication_clock(
+        adapter, context, member_ids, expected_event=event
+    )
     catalog_proof: dict[str, Any] = {
         "id": "core-catalog",
         "kind": "OBSERVED_ATTESTATION",
         "semantic": "source_artifact_known",
-        "uri": _file_uri(catalog_root / "catalog.json"),
-        "sha256": _sha256_prefixed_file(catalog_root / "catalog.json"),
-        "descriptor_sha256": descriptor_sha256,
+        "uri": _file_uri(context["catalog_root"] / "catalog.json"),
+        "sha256": _sha256_prefixed_file(context["catalog_root"] / "catalog.json"),
+        "descriptor_sha256": context["descriptor_sha256"],
         "covered_member_ids": sorted(member_ids),
     }
-
+    chain_state = _upstream_chain_state(adapter, context, member_ids)
     record: dict[str, Any] = {
         "schema": SCHEMA,
         "record_id": "",
         "evidence_grade": adapter.evidence_grade,
-        "event": "PUBLISH",
+        "event": event,
         "binding": {
-            "delivery_id": (
-                adapter.delivery_id_prefix + ":" + day + ":" + verified.manifest_sha256[7:19]
-            ),
+            "delivery_id": _delivery_id(adapter, day, context["manifest_sha256"]),
             "purpose_id": adapter.purpose_id,
             "market_date": day,
             "decision_cutoff": adapter.decision_cutoff,
             "consumer_id": adapter.consumer_config.consumer_id,
-            "m0_ref": adapter.m0_ref or adapter.consumer_config.m0_ref,
+            "m0_ref": context["m0_ref"],
             "observation_end": adapter.observation_end,
         },
         "scope": {"intervals": ["1d"], "references": "required_only"},
-        "source": {"descriptor": source_ref, "manifest": manifest_ref},
+        "source": {"descriptor": context["source_ref"], "manifest": context["manifest_ref"]},
         "members": members,
         "publication": {
             "publisher": adapter.publisher,
@@ -645,67 +922,236 @@ def build_publish_record(
             "covered_inventory_sha256": inventory_digest(members),
         },
         "evidence": [],
-        "revision": {
-            "state": "COMPLETE",
-            "source_chain_state": "COMPLETE",
-            "previous_record_id": None,
-            "reason": None,
-            "replaces_descriptor_sha256": None,
-        },
+        "revision": _revision_fields(adapter, event, chain_state, previous),
         "consumer_receipt": None,
     }
-    validation_id, validation_start, validation_end = _validation_clock(adapter)
+    if event == "REVISE" and previous is not None:
+        old_delivery = previous["binding"]["delivery_id"]
+        _require(record["binding"]["delivery_id"] != old_delivery, "REVISION_REQUIRES_NEW_IDENTITY")
+        old_sources = {item["id"]: item["source_version"] for item in previous["members"]}
+        new_sources = {item["id"]: item["source_version"] for item in members}
+        _require(old_sources == new_sources, "REVISION_SOURCE_IDENTITY_CHANGED")
+    validation_ref, _, validation_start, validation_end = _validation_attestation(adapter, context)
     validation_clock = {
         "start": validation_start,
         "end": validation_end,
-        "evidence_ref": validation_id,
+        "evidence_ref": validation_ref.evidence_id,
         "semantic": "validation_complete",
     }
-    source_clock, visible_clock = _apply_clocks(members, adapter, validation_clock)
+    _, visible_clock = _apply_clocks(
+        members,
+        adapter,
+        context,
+        validation_clock,
+        publication_evidence,
+        expected_event=event,
+    )
     record["publication"]["visible_at"] = visible_clock
     proofs: list[dict[str, Any]] = [catalog_proof]
     for proof_source in sorted(adapter.evidence, key=lambda item: item.evidence_id):
         if proof_source.semantic == "source_artifact_known":
-            raise PublisherAdapterError("FREE_SOURCE_CLOCK_EVIDENCE_NOT_ACCEPTED")
-        record["evidence"].append(proof_source.proof(descriptor_sha256))
+            # The only accepted external source proof is the explicitly validated
+            # upstream-chain attestation.
+            _attestation(proof_source, adapter, context)
+        record["evidence"].append(proof_source.proof(context["descriptor_sha256"]))
     record["evidence"] = proofs + record["evidence"]
     record["publication"]["covered_inventory_sha256"] = inventory_digest(members)
     verification = _validation_receipt(
-        adapter, record, members, validation_id, validation_start, validation_end
+        adapter, record, validation_ref.evidence_id, validation_start, validation_end
     )
     _require(
         input_identity(record, adapter.consumer_config) == verification.input_identity,
         "INPUT_IDENTITY_MISMATCH",
     )
     record["record_id"] = record_id(record)
-    return record, verification
+    return record, verification, context
 
 
-def append_publication_record(
+def _build_withdraw_record(
+    *,
+    entry: Mapping[str, Any],
+    adapter: PublisherAdapterConfig,
+    previous: Mapping[str, Any],
+) -> tuple[dict[str, Any], InputVerification, dict[str, Any]]:
+    """Build an explicit whole-version WITHDRAW event against the retained original version."""
+    context = _core_context(entry=entry, adapter=adapter)
+    _require(
+        context["descriptor_sha256"] == previous["source"]["descriptor"]["sha256"]
+        and context["manifest_sha256"] == previous["source"]["manifest"]["sha256"],
+        "WITHDRAWAL_TARGET_MISMATCH",
+    )
+    member_ids = set(context["member_ids"])
+    publication_evidence, publication_clock = _publication_clock(
+        adapter, context, member_ids, expected_event="WITHDRAW"
+    )
+    validation_ref, _, validation_start, validation_end = _validation_attestation(adapter, context)
+    original_clocks = {
+        canonical(dict(item["validated_at"])).decode("utf-8")
+        for item in previous["members"]
+        if item.get("validated_at") is not None
+    }
+    _require(len(original_clocks) == 1, "WITHDRAWAL_ORIGINAL_VALIDATION_CLOCK_AMBIGUOUS")
+    original_clock = json.loads(next(iter(original_clocks)))
+    _require(
+        original_clock["evidence_ref"] == validation_ref.evidence_id
+        and original_clock["start"] == validation_start
+        and original_clock["end"] == validation_end
+        and _sha256_prefixed_file(validation_ref.path) == previous_verification_sha(previous),
+        "WITHDRAWAL_VALIDATION_RECEIPT_CHANGED",
+    )
+    chain_state = previous["revision"]["source_chain_state"]
+    record = json.loads(json.dumps(previous))
+    record["record_id"] = ""
+    record["event"] = "WITHDRAW"
+    record["publication"] = dict(previous["publication"])
+    record["publication"]["published_at"] = publication_clock
+    _, visible_clock = _visibility_clock(
+        adapter,
+        context,
+        member_ids,
+        publication_evidence,
+        expected_event="WITHDRAW",
+    )
+    record["publication"]["visible_at"] = visible_clock
+    retained = list(previous["evidence"])
+    retained_ids = {item["id"] for item in retained}
+    additions = []
+    for proof_source in sorted(adapter.evidence, key=lambda item: item.evidence_id):
+        if proof_source.semantic in {"publication_commit", "consumer_channel_visible"}:
+            _require(
+                proof_source.evidence_id not in retained_ids,
+                "WITHDRAWAL_EVIDENCE_MUST_BE_NEW",
+            )
+            additions.append(proof_source.proof(context["descriptor_sha256"]))
+    _require(bool(additions), "WITHDRAWAL_PUBLICATION_VISIBILITY_EVIDENCE_REQUIRED")
+    record["evidence"] = retained + additions
+    record["revision"] = _revision_fields(adapter, "WITHDRAW", chain_state, previous)
+    verification = _validation_receipt(
+        adapter,
+        record,
+        validation_ref.evidence_id,
+        validation_start,
+        validation_end,
+    )
+    _require(
+        input_identity(record, adapter.consumer_config) == verification.input_identity,
+        "INPUT_IDENTITY_MISMATCH",
+    )
+    record["record_id"] = record_id(record)
+    return record, verification, context
+
+
+def previous_verification_sha(previous: Mapping[str, Any]) -> str:
+    proof = next(
+        (item for item in previous["evidence"] if item["semantic"] == "validation_complete"),
+        None,
+    )
+    _require(proof is not None, "WITHDRAWAL_VALIDATION_PROOF_REQUIRED")
+    assert proof is not None
+    return str(proof["sha256"])
+
+
+def build_publish_record(
     *,
     cycle_config: Mapping[str, Any],
     entry: Mapping[str, Any],
     adapter: PublisherAdapterConfig,
-) -> dict[str, Any]:
-    """Append or idempotently reuse the exact PUBLISH event in the dedicated metadata root."""
-    record, verification = build_publish_record(
-        cycle_config=cycle_config, entry=entry, adapter=adapter
+) -> tuple[dict[str, Any], InputVerification]:
+    """Build one PUBLISH record from an already verified immutable Core package."""
+    record, verification, _ = _build_current_version_record(
+        entry=entry, adapter=adapter, event="PUBLISH", previous=None
     )
+    return record, verification
+
+
+def build_version_record(
+    *,
+    cycle_config: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    adapter: PublisherAdapterConfig,
+    previous: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], InputVerification]:
+    event = _event_type(adapter)
+    if event == "WITHDRAW":
+        _require(previous is not None, "PREDECESSOR_REQUIRED")
+        assert previous is not None
+        record, verification, _ = _build_withdraw_record(
+            entry=entry, adapter=adapter, previous=previous
+        )
+        return record, verification
+    record, verification, _ = _build_current_version_record(
+        entry=entry, adapter=adapter, event=event, previous=previous
+    )
+    return record, verification
+
+
+def _same_record(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    return canonical(dict(left)) == canonical(dict(right))
+
+
+def _records_for_day(records: list[dict[str, Any]], day: str) -> list[dict[str, Any]]:
+    return [item for item in records if item["binding"]["market_date"] == day]
+
+
+def _prepare_version_event(
+    *,
+    cycle_config: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    adapter: PublisherAdapterConfig,
+) -> tuple[dict[str, Any], InputVerification, SidecarStore, bool, Mapping[str, Any] | None]:
+    """Build a deterministic event, selecting explicit predecessors without inventing revisions."""
     protected = tuple(adapter.protected_roots) + (Path(entry["core"]),)
     store = SidecarStore(adapter.metadata_root, adapter.consumer_config, protected_roots=protected)
-    appended = store.append(record, verification)
-    assessment = __import__("quanthus.p10_daily_sidecar", fromlist=["assess"]).assess(
-        record, adapter.consumer_config, verification
+    records = store.read()
+    event = _event_type(adapter)
+    day = _text(entry.get("market_date"), "MARKET_DATE_REQUIRED")
+    same_day = _records_for_day(records, day)
+    head = same_day[-1] if same_day else None
+    previous: Mapping[str, Any] | None = None
+    if event in {"REVISE", "WITHDRAW"}:
+        assert adapter.version_event is not None
+        target_id = adapter.version_event.corrects_record_id
+        matches = [item for item in same_day if item["record_id"] == target_id]
+        _require(len(matches) == 1, "VERSION_EVENT_TARGET_NOT_CURRENT_CHAIN")
+        previous = matches[0]
+    record, verification = build_version_record(
+        cycle_config=cycle_config, entry=entry, adapter=adapter, previous=previous
     )
+    exact_existing = any(
+        item["record_id"] == record["record_id"] and _same_record(item, record) for item in records
+    )
+    if event in {"REVISE", "WITHDRAW"} and not exact_existing:
+        _require(
+            previous is not None
+            and head is not None
+            and previous["record_id"] == head["record_id"],
+            "VERSION_EVENT_TARGET_NOT_HEAD",
+        )
+    return record, verification, store, exact_existing, previous
+
+
+def _outcome_identity(
+    *,
+    record: Mapping[str, Any],
+    verification: InputVerification,
+    adapter: PublisherAdapterConfig,
+    appended: bool,
+) -> dict[str, Any]:
     source_clocks = [item["source_available_at"] for item in record["members"]]
     visibility_clocks = [item["available_at"] for item in record["members"]]
     return {
-        "schema": "quanthus.p10.daily-core-sidecar-publisher-result.v1",
+        "schema": RESULT_SCHEMA,
         "adapter_version": ADAPTER_VERSION,
+        "status": "EVENT_RECORDED",
+        "event": record["event"],
         "appended": appended,
+        "append_state": "APPENDED_NEW" if appended else "REUSED_EXISTING_EVENT",
         "core_manifest_sha256": record["source"]["manifest"]["sha256"],
+        "core_receipt_sha256": record["source"]["descriptor"]["sha256"],
         "delivery_id": record["binding"]["delivery_id"],
         "record_id": record["record_id"],
+        "previous_record_id": record["revision"]["previous_record_id"],
+        "revision": dict(record["revision"]),
         "market_date": record["binding"]["market_date"],
         "metadata_root": str(adapter.metadata_root),
         "evidence_grade": record["evidence_grade"],
@@ -728,33 +1174,464 @@ def append_publication_record(
         if record["publication"]["visible_at"] is not None
         and all(item is not None for item in visibility_clocks)
         else None,
+    }
+
+
+def _success_outcome(
+    *,
+    record: Mapping[str, Any],
+    verification: InputVerification,
+    adapter: PublisherAdapterConfig,
+    appended: bool,
+    previous: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    assessment = assess(record, adapter.consumer_config, verification, previous=previous)
+    result = _outcome_identity(
+        record=record,
+        verification=verification,
+        adapter=adapter,
+        appended=appended,
+    )
+    result["assessment"] = {
+        "disposition": assessment.disposition,
+        "blockers": list(assessment.blockers),
+        "member_blockers": [
+            {"member_id": member, "blockers": list(reasons)}
+            for member, reasons in assessment.member_blockers
+        ],
+        "boundary_notes": list(assessment.boundary_notes),
+    }
+    return result
+
+
+def append_publication_record(
+    *,
+    cycle_config: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    adapter: PublisherAdapterConfig,
+) -> dict[str, Any]:
+    """Append or idempotently reuse the exact configured version event in the dedicated root."""
+    record, verification, store, _, previous = _prepare_version_event(
+        cycle_config=cycle_config, entry=entry, adapter=adapter
+    )
+    appended = store.append(record, verification)
+    return _success_outcome(
+        record=record,
+        verification=verification,
+        adapter=adapter,
+        appended=appended,
+        previous=previous,
+    )
+
+
+def _receipt_path(entry: Mapping[str, Any]) -> Path:
+    return Path(_text(entry.get("core"), "CORE_PATH_REQUIRED")).parent / RECEIPT_NAME
+
+
+def _diagnostics_path(entry: Mapping[str, Any]) -> Path:
+    return Path(_text(entry.get("core"), "CORE_PATH_REQUIRED")).parent / DIAGNOSTICS_NAME
+
+
+@contextmanager
+def _receipt_lock(receipt_path: Path) -> Iterator[None]:
+    lock_path = receipt_path.with_name("." + RECEIPT_NAME + ".lock")
+    with lock_path.open("a+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def _canonical_json_bytes(value: Mapping[str, Any]) -> bytes:
+    return (
+        json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+        + b"\n"
+    )
+
+
+def _atomic_install(path: Path, value: Mapping[str, Any]) -> None:
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=".pending-" + path.name + "-",
+            delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(_canonical_json_bytes(value))
+            stream.flush()
+            os.fsync(stream.fileno())
+        assert temporary is not None
+        os.replace(temporary, path)
+        fd = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        if temporary is not None:
+            with suppress(FileNotFoundError):
+                temporary.unlink()
+
+
+def _append_diagnostic(path: Path, value: Mapping[str, Any]) -> None:
+    line = _canonical_json_bytes(value)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("ab") as stream:
+            stream.write(line)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError as exc:
+        print(
+            "P10_SIDECAR_DIAGNOSTIC_WRITE_FAILED " + str(exc),
+            file=sys.stderr,
+        )
+
+
+def _read_receipt_state(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {"kind": "absent", "object": None, "sha256": None, "size_bytes": 0}
+    raw = path.read_bytes()
+    state = {"sha256": _sha256_bytes(raw), "size_bytes": len(raw)}
+    try:
+        value = json.loads(raw)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {**state, "kind": "torn", "object": None}
+    if not isinstance(value, dict) or value.get("schema") != RESULT_SCHEMA:
+        return {**state, "kind": "conflict", "object": value if isinstance(value, dict) else None}
+    status = value.get("status")
+    if status == "EVENT_RECORDED":
+        return {**state, "kind": "success", "object": value}
+    if status == "SIDECAR_USE_BLOCKED":
+        return {**state, "kind": "failure", "object": value}
+    return {**state, "kind": "conflict", "object": value}
+
+
+def _stable_outcome(value: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: item for key, item in dict(value).items() if key not in ATTEMPT_VOLATILE_RECEIPT_KEYS
+    }
+
+
+def _outcome_compatible(existing: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    return _stable_outcome(existing) == _stable_outcome(new)
+
+
+def _same_target_failure(existing: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    return (
+        existing.get("core_manifest_sha256") == new.get("core_manifest_sha256")
+        and existing.get("core_receipt_sha256") == new.get("core_receipt_sha256")
+        and existing.get("market_date") == new.get("market_date")
+    )
+
+
+def _preserve_torn_copy(path: Path, state: Mapping[str, Any]) -> str:
+    suffix = str(state["sha256"])[7:19]
+    copy_path = path.with_name(path.name + ".torn-" + suffix + ".json")
+    if not copy_path.exists():
+        shutil.copyfile(path, copy_path)
+        fd = os.open(copy_path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return str(copy_path)
+
+
+def _install_success_receipt(
+    *,
+    receipt_path: Path,
+    outcome: dict[str, Any],
+    preexisting_exact_event: bool,
+) -> dict[str, Any]:
+    """Atomically install or retain a success receipt without overwriting conflicts."""
+    state = _read_receipt_state(receipt_path)
+    result = dict(outcome)
+    receipt_meta: dict[str, Any] = {"state": "ABSENT", "action": "WRITE_NEW"}
+    if state["kind"] == "success":
+        existing = state["object"]
+        assert existing is not None
+        if not _outcome_compatible(existing, result):
+            raise PublisherAdapterError("P10_SIDECAR_PUBLICATION_RECEIPT_CONFLICT")
+        receipt_meta = {
+            "state": "EXISTING_COMPATIBLE",
+            "action": "RETAINED_EXISTING",
+            "sha256": state["sha256"],
+            "size_bytes": state["size_bytes"],
+        }
+        result["receipt"] = receipt_meta
+        return result
+    if state["kind"] == "conflict":
+        raise PublisherAdapterError("P10_SIDECAR_PUBLICATION_RECEIPT_CONFLICT")
+    if state["kind"] == "torn":
+        if not preexisting_exact_event:
+            raise PublisherAdapterError("P10_SIDECAR_RECEIPT_TORN_UNKNOWN")
+        copy_path = _preserve_torn_copy(receipt_path, state)
+        receipt_meta = {
+            "state": "TORN_RECOVERED_SAME_TARGET",
+            "action": "ATOMIC_REPLACE_AFTER_QUARANTINE",
+            "torn_sha256": state["sha256"],
+            "torn_size_bytes": state["size_bytes"],
+            "torn_copy": copy_path,
+        }
+    elif state["kind"] == "failure":
+        existing = state["object"]
+        assert existing is not None
+        if not _same_target_failure(existing, result):
+            raise PublisherAdapterError("P10_SIDECAR_PUBLICATION_RECEIPT_CONFLICT")
+        receipt_meta = {
+            "state": "PRIOR_FAILED_ATTEMPT_REPLACED",
+            "action": "ATOMIC_REPLACE_SAME_TARGET_FAILURE",
+            "previous_sha256": state["sha256"],
+            "previous_size_bytes": state["size_bytes"],
+            "previous_failure": existing.get("failure"),
+        }
+    result["receipt"] = receipt_meta
+    _atomic_install(receipt_path, result)
+    return result
+
+
+def _base_failure_outcome(
+    *,
+    entry: Mapping[str, Any],
+    stage: str,
+    exc: BaseException,
+    adapter: PublisherAdapterConfig | None,
+    append_state: str,
+    partial_record: Mapping[str, Any] | None = None,
+    partial_verification: InputVerification | None = None,
+) -> dict[str, Any]:
+    reason = getattr(exc, "reason", None) or str(exc) or type(exc).__name__
+    core = entry.get("core")
+    core_path = Path(core) if isinstance(core, str) and core else None
+    manifest_sha = entry.get("core_manifest_sha256")
+    receipt_sha = None
+    if core_path is not None and (core_path.parent / "core-receipt.json").is_file():
+        try:
+            receipt_sha = _sha256_prefixed_file(core_path.parent / "core-receipt.json")
+        except OSError:
+            receipt_sha = None
+    partial_success = None
+    if partial_record is not None and partial_verification is not None and adapter is not None:
+        # A failure diagnostic must remain writable even when the original failure is
+        # itself a hard assessment violation such as reversed event causality. Identity
+        # fields are deterministic metadata; they are not a substitute for the failed
+        # consumer assessment and do not mark the event usable.
+        partial_success = _outcome_identity(
+            record=partial_record,
+            verification=partial_verification,
+            adapter=adapter,
+            appended=False,
+        )
+    event_name = adapter.version_event.event if adapter and adapter.version_event else "PUBLISH"
+    if partial_success is not None:
+        event_name = str(partial_success["event"])
+    return {
+        "schema": RESULT_SCHEMA,
+        "adapter_version": ADAPTER_VERSION,
+        "status": "SIDECAR_USE_BLOCKED",
+        "event": event_name,
+        "stage": stage,
+        "failure": {
+            "reason": reason,
+            "type": type(exc).__name__,
+            "scope": "p10_daily_sidecar_new_use_only",
+        },
+        "append_state": append_state,
+        "appended": False,
+        "core_manifest_sha256": manifest_sha if isinstance(manifest_sha, str) else None,
+        "core_receipt_sha256": receipt_sha,
+        "delivery_id": partial_success["delivery_id"] if partial_success is not None else None,
+        "record_id": partial_success["record_id"] if partial_success is not None else None,
+        "previous_record_id": partial_success["previous_record_id"]
+        if partial_success is not None
+        else None,
+        "market_date": entry.get("market_date"),
+        "metadata_root": str(adapter.metadata_root) if adapter is not None else None,
+        "evidence_grade": adapter.evidence_grade if adapter is not None else None,
+        "member_ids": partial_success["member_ids"] if partial_success is not None else None,
+        "input_identity": partial_success["input_identity"]
+        if partial_success is not None
+        else None,
+        "source_clock_interval": partial_success["source_clock_interval"]
+        if partial_success is not None
+        else None,
+        "visibility_clock_interval": partial_success["visibility_clock_interval"]
+        if partial_success is not None
+        else None,
+        "original_clock_rule": (
+            "missing original clocks remain UNKNOWN; retry success never backfills an earlier event"
+        ),
         "assessment": {
-            "disposition": assessment.disposition,
-            "blockers": list(assessment.blockers),
-            "member_blockers": [
-                {"member_id": member, "blockers": list(reasons)}
-                for member, reasons in assessment.member_blockers
-            ],
-            "boundary_notes": list(assessment.boundary_notes),
+            "disposition": "INPUT_OR_CLOCK_BLOCKED",
+            "blockers": ["SIDECAR_PUBLISHER_USE_FAILED"],
+            "member_blockers": [],
+            "boundary_notes": [],
         },
     }
+
+
+def _record_failure(
+    *,
+    entry: Mapping[str, Any],
+    stage: str,
+    exc: BaseException,
+    adapter: PublisherAdapterConfig | None,
+    append_state: str,
+    partial_record: Mapping[str, Any] | None = None,
+    partial_verification: InputVerification | None = None,
+) -> dict[str, Any]:
+    outcome = _base_failure_outcome(
+        entry=entry,
+        stage=stage,
+        exc=exc,
+        adapter=adapter,
+        append_state=append_state,
+        partial_record=partial_record,
+        partial_verification=partial_verification,
+    )
+    diagnostic = {
+        "schema": DIAGNOSTIC_SCHEMA,
+        "adapter_version": ADAPTER_VERSION,
+        "stage": stage,
+        "append_state": append_state,
+        "failure": outcome["failure"],
+        "market_date": outcome["market_date"],
+        "delivery_id": outcome["delivery_id"],
+        "record_id": outcome["record_id"],
+        "core_manifest_sha256": outcome["core_manifest_sha256"],
+        "core_receipt_sha256": outcome["core_receipt_sha256"],
+    }
+    try:
+        diagnostics = _diagnostics_path(entry)
+        _append_diagnostic(diagnostics, diagnostic)
+        outcome["diagnostics"] = {
+            "uri": _file_uri(diagnostics),
+            "sha256": _sha256_prefixed_file(diagnostics),
+        }
+    except Exception as diagnostic_exc:
+        outcome["diagnostics"] = {"error": type(diagnostic_exc).__name__}
+    try:
+        receipt_path = _receipt_path(entry)
+        with _receipt_lock(receipt_path):
+            state = _read_receipt_state(receipt_path)
+            if state["kind"] in {"absent", "failure"}:
+                if state["kind"] == "failure":
+                    existing = state["object"]
+                    assert existing is not None
+                    if _same_target_failure(existing, outcome):
+                        outcome["receipt"] = {
+                            "state": "PRIOR_FAILED_ATTEMPT_REPLACED",
+                            "action": "ATOMIC_REPLACE_SAME_TARGET_FAILURE",
+                            "previous_sha256": state["sha256"],
+                            "previous_size_bytes": state["size_bytes"],
+                            "previous_failure": existing.get("failure"),
+                        }
+                        _atomic_install(receipt_path, outcome)
+                    else:
+                        outcome["receipt"] = {
+                            "state": "EXISTING_CONFLICT_RETAINED",
+                            "action": "NO_WRITE",
+                        }
+                else:
+                    outcome["receipt"] = {"state": "ABSENT", "action": "WRITE_NEW"}
+                    _atomic_install(receipt_path, outcome)
+            else:
+                outcome["receipt"] = {
+                    "state": state["kind"].upper() + "_RETAINED",
+                    "action": "NO_WRITE",
+                    "sha256": state["sha256"],
+                    "size_bytes": state["size_bytes"],
+                }
+    except Exception as receipt_exc:
+        outcome["receipt_error"] = {
+            "type": type(receipt_exc).__name__,
+            "reason": str(receipt_exc),
+        }
+    return outcome
 
 
 def publish_sidecar_if_configured(
     cycle_config: Mapping[str, Any], entry: Mapping[str, Any]
 ) -> dict[str, Any] | None:
-    """Default-off seam used inside the existing publication lock.
+    """Default-off optional seam used inside the existing publication lock.
 
-    Configuration absence is a no-op. An explicit but invalid configuration or event
-    failure raises only for this adapter use; it never mutates market data or the Core.
+    Core publication has already completed when this seam runs. Any adapter, evidence,
+    event or supplemental-receipt failure is converted into a structured new-use
+    diagnostic and never truncates or misreports the already completed Core path.
     """
-    if (
-        not entry.get("core")
-        or not entry.get("core_manifest_sha256")
-        or entry.get("status") != "CORE_READY_5M_PENDING"
-    ):
+    if not entry.get("core") or not entry.get("core_manifest_sha256"):
         return None
-    adapter = load_optional_adapter_config(cycle_config)
-    if adapter is None or not adapter.enabled:
-        return None
-    return append_publication_record(cycle_config=cycle_config, entry=entry, adapter=adapter)
+    adapter: PublisherAdapterConfig | None = None
+    stage = "config"
+    append_state = "NOT_APPENDED"
+    partial_record: Mapping[str, Any] | None = None
+    partial_verification: InputVerification | None = None
+    try:
+        adapter = load_optional_adapter_config(cycle_config)
+        if adapter is None or not adapter.enabled:
+            return None
+        stage = "build"
+        record, verification, store, exact_existing, previous = _prepare_version_event(
+            cycle_config=cycle_config, entry=entry, adapter=adapter
+        )
+        partial_record = record
+        partial_verification = verification
+        receipt_path = _receipt_path(entry)
+        with _receipt_lock(receipt_path):
+            # Classify a conflict or indistinguishable torn receipt before mutating the event store.
+            state = _read_receipt_state(receipt_path)
+            provisional = _success_outcome(
+                record=record,
+                verification=verification,
+                adapter=adapter,
+                appended=False,
+                previous=previous,
+            )
+            if state["kind"] == "conflict":
+                raise PublisherAdapterError("P10_SIDECAR_PUBLICATION_RECEIPT_CONFLICT")
+            if state["kind"] == "success":
+                existing_success = state["object"]
+                assert existing_success is not None
+                if not _outcome_compatible(existing_success, provisional):
+                    raise PublisherAdapterError("P10_SIDECAR_PUBLICATION_RECEIPT_CONFLICT")
+            if state["kind"] == "failure":
+                existing_failure = state["object"]
+                assert existing_failure is not None
+                if not _same_target_failure(existing_failure, provisional):
+                    raise PublisherAdapterError("P10_SIDECAR_PUBLICATION_RECEIPT_CONFLICT")
+            if state["kind"] == "torn" and not exact_existing:
+                raise PublisherAdapterError("P10_SIDECAR_RECEIPT_TORN_UNKNOWN")
+            stage = "append"
+            appended = store.append(record, verification)
+            append_state = "APPENDED_NEW" if appended else "REUSED_EXISTING_EVENT"
+            outcome = _success_outcome(
+                record=record,
+                verification=verification,
+                adapter=adapter,
+                appended=appended,
+                previous=previous,
+            )
+            stage = "receipt"
+            return _install_success_receipt(
+                receipt_path=receipt_path,
+                outcome=outcome,
+                preexisting_exact_event=exact_existing,
+            )
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as exc:
+        return _record_failure(
+            entry=entry,
+            stage=stage,
+            exc=exc,
+            adapter=adapter,
+            append_state=append_state if stage != "append" else "APPEND_UNKNOWN",
+            partial_record=partial_record,
+            partial_verification=partial_verification,
+        )

@@ -93,6 +93,11 @@ class MemberReceipt:
     # it read - never echoed from the sidecar's declaration.  null when no
     # bytes could be located to recompute.
     p12_recomputed_sha256: str | None = None
+    # Task #726 wiring: the member's declared relative path and byte size ride
+    # the receipt so the consumer-evidence record binds the actual member
+    # identity without re-opening the sidecar payload.
+    path: str | None = None
+    size_bytes: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         def bounds(pair):
@@ -113,6 +118,8 @@ class MemberReceipt:
             "verified_at": self.verified_at,
             "p12_recomputed_sha256": self.p12_recomputed_sha256,
             "clock_note": self.clock_note,
+            "path": self.path,
+            "size_bytes": self.size_bytes,
         }
 
 
@@ -131,6 +138,14 @@ class SidecarRead:
     published_at: tuple[str | None, str | None]
     members: tuple[MemberReceipt, ...]
     blocked_reasons: tuple[str, ...]
+    # Task #726 wiring: the bound purpose plus the fixed descriptor/manifest
+    # identity the record declares, so the consumer-evidence record binds the
+    # fixed manifest and actual member closure by digest alone.
+    purpose_id: str | None = None
+    descriptor: dict[str, Any] | None = None
+    manifest: dict[str, Any] | None = None
+    covered_inventory_sha256: str | None = None
+    record_file_sha256: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -142,6 +157,11 @@ class SidecarRead:
             "evidence_grade": self.evidence_grade,
             "disposition": self.disposition,
             "record_id": self.record_id,
+            "purpose_id": self.purpose_id,
+            "descriptor": self.descriptor,
+            "manifest": self.manifest,
+            "covered_inventory_sha256": self.covered_inventory_sha256,
+            "record_file_sha256": self.record_file_sha256,
             "published_at": {
                 "start": self.published_at[0],
                 "end": self.published_at[1],
@@ -177,9 +197,11 @@ def read_sidecar(
     if not path.is_file():
         raise SidecarError("sidecar record missing: " + str(path))
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        raw_bytes = path.read_bytes()
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise SidecarError("sidecar record unreadable: " + str(exc)) from exc
+    record_file_sha256 = "sha256:" + hashlib.sha256(raw_bytes).hexdigest()
     if not isinstance(payload, dict):
         raise SidecarError("sidecar record is not a JSON object")
     if payload.get("schema") != SIDECAR_SCHEMA:
@@ -192,8 +214,16 @@ def read_sidecar(
     binding = _required(payload, "binding", "sidecar")
     if not isinstance(binding, dict):
         raise SidecarError("sidecar binding is not an object")
+    source_node = payload.get("source")
+    if not isinstance(source_node, dict):
+        source_node = {}
+    descriptor_node = source_node.get("descriptor")
+    manifest_node = source_node.get("manifest")
+    publication_node = payload.get("publication")
+    if not isinstance(publication_node, dict):
+        publication_node = {}
     evidence_grade = str(payload.get("evidence_grade") or "")
-    published = _clock_bounds((payload.get("publication") or {}).get("published_at"))
+    published = _clock_bounds(publication_node.get("published_at"))
     blocked: list[str] = []
 
     members: list[MemberReceipt] = []
@@ -348,6 +378,13 @@ def read_sidecar(
                 verified_at=verified_at,
                 p12_recomputed_sha256=recomputed_sha,
                 clock_note="; ".join(member_block + clock_notes) or None,
+                path=str(member_rel) if member_rel else None,
+                size_bytes=(
+                    int(raw["size_bytes"])
+                    if isinstance(raw.get("size_bytes"), int)
+                    and not isinstance(raw.get("size_bytes"), bool)
+                    else None
+                ),
             )
         )
 
@@ -370,10 +407,183 @@ def read_sidecar(
         evidence_grade=evidence_grade,
         disposition=disposition,
         record_id=str(payload.get("record_id") or _record_identity(payload)),
+        purpose_id=str(binding.get("purpose_id") or "") or None,
+        descriptor=(
+            dict(descriptor_node) if isinstance(descriptor_node, dict) else None
+        ),
+        manifest=(
+            dict(manifest_node) if isinstance(manifest_node, dict) else None
+        ),
+        covered_inventory_sha256=(
+            publication_node.get("covered_inventory_sha256")
+            if isinstance(publication_node.get("covered_inventory_sha256"), str)
+            else None
+        ),
+        record_file_sha256=record_file_sha256,
         published_at=(
             None if published is None else (published[0].isoformat() if published[0] else None),
             None if published is None else (published[1].isoformat() if published[1] else None),
         ),
         members=tuple(members),
         blocked_reasons=tuple(blocked),
+    )
+
+
+@dataclass(frozen=True)
+class ResolvedSidecar:
+    '''The one sidecar record the product root bound for a day and purpose.
+
+    ``path`` is the record file actually selected; ``member_files_root`` is
+    the root its member paths resolve against (the product root itself - the
+    v1 layout declares member paths relative to the product root, and
+    read_sidecar still strips leading fixtures/synthetic segments before the
+    path-escape check).  ``diagnostics`` carries only factual scan counts so
+    the run receipt can show what the resolution actually matched.'''
+
+    path: Path
+    member_files_root: Path
+    record_id: str
+    event: str
+    record_file_sha256: str
+    diagnostics: dict[str, Any]
+
+
+def _canonical_json_bytes(payload: dict) -> bytes:
+    return json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+
+
+def resolve_sidecar_record(
+    sidecar_root: Path,
+    *,
+    market_date: str,
+    purpose_id: str,
+) -> ResolvedSidecar:
+    '''Resolve the same-day, same-purpose sidecar record from a product root.
+
+    Frozen contract v1 layout: the product root is a directory of append-only
+    v1 sidecar event records; each event is written once and never
+    overwritten.  This resolver scans the root top-level ``*.json`` files,
+    keeps only records whose schema matches exactly and whose binding binds
+    BOTH the target market date and the target purpose, then walks the
+    append-only revision chain: the consumed record is the unique chain
+    terminal - the record no other same-day record names as its
+    ``revision.previous_record_id``.  A terminal WITHDRAW is selected as-is;
+    its semantics are read_sidecar withdraw_recorded handling (frozen
+    decision b: never a same-day replacement package).
+
+    Fail-closed cases (never silently skipped): the root is missing or not a
+    directory; any top-level .json file is unreadable or malformed JSON;
+    zero records match the day+purpose; the chain has no unique terminal
+    (missing-predecessor first publish, forked revisions, or a cycle); two
+    records share one record_id with different payloads.  Files that parse
+    but are not v1 sidecar records, and valid records for other dates, are
+    legitimate product content and are skipped with their counts recorded.
+    '''
+
+    root = Path(sidecar_root)
+    if not root.is_dir():
+        raise SidecarError(
+            "sidecar root missing or not a directory: " + str(root)
+        )
+    candidates: dict[str, tuple[Path, dict, str]] = {}
+    scanned = 0
+    skipped_non_sidecar = 0
+    skipped_other_date = 0
+    skipped_other_purpose = 0
+    try:
+        entries = sorted(root.glob("*.json"))
+    except OSError as exc:
+        raise SidecarError(
+            "sidecar root unreadable: " + str(exc)
+        ) from exc
+    for entry in entries:
+        try:
+            raw_bytes = entry.read_bytes()
+            payload = json.loads(raw_bytes.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise SidecarError(
+                "sidecar root entry unreadable or malformed: "
+                + entry.name + ": " + str(exc)
+            ) from exc
+        scanned += 1
+        if not isinstance(payload, dict) or payload.get("schema") != SIDECAR_SCHEMA:
+            skipped_non_sidecar += 1
+            continue
+        binding = payload.get("binding")
+        if not isinstance(binding, dict):
+            raise SidecarError(
+                "sidecar record " + entry.name + " binding is not an object"
+            )
+        if str(binding.get("market_date") or "") != str(market_date):
+            skipped_other_date += 1
+            continue
+        if str(binding.get("purpose_id") or "") != str(purpose_id):
+            skipped_other_purpose += 1
+            continue
+        record_id = str(payload.get("record_id") or _record_identity(payload))
+        file_sha = "sha256:" + hashlib.sha256(raw_bytes).hexdigest()
+        existing = candidates.get(record_id)
+        if existing is not None:
+            # Two files carrying one record_id: identical payloads are one
+            # logical append-only event duplicated in the scan and collapse;
+            # differing payloads are a forgery/fork signal and fail closed.
+            if _canonical_json_bytes(existing[1]) != _canonical_json_bytes(payload):
+                raise SidecarError(
+                    "sidecar root carries two different payloads under one "
+                    "record_id " + record_id + ": "
+                    + existing[0].name + " and " + entry.name
+                )
+            continue
+        candidates[record_id] = (entry, payload, file_sha)
+
+    diagnostics = {
+        "root": str(root),
+        "market_date": str(market_date),
+        "purpose_id": str(purpose_id),
+        "scanned_json_files": scanned,
+        "skipped_non_sidecar": skipped_non_sidecar,
+        "skipped_other_market_date": skipped_other_date,
+        "skipped_other_purpose": skipped_other_purpose,
+        "same_day_purpose_records": len(candidates),
+    }
+    if not candidates:
+        raise SidecarError(
+            "no sidecar record in " + str(root) + " binds market_date "
+            + str(market_date) + " purpose " + str(purpose_id)
+        )
+    superseded = set()
+    for _rid, (_path, payload, _sha) in candidates.items():
+        revision = payload.get("revision")
+        if not isinstance(revision, dict):
+            raise SidecarError(
+                "sidecar record " + _path.name + " revision is not an object"
+            )
+        previous = revision.get("previous_record_id")
+        if isinstance(previous, str) and previous:
+            superseded.add(previous)
+    terminals = [
+        (rid, path, payload, sha)
+        for rid, (path, payload, sha) in candidates.items()
+        if rid not in superseded
+    ]
+    if len(terminals) != 1:
+        terminal_ids = sorted(rid for rid, _p, _pl, _s in terminals)
+        raise SidecarError(
+            "sidecar revision chain for " + str(market_date) + " purpose "
+            + str(purpose_id) + " has no unique terminal record ("
+            + str(len(terminals)) + " terminals"
+            + (": " + "; ".join(terminal_ids) if terminal_ids else "")
+            + "); a missing-predecessor publish, a fork or a cycle is a "
+            "fail-closed resolution"
+        )
+    record_id, path, payload, file_sha = terminals[0]
+    return ResolvedSidecar(
+        path=path,
+        member_files_root=root,
+        record_id=record_id,
+        event=str(payload.get("event") or ""),
+        record_file_sha256=file_sha,
+        diagnostics=diagnostics,
     )

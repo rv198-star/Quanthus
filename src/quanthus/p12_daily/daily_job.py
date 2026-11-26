@@ -36,6 +36,8 @@ from quanthus.p12_daily.consumer_sidecar import (
     SidecarError,
     read_sidecar,
 )
+from quanthus.p12_daily.consumer_evidence import write_evidence_record
+from quanthus.p12_daily.consumer_sidecar import resolve_sidecar_record
 from quanthus.p12_daily.daily_core_input import (
     EXCHANGE_TZ,
     DailyCoreSnapshot,
@@ -614,6 +616,7 @@ def write_input_blocked_receipt(
     missing_members: tuple[str, ...] = (),
     reason_code: str = "INPUT_UNAVAILABLE",
     now: datetime | None = None,
+    evidence_dir: Path | None = None,
 ) -> dict:
     """Write one INPUT_BLOCKED run receipt for an input fault that never
     reached the daily job (issue #722 r8-2 / product directive).
@@ -680,7 +683,23 @@ def write_input_blocked_receipt(
         },
         "elapsed_ms": 0,
     }
-    DailyPackageStore(state_dir).write_run(receipt)
+    run_path = DailyPackageStore(state_dir).write_run(receipt)
+    if evidence_dir is not None:
+        try:
+            write_evidence_record(
+                Path(evidence_dir),
+                receipt=receipt,
+                run_receipt_path=run_path,
+                state_dir=Path(state_dir),
+                purpose_id=None,
+            )
+        except Exception as exc:  # noqa: BLE001 - annotate, never lose the receipt
+            receipt["consumer_evidence_output"] = {
+                "error": type(exc).__name__ + ": " + str(exc),
+                "evidence_dir": str(evidence_dir),
+            }
+            with contextlib.suppress(Exception):
+                DailyPackageStore(state_dir).write_run(receipt)
     return receipt
 
 
@@ -701,6 +720,9 @@ def run_daily(
     calendar_root: Path | None = None,
     raw_history: dict | None = None,
     input_evidence: dict | None = None,
+    sidecar_root: Path | None = None,
+    sidecar_purpose: str | None = None,
+    evidence_dir: Path | None = None,
 ) -> dict:
     '''Public entry: run one daily job and ALWAYS land a run receipt.
 
@@ -731,6 +753,9 @@ def run_daily(
             calendar_root=calendar_root,
             raw_history=raw_history,
             input_evidence=input_evidence,
+            sidecar_root=sidecar_root,
+            sidecar_purpose=sidecar_purpose,
+            evidence_dir=evidence_dir,
         )
     except Exception as exc:  # noqa: BLE001 - last line: still leave a receipt
         receipt: dict[str, Any] = {
@@ -789,8 +814,22 @@ def run_daily(
         # the honest unavailable reason.  One record, same run_id.
         if input_evidence is not None:
             receipt["input_evidence"] = input_evidence
+        run_path = None
         with contextlib.suppress(Exception):  # nothing left to persist
-            DailyPackageStore(state_dir).write_run(receipt)
+            run_path = DailyPackageStore(state_dir).write_run(receipt)
+        # Task #726: the failed run still emits its evidence record when an
+        # evidence dir is bound - best-effort only; a missing receipt never
+        # becomes an evidence write, and an evidence failure never masks the
+        # original exception path.
+        if evidence_dir is not None and run_path is not None:
+            with contextlib.suppress(Exception):
+                write_evidence_record(
+                    Path(evidence_dir),
+                    receipt=receipt,
+                    run_receipt_path=run_path,
+                    state_dir=Path(state_dir),
+                    purpose_id=sidecar_purpose,
+                )
         return receipt
 
 
@@ -811,6 +850,9 @@ def _run_daily_inner(
     calendar_root: Path | None = None,
     raw_history: dict | None = None,
     input_evidence: dict | None = None,
+    sidecar_root: Path | None = None,
+    sidecar_purpose: str | None = None,
+    evidence_dir: Path | None = None,
 ) -> dict:
     '''Execute one daily run and persist its receipt; returns the receipt.'''
 
@@ -874,6 +916,47 @@ def _run_daily_inner(
         )
         receipt["p11_replay_day_receipt_ref"] = ref
 
+    def finalize() -> None:
+        # Task #726 single write tail: every status lands the run receipt
+        # first; when an evidence dir is bound, the consumer-evidence record
+        # follows atomically and binds the exact receipt file digest.  An
+        # evidence write failure never loses or replaces the receipt - it is
+        # annotated onto the receipt and the receipt is rewritten once so
+        # the failure itself is auditable.
+        run_path = store.write_run(receipt)
+        if evidence_dir is None:
+            return
+        try:
+            write_evidence_record(
+                Path(evidence_dir),
+                receipt=receipt,
+                run_receipt_path=run_path,
+                state_dir=Path(state_dir),
+                purpose_id=sidecar_purpose,
+            )
+        except Exception as exc:  # noqa: BLE001 - annotate, never lose the receipt
+            receipt["consumer_evidence_output"] = {
+                "error": type(exc).__name__ + ": " + str(exc),
+                "evidence_dir": str(evidence_dir),
+            }
+            with contextlib.suppress(Exception):
+                store.write_run(receipt)
+
+    # Both an explicit --sidecar record and a product root are never combined:
+    # a silent precedence could bind the wrong publication.  The resolution
+    # runs here, once, before any stage that may finalize early, so every
+    # downstream blocked receipt carries the same resolution facts.
+    resolved_sidecar = None
+    sidecar_resolution_error = None
+    if sidecar_purpose is None and sidecar_root is not None:
+        # The P11/P12 first-release purpose id; the effective binding rides
+        # every evidence record this run emits.
+        sidecar_purpose = "production_daily"
+    if sidecar_path is not None and sidecar_root is not None:
+        sidecar_resolution_error = (
+            "--sidecar and --sidecar-root are mutually exclusive; the "
+            "record must come from exactly one binding"
+        )
     # The decision cutoff is configured per use (e.g. forward-day-1 22:30+08),
     # carried with its timezone.  A run without it cannot fix the package
     # knowledge cutoff, so the whole day is blocked before any input read.
@@ -894,7 +977,7 @@ def _run_daily_inner(
             missing_members=["decision_cutoff"],
         )
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
 
     # Publish-time rule (issue #719 comment-7114915793, audit R2): a run before
@@ -911,7 +994,7 @@ def _run_daily_inner(
             "earliest_publish_at": decision_cutoff.isoformat(),
         }
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
 
     # Account facts (issue #723 comment-7119006547): an unreadable ledger is a
@@ -946,7 +1029,7 @@ def _run_daily_inner(
                 missing_members=["account_facts"],
             )
             receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-            store.write_run(receipt)
+            finalize()
             return receipt
     t = stage(
         "holdings",
@@ -988,7 +1071,7 @@ def _run_daily_inner(
             missing_members=["daily-core-base24"],
         )
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     if isinstance(qualified, InputBlock):
         t = stage(
@@ -1003,7 +1086,7 @@ def _run_daily_inner(
             missing_members=list(qualified.missing_members) or ["daily-core-base24"],
         )
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     snapshot: DailyCoreSnapshot = qualified
     # A qualified descriptor whose required market tables are empty is still a
@@ -1029,7 +1112,7 @@ def _run_daily_inner(
             missing_members=empty_tables,
         )
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     # Audit R5 (r2): a verified 1d payload that reads but carries NO
     # security-code column cannot name a listing universe - the whole day
@@ -1054,7 +1137,7 @@ def _run_daily_inner(
             missing_members=["payload/1d.parquet"],
         )
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     t = stage(
         "input",
@@ -1142,7 +1225,7 @@ def _run_daily_inner(
             missing_members=["source_knowledge_cutoff"],
         )
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
 
     # P11-P12-HISTORY-INPUT-v1 (issue #748/#749 seam): the three history floors
@@ -1189,7 +1272,7 @@ def _run_daily_inner(
             "declared_schema": raw_history_marker,
         }
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     t = stage("history", t, result="carried", schema=raw_history_marker)
 
@@ -1292,7 +1375,7 @@ def _run_daily_inner(
             missing_members=["corporate_actions"],
         )
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     receipt["corporate_actions"] = {
         k: v for k, v in ca.items() if k != "fields_complete"
@@ -1328,7 +1411,7 @@ def _run_daily_inner(
             missing_members=[cal_block.missing_member],
         )
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     nxt, cal_err = calendar_next_session(cal, market_date)
     if cal_err is not None:
@@ -1346,7 +1429,7 @@ def _run_daily_inner(
             missing_members=[cal_err.missing_member],
         )
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     if next_session is not None and next_session != nxt:
         t = stage("calendar", t, result="blocked", caller=next_session.isoformat())
@@ -1368,7 +1451,7 @@ def _run_daily_inner(
             missing_members=["forward_calendar"],
         )
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     next_session = nxt
     receipt["next_session"] = next_session.isoformat()
@@ -1382,6 +1465,47 @@ def _run_daily_inner(
     )
     snapshot = dataclasses.replace(snapshot, bse_unavailable=snapshot_bse_unavailable)
 
+    # Task #726: the product-root resolution runs here, at the sidecar stage,
+    # so a readiness precheck still returns before any input scan - the
+    # precheck receipt shape and evidence output stay exactly as before
+    # this wiring.
+    if sidecar_root is not None and sidecar_resolution_error is None:
+        try:
+            resolved_sidecar = resolve_sidecar_record(
+                Path(sidecar_root),
+                market_date=market_date.isoformat(),
+                purpose_id=sidecar_purpose or "production_daily",
+            )
+            sidecar_path = resolved_sidecar.path
+            receipt["consumer_sidecar_resolution"] = {
+                **resolved_sidecar.diagnostics,
+                "selected_record_path": str(resolved_sidecar.path),
+                "selected_record_id": resolved_sidecar.record_id,
+                "selected_event": resolved_sidecar.event,
+                "selected_record_file_sha256": resolved_sidecar.record_file_sha256,
+            }
+        except SidecarError as exc:
+            sidecar_resolution_error = (
+                "consumer sidecar root resolution failed: " + str(exc)
+            )
+    if sidecar_resolution_error is not None:
+        _blocked_receipt(
+            receipt,
+            InputBlock(
+                reason_code="INPUT_UNAVAILABLE",
+                detail=sidecar_resolution_error,
+                checked_at=moment,
+                expected_market_date=market_date,
+                observed_market_date=None,
+            ),
+            market_date=market_date,
+            missing_members=["consumer_sidecar"],
+        )
+        receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        finalize()
+        return receipt
+
+
     # P10 consumer sidecar (task #726): when present, each consumed member's
     # clocks must order source<=validated<=published<=available<=cutoff.  A
     # missing sidecar leaves the package publish time null in the receipt; a
@@ -1393,12 +1517,18 @@ def _run_daily_inner(
                 sidecar_path,
                 consumer_now=moment,
                 decision_cutoff=decision_cutoff,
-                # Member paths are relative to the fixture root (the dir
-                # that contains "synthetic/x.json"), one level above the
-                # record's own directory.
-                member_files_root=sidecar_path.parent.parent
-                if sidecar_path.parent.name in ("synthetic", "fixtures")
-                else sidecar_path.parent,
+                # Member paths are relative to the product root the record
+                # was resolved from; an explicit --sidecar keeps the legacy
+                # fixture heuristic (the dir containing "synthetic/x.json").
+                member_files_root=(
+                    resolved_sidecar.member_files_root
+                    if resolved_sidecar is not None
+                    else (
+                        sidecar_path.parent.parent
+                        if sidecar_path.parent.name in ("synthetic", "fixtures")
+                        else sidecar_path.parent
+                    )
+                ),
             )
         except SidecarError as exc:
             t = stage("sidecar", t, result="blocked", detail=str(exc))
@@ -1415,7 +1545,7 @@ def _run_daily_inner(
                 missing_members=["consumer_sidecar"],
             )
             receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-            store.write_run(receipt)
+            finalize()
             return receipt
         receipt["consumer_receipt"] = sidecar_read.to_dict()
         receipt["source_published_at"] = (
@@ -1445,7 +1575,7 @@ def _run_daily_inner(
                 missing_members=["consumer_sidecar"],
             )
             receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-            store.write_run(receipt)
+            finalize()
             return receipt
         else:
             t = stage("sidecar", t, result=sidecar_read.disposition)
@@ -1480,7 +1610,7 @@ def _run_daily_inner(
         if input_evidence is not None:
             receipt["input_evidence"] = input_evidence
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     decisions = output.decision_set
     if decisions is None:
@@ -1537,7 +1667,7 @@ def _run_daily_inner(
                 for i in output.held_signals
             ]
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     t = stage(
         "rule",
@@ -1627,7 +1757,7 @@ def _run_daily_inner(
         receipt["source_closure"] = output.source_closure
         _bind_day_receipt()
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-        store.write_run(receipt)
+        finalize()
         return receipt
     # The runner's own evaluation receipt and source closure are carried on
     # the P12 run receipt verbatim - P12 transports them, never constructs or
@@ -1709,7 +1839,7 @@ def _run_daily_inner(
             sidecar_read.published_at[1] or sidecar_read.published_at[0]
         )
     receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-    store.write_run(receipt)
+    finalize()
     return receipt
 
 
@@ -1807,6 +1937,35 @@ def main(argv: list[str] | None = None) -> int:
         help="optional P10 daily consumer sidecar record for this run",
     )
     parser.add_argument(
+        "--sidecar-root",
+        type=Path,
+        default=(
+            Path(os.environ["QUANTHUS_P12_SIDECAR_ROOT"])
+            if os.environ.get("QUANTHUS_P12_SIDECAR_ROOT")
+            else None
+        ),
+        help="P10 daily consumer sidecar product root; the same-day, "
+        "same-purpose record is resolved from it (mutually exclusive "
+        "with --sidecar)",
+    )
+    parser.add_argument(
+        "--sidecar-purpose",
+        default="production_daily",
+        help="sidecar purpose binding for product-root resolution; the "
+        "P11/P12 first-release purpose is production_daily",
+    )
+    parser.add_argument(
+        "--evidence-dir",
+        type=Path,
+        default=(
+            Path(os.environ["QUANTHUS_P12_EVIDENCE_DIR"])
+            if os.environ.get("QUANTHUS_P12_EVIDENCE_DIR")
+            else None
+        ),
+        help="directory for the per-run consumer-evidence record output "
+        "(task #726); unset writes no evidence record",
+    )
+    parser.add_argument(
         "--retract",
         action="store_true",
         help="append a retraction for --market-date instead of running",
@@ -1825,6 +1984,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
             runner_ref=_cli_runner_ref(),
             missing_members=("--" + field,),
+            evidence_dir=args.evidence_dir,
         )
         return 2
 
@@ -1868,6 +2028,9 @@ def main(argv: list[str] | None = None) -> int:
         account_id=args.account,
         account_mode=args.account_mode,
         sidecar_path=args.sidecar,
+        sidecar_root=args.sidecar_root,
+        sidecar_purpose=args.sidecar_purpose,
+        evidence_dir=args.evidence_dir,
         decision_cutoff=decision_cutoff,
         calendar_root=args.calendar_root,
     )

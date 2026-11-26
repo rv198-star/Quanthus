@@ -21,6 +21,13 @@ DECISION_CUTOFF="${QUANTHUS_P12_DECISION_CUTOFF:-}"
 # share one locked runtime.
 PY_BIN="${P12_VENV_PYTHON:-/opt/quanthus/p12-acceptance/venv/bin/python}"
 CALENDAR_ROOT="${QUANTHUS_P12_CALENDAR_ROOT:-/srv/agentdock/quanthus-ops/p10-forward-calendar-v1}"
+# Task #726: the consumer-evidence output dir and the P10 sidecar product
+# root are operator-provisioned paths.  A missing/invalid evidence dir only
+# drops the evidence output for the run (the day itself is unaffected); a
+# missing/invalid sidecar root is an input fault and lands on the shared
+# input-blocked receipt path, consistent with the wrapper failure semantics.
+SIDECAR_ROOT="${QUANTHUS_P12_SIDECAR_ROOT:-}"
+EVIDENCE_DIR="${QUANTHUS_P12_EVIDENCE_DIR:-}"
 # Issue #722 r8-2: the wrapper file digest is the fixed runner identity written
 # into every input-fault receipt - traceable and contract-conformant
 # (sha256:<64-hex>), never the empty string that broke the workbench reader.
@@ -37,6 +44,7 @@ if [ -z "$MARKET_DATE" ]; then
 import json, sys
 from datetime import date
 from pathlib import Path
+import os
 try:
     from quanthus.p12_daily.daily_job import write_input_blocked_receipt
 except ImportError:
@@ -71,6 +79,11 @@ except Exception as exc:  # noqa: BLE001 - record the blocked day ourselves
         + type(exc).__name__ + ": " + str(exc),
         runner_ref=runner_ref,
         missing_members=("DATES.json",),
+        evidence_dir=(
+            Path(os.environ["QUANTHUS_P12_EVIDENCE_DIR"])
+            if os.environ.get("QUANTHUS_P12_EVIDENCE_DIR")
+            else None
+        ),
     )
     sys.exit(2)
 PY
@@ -95,6 +108,62 @@ if [ -n "$NEXT_SESSION" ]; then
 fi
 if [ -n "$DECISION_CUTOFF" ]; then
     args+=(--decision-cutoff "${MARKET_DATE}T${DECISION_CUTOFF}")
+fi
+
+if [ -n "$SIDECAR_ROOT" ]; then
+  if [ -d "$SIDECAR_ROOT" ]; then
+    args+=(--sidecar-root "$SIDECAR_ROOT")
+  else
+    # Same failure semantics as the wrapper input faults: write the
+    # input-blocked receipt through the shared writer instead of running
+    # the day on a silently absent publication channel.
+    "$PY_BIN" - "$STATE_DIR" "$ACCOUNT" "$WRAPPER_SHA" "$SIDECAR_ROOT" <<'PYBLOCK'
+import sys
+from pathlib import Path
+try:
+    from quanthus.p12_daily.daily_job import write_input_blocked_receipt
+except ImportError:
+    import os
+    for cand in (Path(os.environ.get("QUANTHUS_P12_SRC_ROOT") or "/nonexistent"), Path.cwd() / "src"):
+        if (cand / "quanthus/p12_daily/daily_job.py").is_file():
+            sys.path.insert(0, str(cand))
+            break
+    from quanthus.p12_daily.daily_job import write_input_blocked_receipt
+import os as _os
+state_dir, account, wrapper_sha, sidecar_root = (
+    Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+)
+write_input_blocked_receipt(
+    state_dir,
+    account_id=account,
+    market_date=None,
+    detail=(
+        "configured QUANTHUS_P12_SIDECAR_ROOT is missing or not a directory: "
+        + sidecar_root
+    ),
+    runner_ref=("p12-daily-run", "wrapper", "sha256:" + wrapper_sha),
+    missing_members=("consumer_sidecar_root",),
+    evidence_dir=(
+        Path(_os.environ["QUANTHUS_P12_EVIDENCE_DIR"])
+        if _os.environ.get("QUANTHUS_P12_EVIDENCE_DIR")
+        else None
+    ),
+)
+sys.exit(2)
+PYBLOCK
+    rc=$?
+    echo "p12-daily-run: sidecar root unavailable (receipt written to $STATE_DIR)" >&2
+    exit "$rc"
+  fi
+fi
+if [ -n "$EVIDENCE_DIR" ]; then
+  if [ -d "$EVIDENCE_DIR" ]; then
+    args+=(--evidence-dir "$EVIDENCE_DIR")
+  else
+    # The evidence output never blocks the day itself: the param is
+    # omitted and the omission is visible on stderr.
+    echo "p12-daily-run: QUANTHUS_P12_EVIDENCE_DIR $EVIDENCE_DIR is not a directory; evidence output omitted for this run" >&2
+  fi
 fi
 
 exec "$PY_BIN" -m quanthus.p12_daily.daily_job "${args[@]}"

@@ -2874,3 +2874,425 @@ def test_p11_day_receipt_ref_readback_refuses_replaced_file(env):
     store = DailyPackageStore(state)
     with pytest.raises(FactError):
         store.read_day_receipt(ref)
+
+# ---------------------------------------------------------------------------
+# Task #726 receipt-output + product-root sidecar wiring (dev1 succ5 round).
+# The raw-history envelope rides every qualifying run below because the
+# #749 seam blocks a run without it; these tests exercise the receipt-output
+# and resolution wiring, not the history gate.
+# ---------------------------------------------------------------------------
+
+RAW_HISTORY = {"schema_version": "p11.raw-history-input.v1", "securities": []}
+
+
+def _canonical_record_id(payload):
+    body = {k: v for k, v in payload.items() if k != "record_id"}
+    canonical = json.dumps(
+        body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _prepare_sidecar_root(tmp_path, mutate=None, include_withdraw=True):
+    """Materialize the product-root layout: member payload tree plus the
+    same-day PUBLISH/WITHDRAW v1 event records rebound to MARKET_DATE and
+    purpose production_daily.  mutate(pub, withdraw) runs BEFORE the
+    canonical record ids are recomputed, so a damage test never reverts the
+    binding repair."""
+    import shutil
+    src = Path(
+        "/Users/william/Documents/Codex/2026-11-24/"
+        "quanthus-p10-daily-sidecar-v1/fixtures"
+    )
+    root = tmp_path / "sroot"
+    shutil.copytree(src, root / "fixtures")
+    publish = json.loads((root / "fixtures/synthetic/sidecar.v1.json").read_text())
+    withdraw = json.loads((root / "fixtures/synthetic/withdrawal.v1.json").read_text())
+    for payload in (publish, withdraw):
+        payload["binding"]["market_date"] = MARKET_DATE.isoformat()
+        payload["binding"]["purpose_id"] = "production_daily"
+        payload["binding"]["decision_cutoff"] = CUTOFF.isoformat()
+    if mutate is not None:
+        mutate(publish, withdraw)
+    publish["record_id"] = _canonical_record_id(publish)
+    prev = (withdraw.get("revision") or {}).get("previous_record_id")
+    if prev:
+        withdraw["revision"]["previous_record_id"] = publish["record_id"]
+    withdraw["record_id"] = _canonical_record_id(withdraw)
+    (root / "publish.json").write_text(json.dumps(publish, indent=1))
+    if include_withdraw:
+        (root / "withdraw.json").write_text(json.dumps(withdraw, indent=1))
+    return root
+
+
+def _evidence_files(directory):
+    return sorted(Path(directory).glob("*.json"))
+
+
+def _run_kwargs(**overrides):
+    kwargs = {
+        "market_date": MARKET_DATE,
+        "next_session": NEXT_SESSION,
+        "account_id": "SYN-PAPER-A",
+        "now": datetime(2026, 11, 20, 22, 31, tzinfo=TZ),
+        "decision_cutoff": CUTOFF,
+        "holdings": (),
+        "raw_history": dict(RAW_HISTORY),
+    }
+    kwargs.update(overrides)
+    return kwargs
+
+
+def test_evidence_record_written_on_publish(tmp_path):
+    prod = tmp_path / "job"
+    prod.mkdir()
+    state = tmp_path / "state"
+    make_product(prod, MARKET_DATE.isoformat())
+    root = _prepare_sidecar_root(tmp_path, include_withdraw=False)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    runner = SyntheticRuleRunner(candidates=(one_candidate(),))
+    receipt = run_daily(
+        state_dir=state, job_root=prod, runner=runner,
+        evidence_dir=evidence, sidecar_root=root,
+        **_run_kwargs(),
+    )
+    assert receipt["status"] == "PUBLISHED"
+    assert receipt["consumer_sidecar_resolution"]["same_day_purpose_records"] == 1
+    files = _evidence_files(evidence)
+    assert len(files) == 1
+    import os as _os
+    mode = files[0].stat().st_mode & 0o777
+    assert mode == 0o640
+    record = json.loads(files[0].read_text())
+    assert record["schema"] == "quanthus.p12.consumer-evidence-record.v1"
+    assert record["run"]["run_id"] == receipt["run_id"]
+    assert record["run"]["purpose_id"] == "production_daily"
+    assert record["market_date"] == MARKET_DATE.isoformat()
+    assert record["status"] == "PUBLISHED"
+    run_path = state / record["run_receipt_ref"]["path"]
+    assert run_path.is_file()
+    assert record["run_receipt_ref"]["sha256"] == _sha(run_path.read_bytes())
+    assert record["run_receipt_ref"]["run_id"] == receipt["run_id"]
+    assert record["fixed_manifest"]["sha256"].startswith("sha256:")
+    assert record["fixed_descriptor"]["sha256"].startswith("sha256:")
+    assert record["covered_inventory_sha256"].startswith("sha256:")
+    members = record["members"]
+    assert len(members) == 5
+    assert sorted(m["member_id"] for m in members) == [
+        "calendar", "daily-1d", "identity", "industry", "state",
+    ]
+    for member in members:
+        assert member["consumer_stamps"]["received_at"]
+        assert member["consumer_stamps"]["first_read_at"]
+        assert member["consumer_stamps"]["verified_at"]
+        assert member["declared_sha256"] == member["p12_recomputed_sha256"]
+        assert member["source_clocks"]["available_at"]["end"].startswith("2000-01-04")
+    assert record["named_gaps"] == []
+    assert "consumer_evidence_output" not in receipt
+
+
+def test_evidence_record_withdraw_terminal_selected(tmp_path):
+    prod = tmp_path / "job"
+    prod.mkdir()
+    state = tmp_path / "state"
+    make_product(prod, MARKET_DATE.isoformat())
+    root = _prepare_sidecar_root(tmp_path)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    runner = SyntheticRuleRunner(candidates=(one_candidate(),))
+    receipt = run_daily(
+        state_dir=state, job_root=prod, runner=runner,
+        evidence_dir=evidence, sidecar_root=root,
+        **_run_kwargs(),
+    )
+    # Frozen decision b: the WITHDRAW terminal is recorded, the same-day
+    # advice still publishes once from the last qualified publish.
+    assert receipt["status"] == "PUBLISHED"
+    assert receipt["consumer_receipt"]["event"] == "WITHDRAW"
+    resolution = receipt["consumer_sidecar_resolution"]
+    assert resolution["same_day_purpose_records"] == 2
+    assert resolution["selected_event"] == "WITHDRAW"
+    assert resolution["selected_record_id"] == receipt["consumer_receipt"]["record_id"]
+    files = _evidence_files(evidence)
+    assert len(files) == 1
+    record = json.loads(files[0].read_text())
+    assert record["consumer_receipt_identity"]["event"] == "WITHDRAW"
+    assert record["consumer_receipt_identity"]["record_file_sha256"] == (
+        resolution["selected_record_file_sha256"]
+    )
+    assert len(record["members"]) == 5
+
+
+def test_evidence_record_precheck_run(tmp_path):
+    prod = tmp_path / "job"
+    prod.mkdir()
+    state = tmp_path / "state"
+    make_product(prod, MARKET_DATE.isoformat())
+    root = _prepare_sidecar_root(tmp_path, include_withdraw=False)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    runner = SyntheticRuleRunner(candidates=(one_candidate(),))
+    receipt = run_daily(
+        state_dir=state, job_root=prod, runner=runner,
+        evidence_dir=evidence, sidecar_root=root,
+        **_run_kwargs(now=datetime(2026, 11, 20, 21, 0, tzinfo=TZ)),
+    )
+    assert receipt["status"] == "PRECHECK"
+    files = _evidence_files(evidence)
+    assert len(files) == 1
+    record = json.loads(files[0].read_text())
+    assert record["status"] == "PRECHECK"
+    assert record["members"] == []
+    assert record["consumer_receipt_identity"] is None
+    assert any("precheck" in gap for gap in record["named_gaps"])
+
+
+def test_evidence_record_input_blocked_without_input(tmp_path):
+    job_root = tmp_path / "job"  # never created - the input is absent
+    state = tmp_path / "state"
+    root = _prepare_sidecar_root(tmp_path, include_withdraw=False)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    runner = SyntheticRuleRunner(candidates=(one_candidate(),))
+    receipt = run_daily(
+        state_dir=state, job_root=job_root, runner=runner,
+        evidence_dir=evidence, sidecar_root=root,
+        **_run_kwargs(),
+    )
+    assert receipt["status"] == "INPUT_BLOCKED"
+    missing = receipt["input_block"]["missing_members"]
+    assert "daily-core-base24" in missing or "CURRENT_DAILY_CORE_BASE24.json" in missing
+    files = _evidence_files(evidence)
+    assert len(files) == 1
+    record = json.loads(files[0].read_text())
+    assert record["status"] == "INPUT_BLOCKED"
+    assert record["members"] == []
+    assert any(
+        "input_block missing member:" in gap
+        for gap in record["named_gaps"]
+    )
+
+
+def test_evidence_record_sidecar_clock_gap_member(tmp_path):
+    prod = tmp_path / "job"
+    prod.mkdir()
+    state = tmp_path / "state"
+    make_product(prod, MARKET_DATE.isoformat())
+
+    def drop_clock(pub, _withdraw):
+        for member in pub["members"]:
+            if member["id"] == "daily-1d":
+                member["available_at"] = None
+
+    root = _prepare_sidecar_root(tmp_path, mutate=drop_clock, include_withdraw=False)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    runner = SyntheticRuleRunner(candidates=(one_candidate(),))
+    receipt = run_daily(
+        state_dir=state, job_root=prod, runner=runner,
+        evidence_dir=evidence, sidecar_root=root,
+        **_run_kwargs(),
+    )
+    assert receipt["status"] == "INPUT_BLOCKED"
+    assert "consumer_sidecar" in receipt["input_block"]["missing_members"]
+    files = _evidence_files(evidence)
+    assert len(files) == 1
+    record = json.loads(files[0].read_text())
+    entry = next(m for m in record["members"] if m["member_id"] == "daily-1d")
+    assert any("clock unknown" in gap for gap in entry["member_gaps"])
+    assert any("clock unknown" in gap for gap in record["named_gaps"])
+    # The consumer stamps keep their real observed values - a missing source
+    # clock never suppresses or substitutes what P12 actually did.
+    assert entry["consumer_stamps"]["received_at"]
+    assert entry["consumer_stamps"]["verified_at"]
+
+
+def test_sidecar_root_wrong_date_not_resolved(tmp_path):
+    prod = tmp_path / "job"
+    prod.mkdir()
+    state = tmp_path / "state"
+    make_product(prod, MARKET_DATE.isoformat())
+
+    def wrong_date(pub, withdraw):
+        for payload in (pub, withdraw):
+            payload["binding"]["market_date"] = "2000-01-04"
+
+    root = _prepare_sidecar_root(tmp_path, mutate=wrong_date, include_withdraw=False)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    runner = SyntheticRuleRunner(candidates=(one_candidate(),))
+    receipt = run_daily(
+        state_dir=state, job_root=prod, runner=runner,
+        evidence_dir=evidence, sidecar_root=root,
+        **_run_kwargs(),
+    )
+    assert receipt["status"] == "INPUT_BLOCKED"
+    assert "consumer_sidecar" in receipt["input_block"]["missing_members"]
+    assert "resolution failed" in receipt["input_block"]["detail"]
+
+
+def test_sidecar_root_wrong_purpose_not_resolved(tmp_path):
+    prod = tmp_path / "job"
+    prod.mkdir()
+    state = tmp_path / "state"
+    make_product(prod, MARKET_DATE.isoformat())
+
+    def wrong_purpose(pub, withdraw):
+        for payload in (pub, withdraw):
+            payload["binding"]["purpose_id"] = "SYNTHETIC-CONFORMANCE-ONLY"
+
+    root = _prepare_sidecar_root(tmp_path, mutate=wrong_purpose, include_withdraw=False)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    runner = SyntheticRuleRunner(candidates=(one_candidate(),))
+    receipt = run_daily(
+        state_dir=state, job_root=prod, runner=runner,
+        evidence_dir=evidence, sidecar_root=root,
+        **_run_kwargs(),
+    )
+    assert receipt["status"] == "INPUT_BLOCKED"
+    assert "consumer_sidecar" in receipt["input_block"]["missing_members"]
+    assert "resolution failed" in receipt["input_block"]["detail"]
+
+
+def test_sidecar_root_ambiguous_chain_fails_closed(tmp_path):
+    prod = tmp_path / "job"
+    prod.mkdir()
+    state = tmp_path / "state"
+    make_product(prod, MARKET_DATE.isoformat())
+
+    def fork_chain(_pub, withdraw):
+        # A second terminal: nothing supersedes the publish record, and the
+        # withdraw no longer names it as its predecessor.
+        withdraw["revision"]["previous_record_id"] = None
+
+    root = _prepare_sidecar_root(tmp_path, mutate=fork_chain)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    runner = SyntheticRuleRunner(candidates=(one_candidate(),))
+    receipt = run_daily(
+        state_dir=state, job_root=prod, runner=runner,
+        evidence_dir=evidence, sidecar_root=root,
+        **_run_kwargs(),
+    )
+    assert receipt["status"] == "INPUT_BLOCKED"
+    detail = receipt["input_block"]["detail"]
+    assert "no unique terminal" in detail
+
+
+def test_explicit_sidecar_and_root_are_mutually_exclusive(tmp_path):
+    prod = tmp_path / "job"
+    prod.mkdir()
+    state = tmp_path / "state"
+    make_product(prod, MARKET_DATE.isoformat())
+    root = _prepare_sidecar_root(tmp_path, include_withdraw=False)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    explicit = root / "publish.json"
+    runner = SyntheticRuleRunner(candidates=(one_candidate(),))
+    receipt = run_daily(
+        state_dir=state, job_root=prod, runner=runner,
+        sidecar_path=explicit, sidecar_root=root, evidence_dir=evidence,
+        **_run_kwargs(),
+    )
+    assert receipt["status"] == "INPUT_BLOCKED"
+    assert "mutually exclusive" in receipt["input_block"]["detail"]
+    assert "consumer_sidecar" in receipt["input_block"]["missing_members"]
+    files = _evidence_files(evidence)
+    assert len(files) == 1
+    record = json.loads(files[0].read_text())
+    assert record["members"] == []
+
+
+def test_wrapper_env_wiring_runs_with_evidence(tmp_path):
+    """ops/bin/p12-daily-run forwards both env vars into the CLI: the run
+    then blocks only at the #749 raw-history seam (the wrapper carries no
+    H1 reader yet - a deployment-chain state recorded as-is), with the
+    evidence record still written and binding the exact run receipt."""
+    import os
+    import subprocess
+
+    job = tmp_path / "job"
+    job.mkdir()
+    make_product(job, MARKET_DATE.isoformat())
+    state = tmp_path / "state"
+    root = _prepare_sidecar_root(tmp_path, include_withdraw=False)
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    env = {
+        **os.environ,
+        "QUANTHUS_P12_DAILY_JOB_ROOT": str(job),
+        "QUANTHUS_P12_DAILY_STATE_DIR": str(state),
+        "QUANTHUS_P12_DECISION_CUTOFF": "22:30:00+08:00",
+        "P12_VENV_PYTHON": os.sys.executable,
+        "QUANTHUS_P12_SIDECAR_ROOT": str(root),
+        "QUANTHUS_P12_EVIDENCE_DIR": str(evidence),
+        "PYTHONPATH": "src",
+    }
+    env.pop("P12_MARKET_DATE", None)
+    result = subprocess.run(
+        ["bash", "ops/bin/p12-daily-run"],
+        env=env, text=True, capture_output=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stderr
+    store = DailyPackageStore(state)
+    runs = store.runs()
+    assert len(runs) == 1
+    run = runs[0]
+    assert run["status"] == "INPUT_BLOCKED"
+    assert run["input_block"]["missing_members"] == ["history_inputs"]
+    files = _evidence_files(evidence)
+    assert len(files) == 1
+    record = json.loads(files[0].read_text())
+    assert record["run"]["run_id"] == run["run_id"]
+    assert record["status"] == "INPUT_BLOCKED"
+    assert record["run"]["purpose_id"] == "production_daily"
+    run_path = state / record["run_receipt_ref"]["path"]
+    assert record["run_receipt_ref"]["sha256"] == _sha(run_path.read_bytes())
+
+
+def test_wrapper_missing_sidecar_root_input_blocked(tmp_path):
+    """A configured but absent sidecar product root is an input fault the
+    wrapper records through the shared writer - never a day run on a
+    silently absent publication channel; the evidence output still lands."""
+    import os
+    import subprocess
+
+    job = tmp_path / "job"
+    job.mkdir()
+    make_product(job, MARKET_DATE.isoformat())
+    state = tmp_path / "state"
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    missing_root = tmp_path / "no-such-sidecar-root"
+    env = {
+        **os.environ,
+        "QUANTHUS_P12_DAILY_JOB_ROOT": str(job),
+        "QUANTHUS_P12_DAILY_STATE_DIR": str(state),
+        "QUANTHUS_P12_DECISION_CUTOFF": "22:30:00+08:00",
+        "P12_VENV_PYTHON": os.sys.executable,
+        "QUANTHUS_P12_SIDECAR_ROOT": str(missing_root),
+        "QUANTHUS_P12_EVIDENCE_DIR": str(evidence),
+        "PYTHONPATH": "src",
+    }
+    env.pop("P12_MARKET_DATE", None)
+    result = subprocess.run(
+        ["bash", "ops/bin/p12-daily-run"],
+        env=env, text=True, capture_output=True, timeout=300,
+    )
+    assert result.returncode != 0
+    store = DailyPackageStore(state)
+    runs = store.runs()
+    assert len(runs) == 1
+    run = runs[0]
+    assert run["status"] == "INPUT_BLOCKED"
+    assert run["input_block"]["missing_members"] == ["consumer_sidecar_root"]
+    files = _evidence_files(evidence)
+    assert len(files) == 1
+    record = json.loads(files[0].read_text())
+    assert record["status"] == "INPUT_BLOCKED"
+    assert any(
+        "consumer_sidecar_root" in gap for gap in record["named_gaps"]
+    )
+

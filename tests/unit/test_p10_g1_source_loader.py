@@ -6,7 +6,6 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from tests.unit import test_p10_source_evidence as fx
 
 from quanthus.p10_g1_source_loader import (
     AUTH_SCHEMA,
@@ -18,6 +17,7 @@ from quanthus.pipelines.securities_warehouse.base22 import file_sha
 from quanthus.pipelines.securities_warehouse.daily_core_domain import (
     verify_daily_domain_increment,
 )
+from tests.unit import test_p10_source_evidence as fx
 
 DAY = "2026-11-24"
 M0 = fx.M0

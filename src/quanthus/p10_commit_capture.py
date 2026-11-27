@@ -459,4 +459,3 @@ def capture_commit_credential_if_configured(
         except OSError as exc:
             outcome["diagnostics_error"] = type(exc).__name__
     return outcome
-

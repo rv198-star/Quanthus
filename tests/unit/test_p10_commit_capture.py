@@ -516,4 +516,3 @@ def test_seam_direct_call_without_measured_clock_is_scoped_failure(tmp_path):
     assert outcome["reason"] == "COMMIT_CLOCK_UNMEASURED"
     assert credentials_in(Path(config["credential_root"])) == []
     del core, job_root
-

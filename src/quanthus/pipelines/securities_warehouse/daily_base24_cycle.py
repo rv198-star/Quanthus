@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quanthus.p10_commit_capture import capture_commit_credential_if_configured, capture_now
 from quanthus.p10_daily_sidecar_publisher import publish_sidecar_if_configured
 
 from .base22 import canonical, file_sha
@@ -388,6 +389,10 @@ def publish(config: dict[str, Any], value: dict[str, Any]) -> None:
             raise ValueError("DAILY_CYCLE_EXISTING_INDEX_DIFFERS")
         day = value["market_date"]
         index["dates"][day] = value
+        # The G4 commit-credential clock starts exactly before the durable commit
+        # writes and ends after both same-version commit files complete inside this
+        # lock; it is never reconstructed from mtimes, build receipts or observation.
+        commit_started = capture_now()
         atomic(index_path, index)
         for field, filename in [
             ("core", "CURRENT_DAILY_CORE_BASE24.json"),
@@ -411,6 +416,11 @@ def publish(config: dict[str, Any], value: dict[str, Any]) -> None:
                         },
                     },
                 )
+        # The default-off G4 capture runs strictly after both real commit files
+        # completed inside this lock and before any sidecar use. Its outcome is a
+        # scoped diagnostic; it never alters the committed Core state, never waits
+        # for readers and never depends on G5.
+        capture_commit_credential_if_configured(config, value, commit_started=commit_started)
         # The optional P10 sidecar is strictly downstream of the established Core
         # publication. It owns its own isolated outcome receipt, atomic recovery and
         # failure diagnostics; its errors are scoped to the new use by the adapter.

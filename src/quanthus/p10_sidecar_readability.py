@@ -34,8 +34,8 @@ READABILITY_SCHEMA = "quanthus.p10.726.g5-readability-config.v1"
 RESULT_SCHEMA = "quanthus.p10.726.g5-readability-result.v1"
 RECORD_NAME = re.compile(r"[0-9]{8}-[0-9a-f]{64}\.json")
 
-DEFAULT_DIR_MODE = 0o2750
-DEFAULT_CREDENTIAL_MODE = 0o640
+APPROVED_DIR_MODE = 0o2750
+APPROVED_CREDENTIAL_MODE = 0o640
 
 CONFIG_FIELDS = {"schema", "read_group", "dir_mode", "credential_mode"}
 
@@ -59,8 +59,8 @@ class ReadabilityConfig:
 
     schema: str
     read_group: str
-    dir_mode: int = DEFAULT_DIR_MODE
-    credential_mode: int = DEFAULT_CREDENTIAL_MODE
+    dir_mode: int = APPROVED_DIR_MODE
+    credential_mode: int = APPROVED_CREDENTIAL_MODE
 
     def __post_init__(self) -> None:
         _require(self.schema == READABILITY_SCHEMA, "INVALID_READABILITY_SCHEMA")
@@ -72,7 +72,7 @@ class ReadabilityConfig:
             "READ_GROUP_INVALID",
         )
         for mode in (self.dir_mode, self.credential_mode):
-            _require(type(mode) is int and 0 <= mode <= 0o7777, "INVALID_MODE")
+            _require(type(mode) is int and 0 <= mode <= 0o7777, "INVALID_MODE_TYPE")
         _require(
             self.dir_mode & 0o050 == 0o050,
             "DIRECTORY_MUST_RETAIN_READER_TRAVERSAL",
@@ -82,12 +82,28 @@ class ReadabilityConfig:
             "DIRECTORY_MUST_BE_GROUP_READ_ONLY",
         )
         _require(
+            not self.dir_mode & 0o007,
+            "DIRECTORY_MUST_NOT_GRANT_WORLD",
+        )
+        _require(
+            self.dir_mode == APPROVED_DIR_MODE,
+            "DIRECTORY_MODE_NOT_APPROVED",
+        )
+        _require(
             self.credential_mode & 0o040,
             "CREDENTIAL_MUST_BE_GROUP_READABLE",
         )
         _require(
+            self.credential_mode & 0o400,
+            "CREDENTIAL_MUST_RETAIN_OWNER_READ",
+        )
+        _require(
             not (self.credential_mode & 0o137),
             "CREDENTIAL_MUST_NOT_GRANT_WRITE_OR_WORLD",
+        )
+        _require(
+            self.credential_mode == APPROVED_CREDENTIAL_MODE,
+            "CREDENTIAL_MODE_NOT_APPROVED",
         )
 
     @classmethod
@@ -98,8 +114,8 @@ class ReadabilityConfig:
         return cls(
             schema=str(raw.get("schema")),
             read_group=str(raw.get("read_group")),
-            dir_mode=int(raw.get("dir_mode", DEFAULT_DIR_MODE)),
-            credential_mode=int(raw.get("credential_mode", DEFAULT_CREDENTIAL_MODE)),
+            dir_mode=raw.get("dir_mode"),
+            credential_mode=raw.get("credential_mode"),
         )
 
     def resolve_gid(self) -> int:
@@ -155,15 +171,12 @@ def finalize_metadata_readability(
             if stat.st_gid != gid:
                 os.chown(path, -1, gid)
                 changed.append("group")
-            if (stat.st_mode & 0o7777) != config.dir_mode:
+            after_chown = path.stat()
+            if (after_chown.st_mode & 0o7777) != config.dir_mode:
                 os.chmod(path, config.dir_mode)
                 changed.append("mode")
             verify_stat = path.stat()
-            gid_failed = stat.st_gid != gid and verify_stat.st_gid != gid
-            mode_failed = (stat.st_mode & 0o7777) != config.dir_mode and (
-                verify_stat.st_mode & 0o7777
-            ) != config.dir_mode
-            if gid_failed or mode_failed:
+            if verify_stat.st_gid != gid or (verify_stat.st_mode & 0o7777) != config.dir_mode:
                 failures.append(
                     {
                         "path": str(path),
@@ -190,15 +203,14 @@ def finalize_metadata_readability(
             if stat.st_gid != gid:
                 os.chown(path, -1, gid)
                 changed.append("group")
-            if (stat.st_mode & 0o7777) != config.credential_mode:
+            after_chown = path.stat()
+            if (after_chown.st_mode & 0o7777) != config.credential_mode:
                 os.chmod(path, config.credential_mode)
                 changed.append("mode")
             verify_stat = path.stat()
-            gid_failed = stat.st_gid != gid and verify_stat.st_gid != gid
-            mode_failed = (stat.st_mode & 0o7777) != config.credential_mode and (
+            if verify_stat.st_gid != gid or (
                 verify_stat.st_mode & 0o7777
-            ) != config.credential_mode
-            if gid_failed or mode_failed:
+            ) != config.credential_mode:
                 failures.append(
                     {
                         "path": str(path),

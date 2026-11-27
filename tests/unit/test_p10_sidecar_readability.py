@@ -238,6 +238,53 @@ def test_out_of_policy_mode_profiles_rejected_by_name():
     assert config.dir_mode == 0o2750 and config.credential_mode == 0o640
 
 
+def test_exact_profile_enforcement_and_type_strictness():
+    base = readability_block()
+    with pytest.raises(ReadabilityError, match="DIRECTORY_MODE_NOT_APPROVED"):
+        ReadabilityConfig.from_dict(dict(base, dir_mode=0o750))
+    with pytest.raises(ReadabilityError, match="DIRECTORY_MUST_NOT_GRANT_WORLD"):
+        ReadabilityConfig.from_dict(dict(base, dir_mode=0o2751))
+    with pytest.raises(ReadabilityError, match="CREDENTIAL_MUST_RETAIN_OWNER_READ"):
+        ReadabilityConfig.from_dict(dict(base, credential_mode=0o240))
+    with pytest.raises(ReadabilityError, match="INVALID_MODE_TYPE"):
+        ReadabilityConfig.from_dict(dict(base, dir_mode=str(0o2750)))
+    with pytest.raises(ReadabilityError, match="INVALID_MODE_TYPE"):
+        ReadabilityConfig.from_dict(dict(base, credential_mode=True))
+    with pytest.raises(ReadabilityError, match="INVALID_MODE_TYPE"):
+        ReadabilityConfig.from_dict(dict(base, dir_mode=None))
+
+
+def test_post_write_non_convergence_blocks_and_same_input_recovers(tmp_path, monkeypatch):
+    """chmod calls succeed but silently never change the mode: verification cannot converge."""
+    core, entry, adapter, config = _seam_args(tmp_path)
+
+    def silent_noop_chmod(path, mode, *args, **kwargs):
+        return None
+
+    monkeypatch.setattr(
+        "quanthus.p10_sidecar_readability.os.chmod",
+        lambda path, mode, *a, **k: silent_noop_chmod(path, mode, *a, **k),
+    )
+    first = publish_sidecar_if_configured(config, entry)
+    assert first["status"] == "SIDECAR_USE_BLOCKED"
+    assert first["failure"]["reason"] == "G5_READABILITY_NOT_READY"
+    record_files = sorted((adapter.metadata_root / "records").glob("*.json"))
+    assert len(record_files) == 1
+    frozen = record_files[0].read_bytes()
+    receipt_path = core.parent / "p10-sidecar-publication.json"
+    frozen_receipt = receipt_path.read_bytes()
+    monkeypatch.undo()
+    recovered = publish_sidecar_if_configured(config, entry)
+    assert recovered["status"] == "EVENT_RECORDED"
+    assert recovered["record_id"] == first["record_id"]
+    assert record_files[0].read_bytes() == frozen
+    assert len(sorted((adapter.metadata_root / "records").glob("*.json"))) == 1
+    assert receipt_path.read_bytes() == frozen_receipt or recovered["receipt"]["state"] in {
+        "PRIOR_FAILED_ATTEMPT_REPLACED",
+        "EXISTING_COMPATIBLE",
+    }
+
+
 # --- 真实 publish 接缝：同值重试、真冲突、部分失败恢复 --------------------------
 
 

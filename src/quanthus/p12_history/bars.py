@@ -111,7 +111,7 @@ def _project_member(member, sessions_set, needed_listings, security_by_listing, 
             reads.append({
                 "member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH",
                 "declared_sha256": verify["declared_sha256"],
-                "actual_sha256": verify["actual_sha256"], "verified_at": verify.get("verified_at"),
+                "actual_sha256": verify["actual_sha256"], "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at"),
             })
             return
     try:
@@ -171,7 +171,7 @@ def _project_member(member, sessions_set, needed_listings, security_by_listing, 
         revs = out.setdefault(listing_id, {}).setdefault(session, [])
         revs.append(bar)
         admitted += 1
-    reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": scanned, "admitted": admitted, "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at")})
+    reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": scanned, "admitted": admitted, "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
 
 
 def read_bars(source_map: SourceMap, sessions, security_by_listing):

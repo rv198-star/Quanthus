@@ -30,6 +30,53 @@ HISTORY_INPUTS_UNAVAILABLE = "history_inputs_unavailable"
 DECISION_SET_SCHEMA_V2 = "p12.decision-set.v2"
 
 
+def _closure_exclusions(source_closure: Any) -> tuple:
+    """Map the signed closure exclusion originals onto RunnerOutput rows.
+
+    Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B4): the constant
+    exclusions=() shape is abolished.  The signed P11 closure carries the
+    authoritative per-security exclusion originals (input exclusions merged
+    inside the closure before its digest); they are transported verbatim -
+    the P12 receipt and the desktop wire must be able to distinguish a
+    clean no-candidate evaluation from candidates excluded before the
+    expert (e.g. missing price_bound).  Rows inside the nested p11_closure
+    wrapper count once (the flat mirror shares the same content).
+    """
+    from .rule_runner import SecurityExclusion
+
+    if not isinstance(source_closure, dict):
+        return ()
+    raw_rows = source_closure.get("exclusions")
+    if not isinstance(raw_rows, list):
+        return ()
+    out = []
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            continue
+        code = row.get("security_code")
+        reason = row.get("reason")
+        if not code or not reason:
+            continue
+        member_or_field = str(row.get("member_or_field") or "")
+        at = row.get("at")
+        scope = row.get("scope")
+        detail_parts = []
+        if member_or_field:
+            detail_parts.append(member_or_field)
+        if scope:
+            detail_parts.append("scope=" + str(scope))
+        if at:
+            detail_parts.append("at=" + str(at))
+        out.append(
+            SecurityExclusion(
+                security_code=str(code),
+                reason_code=str(reason),
+                detail="; ".join(detail_parts) or str(reason),
+            )
+        )
+    return tuple(out)
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -186,7 +233,7 @@ class P11HistoryRunner:
         if package is None or not publishable:
             return RunnerOutput(
                 decision_set=None,
-                exclusions=(),
+                exclusions=_closure_exclusions(source_closure),
                 publishable=False,
                 disposition=str(getattr(result, "disposition", "blocked")),
                 diagnostics={
@@ -216,7 +263,7 @@ class P11HistoryRunner:
             decision_set = load_decision_set_dict(wire, mode="synthetic")
         return RunnerOutput(
             decision_set=decision_set,
-            exclusions=(),
+            exclusions=_closure_exclusions(source_closure),
             publishable=True,
             disposition=None,
             diagnostics=None,

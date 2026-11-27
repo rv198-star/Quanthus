@@ -60,7 +60,7 @@ def _read_table(source_map, table, columns):
             reads.append({
                 "member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH",
                 "declared_sha256": verify["declared_sha256"],
-                "actual_sha256": verify["actual_sha256"], "verified_at": verify.get("verified_at"),
+                "actual_sha256": verify["actual_sha256"], "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at"),
             })
             continue
         try:
@@ -69,7 +69,7 @@ def _read_table(source_map, table, columns):
             reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "UNREADABLE", "error": str(exc)})
             continue
         rows.extend(recs)
-        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at")})
+        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
     return rows, reads
 
 

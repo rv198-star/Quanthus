@@ -407,6 +407,7 @@ export interface RiskPolicy {
 
 export interface RunReceipt {
   elapsed_ms: number
+  evaluation: RunReceiptEvaluation | null
   exclusions: Array<RunReceiptExclusion>
   input_block: RunReceiptInputBlock | null
   market_date: MarketDate
@@ -418,11 +419,30 @@ export interface RunReceipt {
   status: "PUBLISHED" | "ALREADY_PUBLISHED" | "INPUT_BLOCKED" | "FAILED"
 }
 
+export interface RunReceiptEvaluation {
+  batch_id: string
+  evaluated_count: number
+  evidence_state: string
+  excluded_count: number
+  excluded_security_codes: Array<string>
+  outcome: "evaluated_no_action" | "candidates_excluded_pre_expert" | "evaluation_incomplete"
+  package_id: string
+  price_bound_excluded_count: number
+  producer_id: string
+  qualified_count: number
+  run_id: string
+  schema_version: string
+  source_closure_digest: string
+}
+
 export interface RunReceiptExclusion {
+  at: string | null
   detail: string
+  member_or_field: string | null
   metric: string | null
   reason_code: string
   regime_version: string | null
+  scope: string | null
   security_code: string
   window_end: string | null
   window_start: string | null

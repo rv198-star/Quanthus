@@ -423,8 +423,15 @@ class SourceMap:
                 # hash-finish and run-start clocks.
                 "verified_at": hash_started_at,
                 "hash_started_at": hash_started_at,
+                # unreadable bytes never finish hashing: no hash_finished_at
                 "size_bytes": None,
             }
+        # Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B3 ruling): the
+        # verification COMPLETION is stamped separately as hash_finished_at
+        # so read-open and verification-finish are two distinguishable
+        # events; verified_at keeps its audit-749-05 hash-start meaning
+        # untouched (original slots preserved verbatim).
+        hash_finished_at = iso(VerificationClock.now())
         return {
             "member_id": member.member_id,
             "path": str(member.abs_path),
@@ -433,6 +440,7 @@ class SourceMap:
             "matches": actual == member.sha256,
             "verified_at": hash_started_at,
             "hash_started_at": hash_started_at,
+            "hash_finished_at": hash_finished_at,
             "size_bytes": (
                 member.abs_path.stat().st_size if member.abs_path.exists() else None
             ),

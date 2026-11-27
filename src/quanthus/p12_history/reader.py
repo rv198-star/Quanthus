@@ -21,6 +21,7 @@ from quanthus.p12_history import bars as bars_mod
 from quanthus.p12_history import calendar_listing as cal_mod
 from quanthus.p12_history import envelope as env_mod
 from quanthus.p12_history import identity as id_mod
+from quanthus.p12_history import session_limits as session_limits_mod
 from quanthus.p12_history import supplements as sup_mod
 from quanthus.p12_history.clocks import FORMAL_DAILY_UPDATE, REPLAY_AS_OBSERVED, iso, parse_ts, utcnow
 from quanthus.p12_history.source_pins import BASE_BUSINESS_THROUGH, SourceMap, sha256_file
@@ -339,6 +340,22 @@ def read_history(
     for venue in {c.venue_id for c in calendar_rows}:
         for s in _window_sessions(calendar_rows, venue, market_date, BAR_SESSIONS):
             sessions_needed.add(s)
+    # Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B1): the per-session
+    # executable projection needs the reference close of the calendar-ADJACENT
+    # previous open session.  The 61-session delivery window would otherwise
+    # lack that bar for the window first session, so each venue window is
+    # extended by exactly one earlier open session; the projection then either
+    # finds the same-envelope reference or keeps a named NULL rejection -
+    # never a non-adjacent substitute.
+    for venue in {c.venue_id for c in calendar_rows}:
+        window = _window_sessions(calendar_rows, venue, market_date, BAR_SESSIONS)
+        if window:
+            open_days = sorted(
+                r.session_date for r in calendar_rows
+                if r.venue_id == venue and r.is_open and r.session_date < window[0]
+            )
+            if open_days:
+                sessions_needed.add(open_days[-1])
     sessions_sorted = sorted(sessions_needed)
 
     bars_by_listing, bar_cov = bars_mod.read_bars(
@@ -1243,9 +1260,47 @@ def read_history(
         bar_dates = {b.get("session_date") for b in sec_bars}
         all_close = venue_close.get(ident.venue_id) or {}
         all_cut = venue_knowledge.get(ident.venue_id) or {}
-        close_map = {d: v for d, v in all_close.items() if d in bar_dates}
-        cutoff_map = {d: v for d, v in all_cut.items() if d in bar_dates}
-        sec_limits = limit_by_listing.get(ident.listing_id) or []
+        raw_regimes = limit_by_listing.get(ident.listing_id) or []
+        # Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B1): the session
+        # qualification projection needs the reference close of the
+        # calendar-ADJACENT previous open session.  The delivery window was
+        # extended by exactly one earlier open session at read time; that
+        # reference session bar is CONSUMED ONLY by the projection - the
+        # delivered bars[] keep the frozen 61-session shape, never widened.
+        venue_window = _window_sessions(calendar_rows, ident.venue_id, market_date, BAR_SESSIONS)
+        reference_day = None
+        if venue_window:
+            earlier_open = sorted(
+                r.session_date for r in calendar_rows
+                if r.venue_id == ident.venue_id and r.is_open
+                and r.session_date < venue_window[0]
+            )
+            if earlier_open:
+                reference_day = earlier_open[-1]
+        delivery_bars = [
+            b for b in sec_bars
+            if _date_iso(b.get("session_date")) != reference_day
+        ]
+        delivery_dates = {b.get("session_date") for b in delivery_bars}
+        close_map = {d: v for d, v in all_close.items() if d in delivery_dates}
+        cutoff_map = {d: v for d, v in all_cut.items() if d in delivery_dates}
+        # The regime rows are no longer dropped verbatim into limits[] (P11
+        # LimitFacts parser rejects regime-shaped rows and the transport-after
+        # rewrite is abolished).  The H1 layer projects per-session executable
+        # rows explicitly here - calendar-adjacent previous open session close,
+        # unique valid knowable regime, per-fact state evidence - and carries
+        # the original regime rows verbatim under listing_regime instead.
+        venue_days = [
+            c.session_date for c in calendar_rows
+            if c.venue_id == ident.venue_id and c.is_open
+        ]
+        sec_limits, session_limit_evidence = session_limits_mod.project_session_limits(
+            calendar_days=venue_days,
+            bars=sec_bars,
+            regimes=raw_regimes,
+            decision_cutoff=decision_cutoff,
+        )
+        listing_regime_rows = list(raw_regimes)
         # Exception window intersection (audit 749-05): an exception row is
         # projected onto this security only when the date in its affected
         # business key falls inside this security's actual 61-session bar
@@ -1383,13 +1438,18 @@ def read_history(
         }
         securities.append(
             env_mod.security_entry(
-                ident, sec_bars, sec_actions,
+                ident, delivery_bars, sec_actions,
                 sec_exceptions,
                 sec_limits,
                 close_map, cutoff_map,
                 bar_revisions=bar_revision_chain,
                 dependency_reasons=dep_reasons,
                 account=account,
+                # FR-IR-B1: the original regime rows stay verbatim OUTSIDE
+                # limits[]; the projection evidence names the derivation and
+                # every rejection so the same-envelope audit recomputes it.
+                listing_regime=listing_regime_rows,
+                session_limit_projection=session_limit_evidence,
                 held_membership=hold is not None,
                 held_quantity=held_qty,
                 held_unavailable_reason=held_unavailable_reason,
@@ -1603,6 +1663,13 @@ def read_history(
                 "admitted": rec.get("admitted"),
                 "status": rec.get("status"),
                 "verify_at": rec.get("verified_at") or read_at,
+                # FR-IR-B3: the distinct read-open and verification-finish
+                # instants ride the consumption row verbatim when the
+                # verification record carries them; absent means the event
+                # never happened (unreadable member) or predates the
+                # versioned record - never back-filled from other clocks.
+                "read_started_at": rec.get("hash_started_at"),
+                "hash_finished_at": rec.get("hash_finished_at"),
                 "uses": [key],
             }
 

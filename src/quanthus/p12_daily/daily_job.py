@@ -2052,6 +2052,22 @@ def _run_daily_inner(
         receipt["evaluation_receipt"] = output.evaluation_receipt
         receipt["source_closure"] = output.source_closure
         _bind_day_receipt()
+        # FR-IR-B4: the publish-gate refusal keeps the same-run exclusion
+        # evidence on the receipt too - a gate block never hides the
+        # per-security exclusions the signed closure already named.
+        if output.exclusions:
+            receipt["exclusions"] = [
+                {
+                    "security_code": i.security_code,
+                    "reason_code": i.reason_code,
+                    "detail": i.detail,
+                    "metric": i.metric,
+                    "window_start": i.window_start,
+                    "window_end": i.window_end,
+                    "regime_version": i.regime_version,
+                }
+                for i in output.exclusions
+            ]
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
         finalize()
         return receipt
@@ -2255,6 +2271,14 @@ def build_raw_history_injection(
     if account_facts_fn is None:
         account_facts_fn = _account_facts
 
+    # Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B3 ruling): the intake
+    # RECEPTION is its own event, stamped here when the consumer first
+    # touches the batch before any member is opened - distinct from the
+    # job-start pre-read observation (read_history observed_at) and from
+    # the per-member read/verification events.  Versioned additive evidence
+    # field; absent on injections built before this contract version.
+    from quanthus.p12_history.clocks import utcnow as _utcnow
+    batch_intake_at = _utcnow().isoformat()
     root = Path(raw_history_root)
     base_members = root / "BASE-MEMBERS.json"
     daily_members = root / "DAILY-MEMBERS.json"
@@ -2266,6 +2290,9 @@ def build_raw_history_injection(
         "daily_members_sha256": None,
         "base_package_root": str(base_package_root) if base_package_root else None,
         "calendar_members_path": str(calendar_members_path) if calendar_members_path else None,
+        # The intake reception event: the consumer first contact with this
+        # batch, before the mapping files or any member are opened.
+        "batch_intake_at": batch_intake_at,
     }
     for key, path in (("base_members_sha256", base_members), ("daily_members_sha256", daily_members)):
         if path.is_file():

@@ -124,6 +124,22 @@
         </div>
       </div>
 
+      <!-- FR-IR-B4 layer 2: candidates found but excluded before the expert -->
+      <div v-for="item in preExpertExclusions" :key="'pb-' + item.security_code" class="p12-banner-note warning" :data-testid="'p12-pre-expert-exclusion-' + item.security_code">
+        <div>
+          <strong>{{ item.security_code }}：发现候选，缺买入价格上限，未形成买入建议</strong>
+          <p>该证券今日触发了策略事件，但因缺少有依据的买入价格上限（{{ item.member_or_field || item.detail }}）在专家评估前排除，本次无新增委托；其余合格范围已实评。该排除不是普通无操作，待价格上限供给恢复后重新评估。</p>
+        </div>
+      </div>
+
+      <!-- FR-IR-B4 layer 3: evaluation incomplete with evidence state -->
+      <div v-if="evaluationIncomplete && !runBlocked" class="p12-banner-note warning" data-testid="p12-evaluation-incomplete">
+        <div>
+          <strong>本次未完成评估</strong>
+          <p>今日建议未形成有效实评结果{{ evaluationEvidenceState === 'originals_missing' ? '（评估原件缺失）' : (evaluationEvidenceState === 'reference_mismatch' ? '（评估原件引用失配）' : '' ) }}；请以运行回执的阻断原因为准，恢复后按发布配置重新评估。已有持仓照常显示。</p>
+        </div>
+      </div>
+
       <section v-if="!workbench.package && !customWatchItems.length && !extraHoldingItems.length" class="panel p12-unpublished" data-testid="p12-unpublished">
         <div class="p12-unpublished-inner">
           <div v-if="!runBlocked" data-testid="p12-not-yet-generated">
@@ -943,6 +959,24 @@ export default {
         item => item.reason_code === 'VOLUME_REGIME_BOUNDARY'
       )
     },
+    evaluationOutcome () {
+      // FR-IR-B4: the server-side outcome layer projected on the wire
+      // (p12.run-evaluation.v1); absent on old receipts.
+      return this.runReceipt?.evaluation?.outcome || ''
+    },
+    evaluationEvidenceState () {
+      return this.runReceipt?.evaluation?.evidence_state || ''
+    },
+    preExpertExclusions () {
+      // Candidates excluded before the expert (signed-closure originals):
+      // each row carries the verbatim reason/member_or_field evidence.
+      return (this.runReceipt?.exclusions || []).filter(
+        item => item.reason_code === 'feature_projection_invalid'
+      )
+    },
+    evaluationIncomplete () {
+      return this.evaluationOutcome === 'evaluation_incomplete'
+    },
     inputBlockScopeText () {
       const scope = this.runReceipt?.input_block?.affected_scope
       return scope === 'new_entries' ? '暂停新增买入评估，持仓保持不变' : (scope || '受影响范围见回执')
@@ -1312,7 +1346,17 @@ export default {
         return '今天无新买入，持仓继续持有。' + (this.nextCheckText ? ' ' + this.nextCheckText : '')
       }
       if (this.isEmptyAdvice && this.workbench.package) {
-        return '今天无须下单：已评估无合格新增候选；持仓与委托按计划窗口继续。' + (this.nextCheckText ? ' ' + this.nextCheckText : '')
+        // FR-IR-B4 three-layer display: a clean no-candidate evaluation and
+        // candidates excluded before the expert (e.g. missing price bound)
+        // are distinct outcomes, never both read as an ordinary empty day.
+        const ev = this.evaluationOutcome
+        if (ev === 'candidates_excluded_pre_expert') {
+          const n = this.runReceipt?.evaluation?.price_bound_excluded_count || 0
+          return n > 0
+            ? '发现候选，缺买入价格上限，未形成买入建议；其余合格范围已实评，本次无新增委托。' + (this.nextCheckText ? ' ' + this.nextCheckText : '')
+            : '发现候选，专家前排除未形成买入建议；其余合格范围已实评，本次无新增委托。' + (this.nextCheckText ? ' ' + this.nextCheckText : '')
+        }
+        return '本次评估无操作：已实评无合格新增候选；持仓与委托按计划窗口继续。' + (this.nextCheckText ? ' ' + this.nextCheckText : '')
       }
       if (this.workbench.action_blockers.length) {
         return '今日无系统推荐操作（日常策略准入待放行）；你可以自主查询真实股票并提交模拟限价委托。'

@@ -237,23 +237,77 @@ def _pinned_read_history(market_date):
     """read_history with its observation clock pinned inside the qualified
     same-day window (16:30 +08, after the members' 16:00 +08 knowledge clocks
     and before the 22:30 +08 decision cutoff) - the deterministic stand-in for
-    the production run-time read instant, like run_daily's now= seam."""
+    the production run-time read instant, like run_daily's now= seam.
+
+    Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B3): the per-member
+    verification clock is pinned into the same qualified window too
+    (16:30 +08 plus deterministic milliseconds), so received/first_read/
+    verified keep their true distinct ordering within the simulated
+    production evening instead of leaking the host wall clock into a
+    historical-date fixture."""
     pinned = datetime.combine(market_date, time(16, 30), TZ)
     return functools.partial(read_history, observed_at=pinned)
 
 
-def make_injection(tmp_path: Path, market_date: date, *, trend: bool) -> dict:
+def _pin_verification_clock(monkeypatch, market_date):
+    """Pin the H1 clock source inside the qualified same-day window.
+
+    FR-IR-B3 (coordinator clarification): batch_intake_at, read_started_at
+    and hash_finished_at are distinct events whose instants all derive from
+    clocks.utcnow (VerificationClock delegates to it).  The controlled
+    fixture pins utcnow deterministically (base 16:30 +08 of the market
+    date plus per-call milliseconds) so the three intake clocks evidence
+    the real production event ordering - intake, then per-member reads,
+    then verification finishes - without inheriting the host wall clock."""
+    import itertools
+
+    from quanthus.p12_history import clocks as clocks_mod
+
+    ticks = itertools.count()
+
+    def _pinned_utcnow():
+        return datetime.combine(market_date, time(16, 30), TZ) + timedelta(
+            milliseconds=next(ticks)
+        )
+
+    monkeypatch.setattr(clocks_mod, "utcnow", _pinned_utcnow)
+
+
+def make_injection(tmp_path: Path, market_date: date, *, trend: bool,
+                   monkeypatch=None) -> dict:
     fixture = build_h1_fixture(tmp_path / "fx", market_date, trend=trend)
     state = tmp_path / "state"
-    injection = build_raw_history_injection(
-        raw_history_root=fixture["root"],
-        state_dir=state,
-        account_id="SYN-PAPER-A",
-        market_date=market_date,
-        decision_cutoff=datetime.combine(market_date, time(22, 30), TZ),
-        base_package_root=fixture["base"],
-        read_history_fn=_pinned_read_history(market_date),
-    )
+    if monkeypatch is not None:
+        _pin_verification_clock(monkeypatch, market_date)
+    else:
+        # Fallback for direct harness driving without pytest monkeypatch:
+        # pin the verification clock for the duration of the injection.
+        import itertools
+
+        from quanthus.p12_history import clocks as clocks_mod
+
+        original_utcnow = clocks_mod.utcnow
+        ticks = itertools.count()
+
+        def _pinned_utcnow():
+            return datetime.combine(market_date, time(16, 30), TZ) + timedelta(
+                milliseconds=next(ticks)
+            )
+
+        clocks_mod.utcnow = _pinned_utcnow
+    try:
+        injection = build_raw_history_injection(
+            raw_history_root=fixture["root"],
+            state_dir=state,
+            account_id="SYN-PAPER-A",
+            market_date=market_date,
+            decision_cutoff=datetime.combine(market_date, time(22, 30), TZ),
+            base_package_root=fixture["base"],
+            read_history_fn=_pinned_read_history(market_date),
+        )
+    finally:
+        if monkeypatch is None:
+            clocks_mod.utcnow = original_utcnow
     assert injection.get("ok"), injection.get("error")
     return {"fixture": fixture, "injection": injection, "state": state}
 
@@ -655,6 +709,9 @@ def test_cli_positive_end_to_end(tmp_path, frozen_clock, monkeypatch):
         kwargs["read_history_fn"] = _pinned_read_history(MD)
         return real_injection(**kwargs)
 
+    # FR-IR-B3: the verification clock is pinned into the same qualified
+    # evening window so the intake triple keeps production-true ordering.
+    _pin_verification_clock(monkeypatch, MD)
     monkeypatch.setattr(daily_job_mod, "build_raw_history_injection", _pinned_injection)
     rc = daily_job_mod.main([
         "--state-dir", str(state),

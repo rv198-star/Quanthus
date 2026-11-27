@@ -169,6 +169,25 @@ def load_formal_runner_config(path: Path) -> dict:
     return normalized
 
 
+def _parse_instant(raw: str, label: str) -> datetime:
+    """Parse one evidence instant, tz-aware or fail-closed."""
+    try:
+        instant = datetime.fromisoformat(
+            raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        )
+    except ValueError as exc:
+        raise FactError(
+            HISTORY_INPUTS_UNAVAILABLE,
+            label + " is not an ISO instant: " + repr(raw),
+        ) from exc
+    if instant.tzinfo is None:
+        raise FactError(
+            HISTORY_INPUTS_UNAVAILABLE,
+            label + " is tz-naive; intake clocks must be aware",
+        )
+    return instant
+
+
 class P11FormalProductionRunner:
     """StrategyRuleRunner backed by the verified P11 fixed-rule chain.
 
@@ -203,36 +222,86 @@ class P11FormalProductionRunner:
     def runner_ref(self):
         return self._inner.runner_ref
 
-    def _intake_clocks(self) -> datetime:
-        """The real H1 read instant carried by this assembly's injection evidence.
+    def _intake_clock_triple(self) -> tuple[datetime, datetime, datetime]:
+        """The three intake clocks, each bound to its own EVENT evidence.
 
-        read_at is the documented upper bound of the injection's own read/verify
-        window, so received <= first_read <= verified hold as equal instants at
-        it; a missing or malformed read_at fails closed because the intake
-        ordering could otherwise silently invert.
+        FR-IR-B3 (coordinator clarification 2026-11-28, ruling 4c68c791):
+
+        * received_at is the intake RECEPTION fact - the batch_intake_at
+          stamp the injection records when the consumer first touches the
+          batch (source_map_binding.batch_intake_at).  The job-start
+          pre-read observation (read_at) keeps its own role and is never
+          promoted into reception.
+        * first_read_at is the first member READ event - the earliest
+          hash_started_at across consumed members (opening the member bytes
+          IS the read event in this consumer); verification completion is a
+          separate later event and can never stand in for the first read.
+        * verified_at is the verification COMPLETION aggregate - the latest
+          hash_finished_at across consumed members (the versioned per-member
+          finish evidence; aggregation rule: max over consumed+verified
+          members).
+
+        Any missing event evidence is an honest fail-closed block - never
+        one value filling three slots, never an observation substituting
+        for an event.
         """
-        raw = self._injection.get("read_at")
-        if not isinstance(raw, str) or not raw:
+        binding = self._injection.get("source_map_binding") or {}
+        raw_received = binding.get("batch_intake_at")
+        if not isinstance(raw_received, str) or not raw_received:
             raise FactError(
                 HISTORY_INPUTS_UNAVAILABLE,
-                "the H1 injection evidence carries no read_at; intake clocks "
-                "for the facts view cannot be fixed",
+                "the injection evidence carries no batch_intake_at reception "
+                "event; the intake received clock cannot be evidenced - the "
+                "run blocks rather than substituting the job-start observation",
             )
-        try:
-            instant = datetime.fromisoformat(
-                raw[:-1] + "+00:00" if raw.endswith("Z") else raw
-            )
-        except ValueError as exc:
+        received = _parse_instant(raw_received, "batch_intake_at")
+        coverage = self._injection.get("coverage") or {}
+        consumption = coverage.get("member_consumption") or {}
+        members = consumption.get("members") or []
+        read_instants = []
+        finish_instants = []
+        missing = []
+        for row in members:
+            if not isinstance(row, dict):
+                continue
+            if row.get("status") != "READ" or row.get("sha_match") is not True:
+                continue
+            member_id = str(row.get("member_id"))
+            raw_read = row.get("read_started_at")
+            raw_finish = row.get("hash_finished_at")
+            if not isinstance(raw_read, str) or not raw_read:
+                missing.append(member_id + " (no read event)")
+                continue
+            if not isinstance(raw_finish, str) or not raw_finish:
+                missing.append(member_id + " (no verification finish event)")
+                continue
+            read_instants.append(_parse_instant(raw_read, "read_started_at"))
+            finish_instants.append(_parse_instant(raw_finish, "hash_finished_at"))
+        if missing:
             raise FactError(
                 HISTORY_INPUTS_UNAVAILABLE,
-                "the H1 injection read_at is not an ISO instant: " + repr(raw),
-            ) from exc
-        if instant.tzinfo is None:
+                "consumed members lack distinguishable read/verification "
+                "events: " + ", ".join(missing[:4])
+                + "; the intake read/verified clocks cannot be evidenced "
+                "honestly",
+            )
+        if not read_instants or not finish_instants:
             raise FactError(
                 HISTORY_INPUTS_UNAVAILABLE,
-                "the H1 injection read_at is tz-naive; intake clocks must be aware",
+                "the injection coverage carries no verified member consumption; "
+                "the intake verified clock cannot be fixed honestly",
             )
-        return instant
+        first_read = min(read_instants)
+        verified = max(finish_instants)
+        if not (received <= first_read <= verified):
+            raise FactError(
+                HISTORY_INPUTS_UNAVAILABLE,
+                "intake clock ordering inverted: received "
+                + received.isoformat() + " first_read " + first_read.isoformat()
+                + " verified " + verified.isoformat()
+                + "; the consumption evidence contradicts the declared events",
+            )
+        return received, first_read, verified
 
     def _build_run_objects(self, request: RunnerRequest) -> dict:
         """Project THIS run's facts into the P11 binding objects."""
@@ -281,7 +350,9 @@ class P11FormalProductionRunner:
                 + declared_cutoff.isoformat()
                 + "; the window construction refuses a silent re-anchor",
             )
-        intake_instant = self._intake_clocks()
+        intake_received, intake_first_read, intake_verified = (
+            self._intake_clock_triple()
+        )
         members_raw = raw_history.get("source_members") or ()
         members = []
         member_ids = []
@@ -331,9 +402,9 @@ class P11FormalProductionRunner:
             intake_receipt_id=(
                 "p12-h1-intake:" + str(self._injection.get("envelope_sha256") or "unbound")
             ),
-            intake_received_at=intake_instant,
-            intake_first_read_at=intake_instant,
-            intake_verified_at=intake_instant,
+            intake_received_at=intake_received,
+            intake_first_read_at=intake_first_read,
+            intake_verified_at=intake_verified,
         )
         next_open = datetime.combine(next_session, SESSION_OPEN_TIME, SHANGHAI)
         next_close = datetime.combine(next_session, SESSION_CLOSE_TIME, SHANGHAI)
@@ -370,41 +441,49 @@ class P11FormalProductionRunner:
         split_policy = P6ProspectiveSplitPolicy(
             activation_market_date=date(2026, 1, 1), signal_market_date=market_date
         )
-        # Source availability binding: the prospective EventRecord contract
-        # requires source_available_at <= the candidate window knowledge_cutoff
-        # <= decision_at.  The honest availability instant is the signal day's
-        # own input knowledge instant - the per-bar knowledge cutoff the
-        # envelope declares for market_date (the same semantic the verified
-        # replay integration binds as its publication instant).  It is derived
-        # from the envelope itself, never from a wall clock or a guessed
-        # publication hour; a signal day whose inputs carry no knowledge
-        # instant fails closed below rather than silently widening the clock.
+        # FR-IR-B2: source_available_at binds the same-batch qualified signal
+        # row and THAT ROW own availability evidence - the signal bar
+        # knowledge_from for market_date.  The venue calendar knowledge_from
+        # stays in its own calendar slot (knowledge_cutoff_by_date) and the
+        # close observation keeps its own meaning; neither is ever promoted
+        # into signal availability.  No qualified signal row or a row without
+        # its knowledge instant is a named block, never a 15:00/close-time
+        # substitute.
         signal_knowledge = []
+        signal_row_missing = 0
         for sec in raw_history.get("securities") or ():
             if not isinstance(sec, dict):
                 continue
-            cutoff_map = sec.get("knowledge_cutoff_by_date") or {}
-            raw_cutoff = cutoff_map.get(market_date.isoformat())
-            if isinstance(raw_cutoff, str) and raw_cutoff:
+            sec_rows = [
+                b for b in (sec.get("bars") or ())
+                if isinstance(b, dict)
+                and str(b.get("session_date") or "")[:10] == market_date.isoformat()
+            ]
+            if not sec_rows:
+                signal_row_missing += 1
+                continue
+            raw_knowledge = sec_rows[0].get("knowledge_from")
+            if isinstance(raw_knowledge, str) and raw_knowledge:
                 try:
-                    _parsed = datetime.fromisoformat(
-                        raw_cutoff[:-1] + "+00:00"
-                        if raw_cutoff.endswith("Z")
-                        else raw_cutoff
+                    signal_knowledge.append(
+                        datetime.fromisoformat(
+                            raw_knowledge[:-1] + "+00:00"
+                            if raw_knowledge.endswith("Z")
+                            else raw_knowledge
+                        )
                     )
-                    signal_knowledge.append(_parsed)
                 except ValueError:
                     pass
-        if signal_knowledge:
-            source_available_at = max(signal_knowledge)
-        else:
-            # No declared signal-day knowledge instant: the observation end
-            # itself is the conservative floor (the daily observation is
-            # complete at the close); the contract's own range check decides
-            # whether any candidate can bind.
-            source_available_at = datetime.combine(
-                market_date, time(15, 0), SHANGHAI
+        if not signal_knowledge:
+            raise FactError(
+                HISTORY_INPUTS_UNAVAILABLE,
+                "no qualified same-batch signal row carries its own knowledge "
+                "instant for " + market_date.isoformat()
+                + " (missing signal rows: " + str(signal_row_missing) + "); "
+                "source availability cannot be evidenced - the day blocks "
+                "rather than borrowing the close observation as availability",
             )
+        source_available_at = max(signal_knowledge)
         clock = AfterCloseDecisionClock(
             market_date=market_date,
             source_available_at=source_available_at,
@@ -436,16 +515,11 @@ class P11FormalProductionRunner:
                 "raw_history envelope missing or wrong schema_version; "
                 "the job blocks the day rather than fabricating history",
             )
-        expanded_history = _expand_session_limits(raw_history)
-        if expanded_history is not raw_history:
-            import dataclasses as _dc
-
-            # The downstream P11 loader consumes the expanded envelope: every
-            # derivation byte came from the envelope itself, so the job
-            # identity is unchanged in substance while the strict parser sees
-            # the session-dated shape it requires.
-            request = _dc.replace(request, raw_history=expanded_history)
-        raw_history = expanded_history
+        # Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B1): the transport
+        # bytes are consumed verbatim - the per-session qualification rows are
+        # projected explicitly inside the H1 layer at read time, never by a
+        # post-transport rewrite here.  The former _expand_session_limits
+        # shape is abolished.
         objects = self._build_run_objects(request)
         from quanthus.event_library.contracts import sha256_digest
         from quanthus.product_daily.recommendation.e1_runtime import (
@@ -550,115 +624,6 @@ class P11FormalProductionRunner:
             # Audit surface only; never let an evidence-write failure rewrite
             # the run outcome.
             pass
-
-
-def _expand_session_limits(raw_history: dict) -> dict:
-    """Project the envelope listing-regime rows into per-session executable facts.
-
-    Contract note (round formal-runner-wiring-dev1-succ6-r1, named in evidence):
-    the P12 H1 envelope carries per-security limits[] as listing-regime rows
-    (upper/lower ratios + ipo phase, no session_date), while P11 LimitFacts
-    admission requires session-dated rows.  The per-session executable fact is
-    fully determined INSIDE the same envelope: the active regime ratio band
-    applied to the previous delivered close, together with the same session
-    tradability state the reader already embedded on the bar rows.  The
-    projection is deterministic and same-input-closure preserving (every byte
-    derives from the envelope itself); it is additive only - a security
-    already carrying session-dated rows passes through untouched, and a
-    security with no regime rows keeps its empty list, never an invented
-    default band.
-    """
-    securities = raw_history.get("securities")
-    if not isinstance(securities, list):
-        return raw_history
-    out_secs = []
-    changed = False
-    for sec in securities:
-        if not isinstance(sec, dict):
-            out_secs.append(sec)
-            continue
-        limits = sec.get("limits")
-        if not isinstance(limits, list):
-            out_secs.append(sec)
-            continue
-        session_rows = [
-            row for row in limits
-            if isinstance(row, dict) and row.get("session_date") is not None
-        ]
-        regime_rows = [
-            row for row in limits
-            if isinstance(row, dict) and row.get("session_date") is None
-            and isinstance(row.get("upper_limit_ratio"), (int, float, str))
-        ]
-        if session_rows or not regime_rows:
-            out_secs.append(sec)
-            continue
-        bars = [
-            row for row in (sec.get("bars") or ())
-            if isinstance(row, dict) and row.get("session_date")
-        ]
-        if not bars:
-            out_secs.append(sec)
-            continue
-        ordered = sorted(bars, key=lambda row: str(row["session_date"]))
-        rows = []
-        prev_close = None
-        for bar in ordered:
-            close_raw = bar.get("close_price")
-            try:
-                close = Decimal(str(close_raw))
-            except Exception:
-                close = None
-            regime = regime_rows[0]
-            try:
-                upper_ratio = Decimal(str(regime.get("upper_limit_ratio")))
-                lower_ratio = Decimal(str(regime.get("lower_limit_ratio")))
-            except Exception:
-                upper_ratio = lower_ratio = None
-            if close is not None and upper_ratio is not None and lower_ratio is not None:
-                basis = prev_close if prev_close is not None else close
-                upper_price = basis * (Decimal("1") + upper_ratio)
-                lower_price = basis * (Decimal("1") - lower_ratio)
-                can_buy = bar.get("can_buy")
-                is_tradable = bar.get("is_tradable")
-                rows.append(
-                    {
-                        "session_date": str(bar["session_date"]),
-                        # The tradability state the reader embedded on this same
-                        # bar is the session executable fact; when the reader
-                        # carried nothing both flags stay False - a conservative
-                        # derivation, never an assumed open market.
-                        "entry_policy_allows": bool(can_buy) if can_buy is not None else False,
-                        "is_executable": (
-                            bool(can_buy) if can_buy is not None else False
-                        ) and (bool(is_tradable) if is_tradable is not None else False),
-                        "upper_limit_pct": str((upper_ratio * 100).normalize()),
-                        "lower_limit_pct": str((lower_ratio * 100).normalize()),
-                        "upper_limit_price": str(upper_price.quantize(Decimal("0.0001"))),
-                        "lower_limit_price": str(lower_price.quantize(Decimal("0.0001"))),
-                        "derivation": "listing_regime_ratio_x_prev_close",
-                    }
-                )
-            prev_close = close if close is not None else prev_close
-        if rows:
-            sec = dict(sec)
-            # Regime rows move verbatim onto listing_regime (the original
-            # interval evidence is preserved); limits[] keeps the derived
-            # session rows only - the shape P11 strict parser admits.
-            existing_regime = sec.get("listing_regime")
-            sec["listing_regime"] = (
-                list(existing_regime) + regime_rows
-                if isinstance(existing_regime, list)
-                else list(regime_rows)
-            )
-            sec["limits"] = rows
-            changed = True
-        out_secs.append(sec)
-    if not changed:
-        return raw_history
-    projected = dict(raw_history)
-    projected["securities"] = out_secs
-    return projected
 
 
 def _wire_norm(value: Any) -> Any:

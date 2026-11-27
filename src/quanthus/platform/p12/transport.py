@@ -278,6 +278,8 @@ def _run_receipt(value: dict | None) -> dict | None:
         return None
     block = value.get("input_block")
     package = value.get("package")
+    evaluation = _evaluation_projection(value)
+    closure_originals = evaluation.pop("_closure_originals", {})
     return {
         "schema_version": str(value.get("schema_version") or ""),
         "run_id": str(value.get("run_id") or ""),
@@ -320,9 +322,158 @@ def _run_receipt(value: dict | None) -> dict | None:
                 "window_start": item.get("window_start"),
                 "window_end": item.get("window_end"),
                 "regime_version": item.get("regime_version"),
+                # FR-IR-B4: the signed-closure original fields, verbatim -
+                # the wire evidence distinguishes a clean no-candidate
+                # evaluation from candidates excluded before the expert.
+                "member_or_field": (
+                    closure_originals.get(str(item.get("security_code") or ""), {}).get("member_or_field")
+                ),
+                "scope": (
+                    closure_originals.get(str(item.get("security_code") or ""), {}).get("scope")
+                ),
+                "at": (
+                    closure_originals.get(str(item.get("security_code") or ""), {}).get("at")
+                ),
             }
             for item in value.get("exclusions") or ()
         ],
+        "evaluation": evaluation or None,
+    }
+
+
+def _evaluation_projection(value: dict) -> dict | None:
+    """Project the same-run evaluation outcome + exclusion evidence reference.
+
+    Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B4): the wire carries the
+    three outcome layers server-side - evaluated_no_action (qualified scope,
+    real evaluation, no action), candidates_excluded_pre_expert (event
+    triggered but excluded before the expert, e.g. missing price_bound) and
+    evaluation_incomplete (not run / input unqualified / no evaluation
+    receipt / zero scope).  The evidence reference binds the same batch, run,
+    evaluation scope, package identity and per-security reasons through the
+    signed closure digest; a missing original or a digest mismatch is named
+    in evidence_state, never silently presented as complete.
+    """
+    from quanthus.event_library.contracts import sha256_digest
+
+    closure = value.get("source_closure")
+    evaluation_receipt = value.get("evaluation_receipt")
+    status = str(value.get("status") or "")
+    package = value.get("package") or {}
+    originals: dict[str, dict] = {}
+    closure_exclusions = []
+    if isinstance(closure, dict):
+        closure_exclusions = [
+            row for row in (closure.get("exclusions") or ())
+            if isinstance(row, dict)
+        ]
+        for row in closure_exclusions:
+            code = str(row.get("security_code") or "")
+            if code and code not in originals:
+                originals[code] = {
+                    "member_or_field": row.get("member_or_field"),
+                    "scope": row.get("scope"),
+                    "at": row.get("at"),
+                }
+    if not isinstance(evaluation_receipt, dict) or not evaluation_receipt:
+        if status in ("PUBLISHED", "ALREADY_PUBLISHED"):
+            evidence_state = "originals_missing"
+            outcome = "evaluation_incomplete"
+        elif not isinstance(closure, dict):
+            # No evaluation evidence at all: an INPUT_BLOCKED/FAILED run
+            # still projects evaluation_incomplete (the evaluation did not
+            # complete); only a PUBLISHED/ALREADY_PUBLISHED old receipt or a
+            # pre-run state keeps the additive-compatible no-block shape.
+            if status not in ("INPUT_BLOCKED", "FAILED"):
+                return {"_closure_originals": originals}
+            evidence_state = "originals_missing"
+            outcome = "evaluation_incomplete"
+        else:
+            evidence_state = "originals_missing"
+            outcome = "evaluation_incomplete"
+    else:
+        evidence_state = "verified"
+        outcome = None
+    if not isinstance(closure, dict):
+        # No closure object at all: with an evaluation receipt the outcome is
+        # still classifiable but the closure originals are unverifiable.  An
+        # INPUT_BLOCKED/FAILED run always projects evaluation_incomplete (the
+        # evaluation did not complete - originals absent); only a PUBLISHED
+        # old receipt without evidence keys keeps the additive-compatible
+        # no-block shape.
+        if not isinstance(evaluation_receipt, dict) or not evaluation_receipt:
+            if status not in ("INPUT_BLOCKED", "FAILED"):
+                return {"_closure_originals": originals}
+        return {
+            "schema_version": "p12.run-evaluation.v1",
+            "outcome": "evaluation_incomplete",
+            "evaluated_count": 0,
+            "qualified_count": 0,
+            "excluded_count": 0,
+            "excluded_security_codes": [],
+            "producer_id": "",
+            "run_id": str(value.get("run_id") or ""),
+            "batch_id": "",
+            "package_id": "",
+            "source_closure_digest": "",
+            "price_bound_excluded_count": 0,
+            "evidence_state": "originals_missing",
+            "_closure_originals": originals,
+        }
+    evaluated_count = int(
+        (evaluation_receipt or {}).get("evaluated_count")
+        or len((evaluation_receipt or {}).get("evaluated_universe") or ())
+        or 0
+    )
+    qualified_count = int((evaluation_receipt or {}).get("qualified_count") or 0)
+    price_bound_rows = [
+        row for row in closure_exclusions
+        if row.get("reason") == "feature_projection_invalid"
+        and "price_bound" in str(row.get("member_or_field") or "")
+    ]
+    # Digest verification: the signed p11 closure bytes recompute to the
+    # digest the evaluation receipt declares - a rewritten or mismatched
+    # original is named, never presented as verified evidence.
+    declared_digest = (evaluation_receipt or {}).get("source_closure_digest")
+    p11_closure = closure.get("p11_closure")
+    digest_target = p11_closure if isinstance(p11_closure, dict) else closure
+    try:
+        actual_digest = sha256_digest(digest_target)
+    except Exception:  # noqa: BLE001 - non-canonical payload stays unverifiable
+        actual_digest = None
+    if declared_digest and actual_digest is not None and actual_digest != declared_digest:
+        evidence_state = "reference_mismatch"
+    elif evidence_state == "verified" and not declared_digest:
+        evidence_state = "originals_missing"
+    if outcome is None:
+        if status not in ("PUBLISHED", "ALREADY_PUBLISHED") or evaluated_count == 0:
+            outcome = "evaluation_incomplete"
+        elif closure_exclusions:
+            outcome = "candidates_excluded_pre_expert"
+        else:
+            outcome = "evaluated_no_action"
+    core = closure.get("p12_core") if isinstance(closure.get("p12_core"), dict) else closure
+    return {
+        "schema_version": "p12.run-evaluation.v1",
+        "outcome": outcome,
+        "evaluated_count": evaluated_count,
+        "qualified_count": qualified_count,
+        "excluded_count": len(closure_exclusions),
+        "excluded_security_codes": sorted(
+            str(row.get("security_code") or "")
+            for row in closure_exclusions
+            if row.get("security_code")
+        ),
+        "producer_id": str((evaluation_receipt or {}).get("producer_id") or ""),
+        "run_id": str((evaluation_receipt or {}).get("run_id") or value.get("run_id") or ""),
+        "batch_id": str(closure.get("batch_id") or ""),
+        "package_id": str(
+            core.get("package_id") or package.get("package_id") or ""
+        ),
+        "source_closure_digest": str(declared_digest or ""),
+        "price_bound_excluded_count": len(price_bound_rows),
+        "evidence_state": evidence_state,
+        "_closure_originals": originals,
     }
 
 

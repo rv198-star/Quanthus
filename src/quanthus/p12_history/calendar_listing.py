@@ -174,7 +174,7 @@ def read_calendar_rows(source_map: SourceMap, market_date: date):
             reads.append({
                 "member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH",
                 "declared_sha256": verify["declared_sha256"],
-                "actual_sha256": verify["actual_sha256"], "verified_at": verify.get("verified_at"),
+                "actual_sha256": verify["actual_sha256"], "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at"),
             })
             continue
         try:
@@ -224,7 +224,7 @@ def read_calendar_rows(source_map: SourceMap, market_date: date):
                 # Keep the trade_date as a date for internal joins; the
                 # coverage boundary (read_history) normalizes it to ISO.
                 session_ids[csid] = (venue_id, session)
-        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(records), "kept": n, "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at")})
+        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(records), "kept": n, "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
     out = sorted(rows.values(), key=lambda r: (r.venue_id, r.session_date))
     # A venue calendar is a SHARED hard dependency - every security's
     # session window derives from it.  If its sources all failed (sha or
@@ -255,7 +255,7 @@ def read_listing_rows(source_map: SourceMap, market_date: date):
             reads.append({
                 "member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH",
                 "declared_sha256": verify["declared_sha256"],
-                "actual_sha256": verify["actual_sha256"], "verified_at": verify.get("verified_at"),
+                "actual_sha256": verify["actual_sha256"], "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at"),
             })
             continue
         try:
@@ -289,6 +289,6 @@ def read_listing_rows(source_map: SourceMap, market_date: date):
                 )
             )
             n += 1
-        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(records), "kept": n, "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at")})
+        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(records), "kept": n, "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
     out = sorted(rows, key=lambda r: (r.security_id, r.effective_from))
     return out, {"reads": reads}

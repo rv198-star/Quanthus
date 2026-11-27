@@ -21,6 +21,22 @@ from quanthus.p12_history.envelope import _num
 from quanthus.p12_history.clocks import iso, parse_ts
 from quanthus.p12_history.source_pins import SourceMap
 
+
+def _rows_optional(path, columns, *, optional):
+    """Read a parquet member with schema-capped optional columns.
+
+    Optional columns that the member actually declares are included; absent
+    ones are simply not read (per-row values then stay absent - never a
+    fabricated default).  Required columns keep the strict read semantics of
+    _rows.
+    """
+    import pyarrow.parquet as pq
+
+    schema = pq.ParquetFile(str(path)).schema_arrow
+    present = set(schema.names)
+    selected = list(columns) + [c for c in optional if c in present]
+    return _rows(path, selected)
+
 UNKNOWN = "UNKNOWN"
 
 
@@ -37,7 +53,7 @@ def read_actions(source_map: SourceMap, market_date: date):
     for member in source_map.base_members("dwd_corporate_action"):
         verify = source_map.verify_member(member)
         if not verify.get("matches"):
-            action_reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at")})
+            action_reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
             continue
         try:
             recs = _rows(
@@ -70,11 +86,11 @@ def read_actions(source_map: SourceMap, market_date: date):
                 "source_revision": str(rec.get("source_revision") or ""),
                 "terms": {},
             })
-        action_reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at")})
+        action_reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
     for member in source_map.base_members("dwd_corporate_action_term"):
         verify = source_map.verify_member(member)
         if not verify.get("matches"):
-            term_reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at")})
+            term_reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
             continue
         try:
             recs = _rows(
@@ -105,7 +121,7 @@ def read_actions(source_map: SourceMap, market_date: date):
                     "knowledge_from": iso(parse_ts(rec.get("knowledge_from"))),
                     "knowledge_to": iso(parse_ts(rec.get("knowledge_to"))),
                 }
-        term_reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at")})
+        term_reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
     return actions, {"action_reads": action_reads, "term_reads": term_reads}
 
 
@@ -115,7 +131,7 @@ def read_exceptions(source_map: SourceMap, market_date: date):
     for member in source_map.base_members("dwd_quality_exception"):
         verify = source_map.verify_member(member)
         if not verify.get("matches"):
-            reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at")})
+            reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
             continue
         try:
             recs = _rows(
@@ -127,11 +143,11 @@ def read_exceptions(source_map: SourceMap, market_date: date):
             reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "UNREADABLE", "error": str(exc)})
             continue
         qe.extend(recs)
-        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at")})
+        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
     for member in source_map.base_members("dwd_observation_gap"):
         verify = source_map.verify_member(member)
         if not verify.get("matches"):
-            reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at")})
+            reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
             continue
         try:
             recs = _rows(
@@ -143,7 +159,7 @@ def read_exceptions(source_map: SourceMap, market_date: date):
             reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "UNREADABLE", "error": str(exc)})
             continue
         gaps.extend(recs)
-        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at")})
+        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
     return {"quality_exceptions": qe, "observation_gaps": gaps}, {"reads": reads}
 
 
@@ -160,7 +176,7 @@ def read_p1_exceptions(source_map: SourceMap, market_date: date):
     verify = source_map.verify_member(member)
     reads = []
     if not verify.get("matches"):
-        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "declared_sha256": member.sha256, "actual_sha256": verify.get("actual_sha256"), "sha_match": False, "verified_at": verify.get("verified_at")})
+        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "declared_sha256": member.sha256, "actual_sha256": verify.get("actual_sha256"), "sha_match": False, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
         return {"p1_exceptions": []}, {"reads": reads, "p1_unverified": True}
     try:
         recs = _rows(
@@ -177,7 +193,7 @@ def read_p1_exceptions(source_map: SourceMap, market_date: date):
     # recomputed digest, the match flag and the verification clock are
     # all carried so a missing/bad ledger is distinguishable from a
     # verified one without re-hashing.
-    reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "declared_sha256": member.sha256, "actual_sha256": verify.get("actual_sha256"), "sha_match": True, "verified_at": verify.get("verified_at")})
+    reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "declared_sha256": member.sha256, "actual_sha256": verify.get("actual_sha256"), "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
     return {"p1_exceptions": recs}, {"reads": reads}
 
 
@@ -187,24 +203,32 @@ def read_limits(source_map: SourceMap, market_date: date):
     for member in source_map.base_members("dwd_price_limit_regime"):
         verify = source_map.verify_member(member)
         if not verify.get("matches"):
-            reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at")})
+            reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
             continue
         try:
-            recs = _rows(
+            # Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B1): the regime
+            # selection contract participates in effective interval, security
+            # status, ipo phase, priority and fact knowledge time.  priority
+            # and knowledge_from are OPTIONAL source columns - read them only
+            # when the parquet actually declares them (schema-capped column
+            # list), never fail the member on their absence and never invent
+            # defaults for missing per-row values.
+            recs = _rows_optional(
                 member.abs_path,
                 ["venue_id", "board_code", "security_status", "ipo_phase", "listing_id",
                  "upper_limit_ratio", "lower_limit_ratio", "reference_price_method",
                  "effective_from", "effective_to"],
+                optional=["priority", "knowledge_from"],
             )
         except Exception as exc:  # noqa: BLE001
             reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "UNREADABLE", "error": str(exc)})
             continue
         regimes.extend(recs)
-        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at")})
+        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
     for member in source_map.base_members("dwd_tradability_state"):
         verify = source_map.verify_member(member)
         if not verify.get("matches"):
-            reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at")})
+            reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
             continue
         try:
             recs = _rows(
@@ -217,5 +241,5 @@ def read_limits(source_map: SourceMap, market_date: date):
             reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "UNREADABLE", "error": str(exc)})
             continue
         tradability.extend(recs)
-        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at")})
+        reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
     return {"price_limit_regimes": regimes, "tradability_state": tradability}, {"reads": reads}

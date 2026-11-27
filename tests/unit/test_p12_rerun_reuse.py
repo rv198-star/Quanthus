@@ -26,7 +26,7 @@ import pytest
 from quanthus.p12_daily.package_store import DailyPackageStore
 from quanthus.shared.fact_contracts import FactError
 
-import test_p12_replay_scenarios as H
+from tests.unit import test_p12_replay_scenarios as H
 
 
 def _publish_first(engine, day) -> dict:

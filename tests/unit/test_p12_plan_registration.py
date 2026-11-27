@@ -21,7 +21,7 @@ import pytest
 
 from quanthus.p12_replay.engine import ReplayEngine
 
-import test_p12_replay_scenarios as H
+from tests.unit import test_p12_replay_scenarios as H
 
 
 def _engine(tmp_path: Path) -> ReplayEngine:

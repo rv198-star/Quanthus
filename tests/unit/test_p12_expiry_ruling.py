@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-import test_p12_replay_scenarios as H
+from tests.unit import test_p12_replay_scenarios as H
 
 
 def _drive_ab(tmp_path: Path):

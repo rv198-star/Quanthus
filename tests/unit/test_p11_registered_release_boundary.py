@@ -64,8 +64,38 @@ def checkout(tmp_path):
     return destination
 
 
+@pytest.fixture
+def pinned_consumer_root(tmp_path, monkeypatch):
+    """Materialize the pinned consumer commit for the v2 publish path.
+
+    The pin names a semantic commit with no standing checkout in this
+    worktree inventory; the env override still byte-verifies every pinned
+    file inside resolve_p12_consumer_root, so the test exercises the real
+    loader exactly as a production resolution would."""
+    from quanthus.product_daily.recommendation.runtime_identity import consumer_identity_v2
+
+    binding = consumer_identity_v2(ROOT)
+    dest = tmp_path / "pinned-consumer"
+    subprocess.check_output(
+        ["git", "worktree", "add", "--detach", str(dest), binding["source_commit"]],
+        cwd=ROOT,
+        text=True,
+        stderr=subprocess.DEVNULL,
+    )
+    monkeypatch.setenv("QUANTHUS_P12_CONSUMER_ROOT", str(dest))
+    try:
+        yield dest
+    finally:
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(dest)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+
+
 @pytest.mark.parametrize("wire", [None, V1_DS_SCHEMA, V2_DS_SCHEMA])
-def test_current_package_uses_configured_v2_and_cannot_downgrade(tmp_path, wire):
+def test_current_package_uses_configured_v2_and_cannot_downgrade(tmp_path, wire, pinned_consumer_root):
     package = _publishable_package(_held("exit", None))
     called = []
 

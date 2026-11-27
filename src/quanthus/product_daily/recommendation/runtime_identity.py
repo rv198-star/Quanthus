@@ -13,15 +13,19 @@ from quanthus.event_library.contracts import sha256_digest
 from quanthus.product_daily.contracts import ProductDailyError
 
 CONSUMER_BINDING = "config/research/r11/d1b-20261124/p12-consumer.synthetic.v1.json"
-CONSUMER_BINDING_V2 = "config/research/r11/d1b-20261124/p12-consumer.daily-advice-package.v2.json"
+CONSUMER_BINDING_V2 = "config/research/r11/d1b-20261124/p12-consumer.daily-advice-package.formal.v2.json"
 CONSUMER_BINDING_SCHEMA = "quanthus.p11.p12-consumer-binding.v1"
 PINNED_V2_SCHEMA = "p12.decision-set.v2"
 PINNED_V2_LOADER = "quanthus.p12_daily.decision_loader.load_decision_set"
 # The pinned v2 consumer admits an existing account mode and a separately
 # declared purpose.  The mode is passed explicitly to load_decision_set; the
 # purpose is recorded on the binding and never inferred from wire bytes.
+# Round enablement-finalization-dev1-succ6-r1: the release chain now binds the
+# formal_daily pin object (binding_version 3.0.0-b1b5cebd); the frozen
+# historical_replay artifact keeps its original file byte-frozen outside this
+# resolution chain.
 PINNED_V2_MODE = "simulation"
-PINNED_V2_PURPOSE = "historical_replay"
+PINNED_V2_PURPOSE = "formal_daily"
 CODE_SCOPE = (
     "src",
     "config/expert-strategies",

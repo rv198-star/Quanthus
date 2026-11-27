@@ -203,7 +203,7 @@ def _consumer_pin_unresolved(project_root: Path | None = None) -> bool:
     """True when the versioned P12 v2 consumer pin is not bound to real bytes.
 
     The only legitimate source of consumer authority is the versioned binding file
-    on disk (config/research/r11/d1b-20261124/p12-consumer.daily-advice-package.v2.json
+    on disk (config/research/r11/d1b-20261124/p12-consumer.daily-advice-package.formal.v2.json
     via runtime_identity.consumer_identity_v2).  A caller-supplied dict, a module
     attribute, a renamed function or an injected namespace is never a pin.  While
     the binding's pin_state is pending or its source_commit/tree/files are not

@@ -1,7 +1,10 @@
-"""Real pinned-P12 v2 consumer integration (issue #723 fixed handoff, commit a676de97).
+"""Real pinned-P12 v2 consumer integration (#723 fixed handoff; formal pin round enablement-finalization-dev1-succ6-r1).
 
 These are the real-wiring cases for the bound consumer pin
-(config/research/r11/d1b-20261124/p12-consumer.daily-advice-package.v2.json).
+(config/research/r11/d1b-20261124/p12-consumer.daily-advice-package.formal.v2.json,
+binding_version 3.0.0-b1b5cebd, purpose=formal_daily - the frozen historical_replay
+artifact at p12-consumer.daily-advice-package.v2.json stays byte-frozen outside this
+resolution chain).
 They are NOT synthetic doubles: every case resolves the actual
 quanthus.p12_daily.decision_loader.load_decision_set from the byte-verified
 pinned checkout (or proves the byte check fails first), calls it exactly once
@@ -112,10 +115,10 @@ def _bound_binding() -> dict:
 
 def test_binding_is_bound_to_real_commit_and_files():
     binding = _bound_binding()
-    assert binding["source_commit"] == "a676de9782c85b30a2e7d4a18d4ee5abc88a3906"
-    assert binding["source_tree"] == "6878fc758945264254bfc8a40017bb6d3a2d67fe"
+    assert binding["source_commit"] == "b1b5cebdae69337d275121be2d492ac0507ef84d"
+    assert binding["source_tree"] == "d1f774e69de13797f3038b0f48f3147a75e36aeb"
     assert binding["mode"] == PINNED_V2_MODE == "simulation"
-    assert binding["purpose"] == "historical_replay"
+    assert binding["purpose"] == "formal_daily"
     assert binding["consumer_schema"] == "p12.decision-set.v2"
     assert binding["capabilities"]["supports_held_reduction_v2"] is True
     # The pinned commit really exists in the shared object store.

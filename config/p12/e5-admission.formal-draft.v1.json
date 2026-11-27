@@ -1,0 +1,36 @@
+{
+ "schema_version": "quanthus.p12.e5-admission-config.v1",
+ "note": "E5 admission draft template fixed locally in round enablement-finalization-dev1-succ6-r1 per dispatch ruling and PREPARATION-REPORT item3. Fields with real local evidence are fixed; every batch/issuance/registry/receipt-dependent slot stays null as an annotated empty slot - no placeholder value is ever prefilled, and missing evidence fails closed exactly as before. This file is a draft: it becomes consumable only when the empty slots fill from real batch evidence; nothing here enables any run.",
+ "registry_snapshot_path": null,
+ "receipt_bytes_dir": null,
+ "batch_provenance": {
+  "batch_id": null,
+  "source_version": null,
+  "intake_receipt_id": null,
+  "source_closure_digest": null,
+  "market_date": null,
+  "p11_run_id": null,
+  "p12_job_run_id": null,
+  "evaluation_binding_digest": null,
+  "decision_cutoff": null,
+  "_pending_source": "real same-batch evidence: P10 source batch originals + P11/P12 same-run identities; fills after the batch arrives - null slots are omitted from the assembled environment and the confirm refuses BINDING_MISMATCH fail-closed per contract"
+ },
+ "account": {
+  "account_id": null,
+  "account_mode": "simulation",
+  "ledger_namespace": null,
+  "_pending_source": "account_mode fixed from the batch-A account boundary per PREPARATION-REPORT; account_id and ledger_namespace depend on the real deployment binding decision (no evidenced account identity exists locally) and fill when that evidence arrives"
+ },
+ "manifest_id": "p11-d1b-fixed-rule-20261124-v2",
+ "project_root": null,
+ "purpose_mode": "formal_daily",
+ "permitted_account_use": "personal_simulation",
+ "issuance_digests": {
+  "policy_digest": null,
+  "candidate_rule_digest": null,
+  "evidence_grade": null,
+  "_pending_source": "P11 signing-side derived semantics; a wrong value fails BINDING_MISMATCH closed - fills only from actual issuance evidence"
+ },
+ "_purpose_account_relationship": "purpose_mode names the declared use purpose (formal_daily per P11 disposition af25e323); permitted_account_use names the approved account-use permission class (personal_simulation per the same contract vocabulary, e1_replay precedent: REPLAY_ACCOUNT_USE coexists with mode binding); account_mode is the runtime account binding mode (simulation per batch-A). These are distinct slots of one deployment identity, not alternative spellings of one value.",
+ "_empty_slot_discipline": "registry_snapshot_path/receipt_bytes_dir stay null pending P11 signing-produced append-only registry and receipt originals; project_root is a deployment-value slot; read_admission_inputs treats a missing batch_provenance/account/manifest_id mapping as an untrusted input error, so this draft cannot accidentally admit anything while its slots are null"
+}

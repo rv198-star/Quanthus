@@ -610,6 +610,10 @@ class AuditBlock:
     evaluation_receipt: dict[str, Any] | None = None
     evidence_grade: str = "TEST_ONLY_STRUCTURAL"
     decision_evidence: tuple[dict[str, Any], ...] = ()
+    # Round evidence-grade-wiring-dev1-succ6-r1: additive qualification record
+    # (schema quanthus.p12.grade-qualification.v1).  The wire root admits
+    # P11-carried members, so this rides the audit without contract change.
+    grade_qualification: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -639,6 +643,7 @@ class AuditBlock:
             "evaluation_receipt": self.evaluation_receipt,
             "evidence_grade": self.evidence_grade,
             "decision_evidence": list(self.decision_evidence),
+            "grade_qualification": self.grade_qualification,
         }
 
 

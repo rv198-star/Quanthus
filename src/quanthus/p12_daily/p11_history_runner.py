@@ -109,6 +109,11 @@ class P11Bindings:
     # None keeps the historical replay-compatible call shape - the supplied
     # resources.panel_report is then used unchanged.
     panel_report_factory: Callable[[Any], Any] | None = None
+    # Round evidence-grade-wiring-dev1-succ6-r1: versioned same-batch grade
+    # evidence object forwarded verbatim into the producer write point.
+    # None means no formal-grade claim can be verified - the package keeps
+    # its original synthetic tier with the honest qualification record.
+    grade_evidence: Any = None
 
 
 @dataclass(frozen=True)
@@ -188,6 +193,7 @@ class P11HistoryRunner:
                 ],
                 clock=b.clock or _utc_now,
                 panel_report_factory=b.panel_report_factory,
+                grade_evidence=b.grade_evidence,
             )
         except FactError:
             raise

@@ -471,6 +471,7 @@ def run_daily_advice_from_raw(
     account_disposition: str = "ok",
     shared_prereq_ok: bool = True,
     shared_prereq_reason: str | None = None,
+    grade_evidence: Mapping[str, Any] | None = None,
     # H1: per-security history-gate receipts from the p11.raw-history-input.v1
     # adapter (observe-only; thresholds stay in the scan/panel/row_number).
     history_receipts: Sequence[Mapping[str, Any]] | None = None,
@@ -867,6 +868,7 @@ def run_daily_advice_from_raw(
         account_disposition=account_disposition,
         shared_prereq_ok=shared_prereq_ok,
         shared_prereq_reason=shared_prereq_reason,
+        grade_evidence=grade_evidence,
         history_receipts=history_receipts,
         consumption_evidence=consumption_evidence,
         replay_context=numeric_context,

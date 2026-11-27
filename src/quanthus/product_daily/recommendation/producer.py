@@ -15,6 +15,8 @@ responsibilities and are not granted by anything here.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import hashlib
 import json
 import subprocess
@@ -660,7 +662,23 @@ class DailyAdviceProducer:
         empty_reason: str | None,
         per_member_clock: tuple[tuple[str, str], ...],
         signals: tuple[CandidateSignal | HeldSignal, ...] = (),
+        account: AccountFactsView | None = None,
+        grade_evidence: Mapping[str, Any] | None = None,
+        replay_entry: bool = False,
     ) -> AuditBlock:
+        from quanthus.product_daily.recommendation.formal_grade import (
+            decide_grade,
+        )
+
+        grade, qualification = decide_grade(
+            evidence_mode=policy.evidence_mode,
+            grade_evidence=grade_evidence,
+            replay_entry=replay_entry,
+            facts=facts,
+            policy=policy,
+            evaluation_receipt=receipt,
+            account=account,
+        )
         return AuditBlock(
             producer_version=policy.producer_version,
             policy_id=policy.policy_id,
@@ -674,11 +692,8 @@ class DailyAdviceProducer:
             git_revision=git_revision,
             intake_receipt_id=facts.intake_receipt_id,
             evaluation_receipt=None if receipt is None else receipt.to_dict(),
-            evidence_grade=(
-                "TEST_ONLY_STRUCTURAL"
-                if policy.evidence_mode == "structural_fixture"
-                else "SYNTHETIC_FIXED_RUNNER"
-            ),
+            evidence_grade=grade,
+            grade_qualification=qualification,
             decision_evidence=tuple(
                 {"opportunity_id": item.opportunity_id, **_signal_evidence_payload(item)}
                 for item in signals
@@ -771,6 +786,7 @@ class DailyAdviceProducer:
         held_signals: tuple[HeldSignal, ...] = (),
         evaluation_receipt: CandidateEvaluationReceipt | None = None,
         replay_admission_clock: OctoberReplayAdmissionClock | None = None,
+        grade_evidence: Mapping[str, Any] | None = None,
     ) -> ProducerResult:
         diagnostics: list[dict[str, Any]] = []
         # A member's available_at is its per-member VERIFY instant (the
@@ -810,6 +826,7 @@ class DailyAdviceProducer:
                 per_member_clock=per_member_clock,
                 git_revision=git_revision,
                 replay_admission_clock=replay_admission_clock,
+                grade_evidence=grade_evidence,
             )
         except ProductDailyError as exc:
             # A contract-level refusal while building a decision (bad explanation, bogus
@@ -843,6 +860,7 @@ class DailyAdviceProducer:
         per_member_clock: tuple[tuple[str, str], ...],
         git_revision: str | None,
         replay_admission_clock: OctoberReplayAdmissionClock | None = None,
+        grade_evidence: Mapping[str, Any] | None = None,
     ) -> ProducerResult:
 
         # --- hard input gates, all fail closed -----------------------------------------
@@ -1466,6 +1484,9 @@ class DailyAdviceProducer:
             empty_reason=(None if not ended_only else "no qualified entry candidate"),
             per_member_clock=per_member_clock,
             signals=(*candidates, *held_signals),
+            account=account,
+            grade_evidence=grade_evidence,
+            replay_entry=replay_admission_clock is not None,
         )
         decision_set = DecisionSet(
             source_id=facts.source_id,

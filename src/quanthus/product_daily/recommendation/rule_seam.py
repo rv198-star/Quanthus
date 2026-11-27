@@ -1256,6 +1256,11 @@ def run_daily_advice(
     # passed - the physical bound is taken from the signed
     # consumption_evidence.package_clock, not from the caller.
     replay_context: OctoberReplayContext | None = None,
+    # Round evidence-grade-wiring-dev1-succ6-r1: versioned same-batch grade
+    # evidence object (schema quanthus.p12.formal-grade-evidence.v1) assembled
+    # upstream by the formal runner.  Absent or unverifiable evidence never
+    # upgrades the package grade - see formal_grade.decide_grade.
+    grade_evidence: Mapping[str, Any] | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> RuleDayOutput:
     """Run domain evaluation and issue its receipt in one job, before package assembly.
@@ -1584,6 +1589,7 @@ def run_daily_advice(
         held_signals=held,
         evaluation_receipt=receipt,
         replay_admission_clock=replay_admission_clock,
+        grade_evidence=grade_evidence,
     )
     if seam.day_blocked:
         result = dataclasses.replace(

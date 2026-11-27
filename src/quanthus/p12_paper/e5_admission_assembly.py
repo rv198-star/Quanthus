@@ -158,6 +158,67 @@ def _read_receipt_bytes(dir_value: Any, pinned_shas: list[str]) -> dict[str, byt
     return out
 
 
+def _read_package_original_grade(ref: Any) -> dict[str, Any] | None:
+    """Round evidence-grade-wiring-dev1-succ6-r1 (S5): the E5 environment
+    grade can never ride the consumer wire - decision_loader re-serialization
+    carries no audit slot.  Its only truth source is the package/publish
+    originals chain, so the versioned optional package_original_ref input
+    pins the package original bytes by sha256 and the grade is read back
+    independently from those bytes.  Missing or mismatched bytes are
+    untrusted input, never a fallback to the declared slot."""
+    if ref is None:
+        return None
+    if not isinstance(ref, Mapping):
+        _fail("package_original_ref must be an object with path and sha256")
+    path_value = ref.get("path")
+    sha_value = ref.get("sha256")
+    if not isinstance(path_value, str) or not path_value:
+        _fail("package_original_ref.path missing")
+    if not isinstance(sha_value, str) or not sha_value:
+        _fail("package_original_ref.sha256 missing")
+    try:
+        raw_bytes = Path(path_value).read_bytes()
+    except OSError as exc:
+        _fail(f"package original unreadable: {exc}")
+    import hashlib
+
+    actual = hashlib.sha256(raw_bytes).hexdigest()
+    expected = sha_value.split(":", 1)[-1]
+    if actual != expected:
+        _fail(
+            "package original sha256 mismatch: declared " + expected
+            + " actual " + actual
+        )
+    try:
+        document = json.loads(raw_bytes)
+    except ValueError as exc:
+        _fail(f"package original is not valid json: {exc}")
+    if not isinstance(document, dict):
+        _fail("package original must be a json object")
+    grades = set()
+    sets = document.get("decision_sets")
+    if isinstance(sets, list):
+        for item in sets:
+            if isinstance(item, dict):
+                audit = item.get("audit")
+                if isinstance(audit, dict) and isinstance(audit.get("evidence_grade"), str):
+                    grades.add(audit["evidence_grade"])
+    if not grades and isinstance(document.get("audit"), dict):
+        grade = document["audit"].get("evidence_grade")
+        if isinstance(grade, str):
+            grades.add(grade)
+    if len(grades) != 1:
+        _fail(
+            "package original must carry exactly one audit evidence grade; "
+            "found " + str(sorted(grades))
+        )
+    return {
+        "grade": next(iter(grades)),
+        "path": path_value,
+        "sha256": "sha256:" + actual,
+    }
+
+
 def read_admission_inputs(config: Mapping[str, Any]) -> dict[str, Any]:
     """Read and validate every declared input.  Any defect raises
     AdmissionInputError - an untrusted input never produces a gate."""
@@ -173,6 +234,17 @@ def read_admission_inputs(config: Mapping[str, Any]) -> dict[str, Any]:
     manifest_id = config.get("manifest_id")
     if not isinstance(manifest_id, str) or not manifest_id:
         _fail("manifest_id missing from the declared config")
+    issuance = dict(config.get("issuance_digests") or {})
+    original_grade = _read_package_original_grade(config.get("package_original_ref"))
+    if original_grade is not None:
+        declared_grade = issuance.get("evidence_grade")
+        if declared_grade is not None and declared_grade != original_grade["grade"]:
+            _fail(
+                "declared issuance evidence_grade " + str(declared_grade)
+                + " contradicts the independently read package original grade "
+                + original_grade["grade"] + "; a declared slot never overrides "
+                "the original chain"
+            )
     return {
         "registry_records": records,
         "receipt_bytes_by_sha": receipt_bytes,
@@ -182,7 +254,8 @@ def read_admission_inputs(config: Mapping[str, Any]) -> dict[str, Any]:
         "project_root": config.get("project_root"),
         "purpose_mode": config.get("purpose_mode", "formal_daily"),
         "permitted_account_use": config.get("permitted_account_use", "personal_simulation"),
-        "issuance_digests": dict(config.get("issuance_digests") or {}),
+        "issuance_digests": issuance,
+        "package_original_grade": original_grade,
     }
 
 
@@ -248,6 +321,17 @@ def build_admission_environment(
         value = inputs["issuance_digests"].get(key)
         if value is not None:
             env[key] = value
+    original_grade = inputs.get("package_original_grade")
+    if original_grade is not None:
+        # The environment grade binds the independently read package original,
+        # never the declared issuance slot - S5: the grade truth source is the
+        # producer-side original chain because the consumer wire carries no
+        # audit slot.  The source is recorded so the comparison evidence can
+        # distinguish original-readback from declared input.
+        env["evidence_grade"] = original_grade["grade"]
+        env["evidence_grade_source"] = "package_original_readback"
+    elif inputs["issuance_digests"].get("evidence_grade") is not None:
+        env["evidence_grade_source"] = "declared_issuance_slot"
     env["purpose_mode"] = inputs["purpose_mode"]
     env["permitted_account_use"] = inputs["permitted_account_use"]
     env["action"] = action

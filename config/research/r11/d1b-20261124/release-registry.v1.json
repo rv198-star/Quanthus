@@ -8,7 +8,8 @@
       "policy_version": "1.0.0",
       "evidence_grades": [
         "SYNTHETIC_FIXED_RUNNER",
-        "TEST_ONLY_STRUCTURAL"
+        "TEST_ONLY_STRUCTURAL",
+        "FORMAL_DAILY_SAME_BATCH_V1"
       ]
     },
     {

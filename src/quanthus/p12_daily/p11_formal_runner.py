@@ -551,6 +551,25 @@ class P11FormalProductionRunner:
             trend_config=assets.trend_config,
             trend_spec=assets.trend_spec,
         )
+        # Round evidence-grade-wiring-dev1-succ6-r1: the versioned same-batch
+        # grade evidence object is projected strictly from THIS run own facts,
+        # injection-bound intake clocks and run identity - never from any
+        # caller-declared value.  The write point inside the producer decides
+        # the grade by facet verification against these objects themselves;
+        # absent or refused evidence keeps the original tier recorded honestly.
+        # The paper ledger namespace in this lineage is the local-paper:v1
+        # store binding (daily_job._account_facts); no other ledger identity
+        # exists in this tree.
+        from quanthus.product_daily.recommendation.formal_grade import (
+            build_grade_evidence,
+        )
+
+        grade_evidence = build_grade_evidence(
+            facts=objects["facts"],
+            account=objects["account"],
+            ledger_namespace="local-paper:v1",
+            run_id=request.run_id or "",
+        )
         bindings = P11Bindings(
             runner=assets.runner,
             resources=resources,
@@ -558,6 +577,7 @@ class P11FormalProductionRunner:
             policy=objects["policy"],
             account=objects["account"],
             card=assets.card,
+            grade_evidence=grade_evidence,
             split_policy=objects["split_policy"],
             source_policy=objects["source_policy"],
             snapshot_id=objects["snapshot_id"],

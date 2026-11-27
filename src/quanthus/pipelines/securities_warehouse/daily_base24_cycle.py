@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from quanthus.p10_daily_sidecar_publisher import publish_sidecar_if_configured
+
 from .base22 import canonical, file_sha
 from .base22_sources import disjoint_output, physical_path
 from .daily_base24 import build, verify
@@ -409,6 +411,10 @@ def publish(config: dict[str, Any], value: dict[str, Any]) -> None:
                         },
                     },
                 )
+        # The optional P10 sidecar is strictly downstream of the established Core
+        # publication. It owns its own isolated outcome receipt, atomic recovery and
+        # failure diagnostics; its errors are scoped to the new use by the adapter.
+        publish_sidecar_if_configured(config, value)
 
 
 def assemble(

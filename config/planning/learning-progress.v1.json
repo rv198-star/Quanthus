@@ -17044,6 +17044,68 @@
         "CLOSEOUT",
         "TRACE"
       ]
+    },
+    {
+      "id": "CP-726-20261126T125909583825Z",
+      "recorded_at": "2026-11-26T12:59:09.583825+00:00",
+      "actor": "p10-sidecar-repair-r2-01a21281",
+      "work_item": "P10-DATA-P12-DAILY-001",
+      "outcome": "no_module_change",
+      "summary": "按总策划R2裁定在当前主线合并#729/#742工程历史：源分支五条#726 checkpoint对象保留在49e固定Git账本，合入候选9a4742c5/5f95f216保留原父链；本记录只做当前主线核对，不搬运旧时间记录。",
+      "evidence": [
+        {
+          "id": "P10-726-SOURCE-LEDGER-49E",
+          "kind": "assessment",
+          "location": "git",
+          "revision": "49e598eba34a96907b7da09d062c365575aacef0",
+          "path": "config/planning/learning-progress.v1.json",
+          "sha256": "8f5f80fc0eae0d26326c482b97aa0e6ca525a11b9228af5cedad0f32f9e5587a",
+          "claim_ceiling": "保全五条原#726 checkpoint对象及其源分支顺序；不代表它们逐条进入当前主线账本。"
+        },
+        {
+          "id": "P12-726-LIBRARY-RULING",
+          "kind": "assessment",
+          "location": "external_receipt",
+          "uri": "/Users/william/Projects/Github/Quanthus/artifacts/p12/experience-20261120/coordination/handoffs/20261126-dispatch-recovery/726-LIBRARY-RECONCILIATION-RULING.json",
+          "sha256": "f1cadf6d7373c041d486126dc99c40bfd1499c1af51fdf426e8fe7c537030ec7",
+          "verification": "recorded_not_reopened_by_ci",
+          "claim_ceiling": "总策划采纳以一条真实当前时钟记录引用固定Git原件的有限恢复路径；非业务用途验收。"
+        },
+        {
+          "id": "P10-726-LOCAL-AUTHORITY",
+          "kind": "authority",
+          "location": "external_receipt",
+          "uri": "/Users/william/Projects/Github/Quanthus/artifacts/p12/experience-20261120/coordination/handoffs/20261126-dispatch-recovery/726-P10-OWNER-LOCAL-IMPLEMENTATION-AUTHORITY.json",
+          "sha256": "9febbe214014ccaf6768319d3e5256bda162ee051dab5a09097e6594575c8adb",
+          "verification": "recorded_not_reopened_by_ci",
+          "claim_ceiling": "授权本机库恢复候选和后续default-off发布器候选的边界；不授予部署、真实发布或消费者采用。"
+        },
+        {
+          "id": "P11-49E-ENGINEERING-ACCEPTANCE",
+          "kind": "acceptance",
+          "location": "external_receipt",
+          "uri": "/Users/william/Documents/Codex/2026-11-24/quanthus-p11-rule-release/P10-49E-ENGINEERING-ACCEPTANCE.json",
+          "sha256": "3558526ba490f6690601e83590e4684b345e59de493d45c9fa648f21e576c77c",
+          "verification": "recorded_not_reopened_by_ci",
+          "claim_ceiling": "49e既有工程验收身份；source qualification、publisher runtime和consumer adoption仍按各自合同关闭。"
+        }
+      ],
+      "updates": [],
+      "no_change_reason": "本轮是同一DATA工程线的库合入依赖恢复；只核对原Git证据、固定父链和当前主线记账合法性，不改变DATA工程、研究质量、用途价值或使用资格结论。源资格、发布器实装、真实发布和消费者采用仍待各自独立验收。",
+      "issue_observations": [
+        {
+          "work_item": "P10-DATA-P12-DAILY-001",
+          "number": 726,
+          "title": "[P10-DATA-P12-DAILY-001] 固定日线供给的发布、可见时点与修订撤回合同",
+          "state": "open",
+          "state_reason": null,
+          "updated_at": "2026-11-25T06:51:05Z",
+          "body_sha256": "0a3fba23c3e36bf6f206d912995fe25b0c230c9529613b6770feedacca1c5f94"
+        }
+      ],
+      "reviewed_modules": [
+        "DATA"
+      ]
     }
   ],
   "history_imports": [

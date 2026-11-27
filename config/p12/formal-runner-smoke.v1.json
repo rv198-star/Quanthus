@@ -1,0 +1,27 @@
+{
+ "schema_version": "quanthus.p12.formal-runner-config.v1",
+ "purpose": "Versioned admission declaration for the production_daily formal P11 runner seam (round formal-runner-wiring-dev1-succ6-r1, #8791 preparation). Default-off: the CLI only walks this seam when --runner p11-formal-history AND this exact declaration are both passed explicitly. It does not enable any deployment, timer, real market input or E5 signing; it binds the local controlled smoke chain. input_identity is the declared consumer-facing identity of the consumed input products (the values ride the signed binding digest, not a claim about P10 internals).",
+ "runner": "p11-formal-history",
+ "runner_id": "p11.formal-production-runner",
+ "account_mode": "simulation",
+ "repo_root": null,
+ "release_manifest_id": "p11-d1b-fixed-rule-20261124-v2",
+ "anchor_mode": "strict",
+ "history_start": "2026-01-01",
+ "policy": {
+  "policy_id": "p11-d1b",
+  "version": "1.0.0",
+  "producer_id": "p11.fixed-rule-day",
+  "producer_version": "1.1.0"
+ },
+ "decision_cutoff_time": "22:30",
+ "window_rule": "next_session_full_session",
+ "window_ref": "forward-day-1",
+ "input_identity": {
+  "source_id": "p10-daily-core-base24",
+  "source_version": "daily-core-v1",
+  "calendar_version": "forward-calendar-v1",
+  "price_basis": "none"
+ },
+ "harness_output_dir": null
+}

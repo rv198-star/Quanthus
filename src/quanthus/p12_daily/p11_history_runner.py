@@ -55,6 +55,13 @@ class P11Bindings:
     # resolved session is named on the receipt membership_proof.  The P12
     # replay fixes this mode for the October acceptance run.
     anchor_mode: str = "equivalent_day"
+    # Optional same-run panel seam (round formal-runner-wiring-dev1-succ6-r1):
+    # forwarded verbatim to run_daily_advice_from_history; the factory is
+    # invoked inside the P11 job with THIS run's computed features_by_security
+    # and its report rebinds resources.panel_report before the receipt is cut.
+    # None keeps the historical replay-compatible call shape - the supplied
+    # resources.panel_report is then used unchanged.
+    panel_report_factory: Callable[[Any], Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +140,7 @@ class P11HistoryRunner:
                     p.security_code for p in (request.pending_securities or ())
                 ],
                 clock=b.clock or _utc_now,
+                panel_report_factory=b.panel_report_factory,
             )
         except FactError:
             raise
@@ -141,9 +149,9 @@ class P11HistoryRunner:
                 HISTORY_INPUTS_UNAVAILABLE,
                 "P11 history run failed: " + repr(exc),
             ) from exc
-        return self._project(output)
+        return self._project(output, snapshot=request.snapshot)
 
-    def _project(self, output: Any) -> RunnerOutput:
+    def _project(self, output: Any, *, snapshot: Any = None) -> RunnerOutput:
         from quanthus.p12_daily.decision_loader import (
             load_decision_set,
             load_decision_set_dict,
@@ -153,6 +161,26 @@ class P11HistoryRunner:
         publishable = bool(getattr(result, "publishable", False))
         package = getattr(result, "package", None)
         source_closure = getattr(output, "source_closure", None)
+        # Same-run two-identity binding (the e1_replay precedent): P11's
+        # source_closure is a producer-SIGNED object whose digest the
+        # evaluation receipt binds, so P12 never rewrites it.  This run's
+        # daily-core identity rides in a SEPARATE wrapper field p12_core so
+        # the publish gate verifies BOTH the untouched P11 closure (digest
+        # recompute) AND the P12 core manifest this run actually qualified.
+        # A runner invoked without a snapshot (unit/integration seams) keeps
+        # the flat producer closure unchanged.
+        if isinstance(source_closure, dict) and snapshot is not None:
+            p11_closure = dict(source_closure)
+            source_closure = dict(p11_closure)
+            source_closure["p11_closure"] = p11_closure
+            source_closure["p12_core"] = {
+                "package_id": getattr(snapshot, "package_id", None),
+                "core_manifest_sha256": getattr(snapshot, "core_manifest_sha256", None),
+                "index_sha256": getattr(snapshot, "index_sha256", None),
+                "base_manifest_sha256": getattr(snapshot, "base_manifest_sha256", None),
+                "content_digest": getattr(snapshot, "content_digest", None),
+                "row_counts": dict(getattr(snapshot, "row_counts", {}) or {}),
+            }
         held_signals = tuple(getattr(output, "held_signals", ()) or ())
         receipt = getattr(output, "receipt", None)
         if package is None or not publishable:

@@ -2429,6 +2429,16 @@ def main(argv: list[str] | None = None) -> int:
         help="optional P10 daily consumer sidecar record for this run",
     )
     parser.add_argument(
+        "--formal-runner-config",
+        type=Path,
+        default=None,
+        help="versioned formal-runner declaration (config/p12/"
+        "formal-runner-smoke.v1.json shape); REQUIRED when --runner "
+        "p11-formal-history is declared, and the only admission to the "
+        "formal P11 chain - an absent or malformed file refuses the run "
+        "before it starts (round formal-runner-wiring-dev1-succ6-r1)",
+    )
+    parser.add_argument(
         "--sidecar-root",
         type=Path,
         default=(
@@ -2542,7 +2552,37 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(record, ensure_ascii=False, indent=2))
         return 0
 
-    runner = _load_runner(args.runner, args.candidates)
+    # Round formal-runner-wiring-dev1-succ6-r1: p11-formal-history is admitted
+    # ONLY through an explicit versioned --formal-runner-config declaration.
+    # Unknown specs keep the original RULE_VERSION_REJECTED refusal verbatim;
+    # the formal runner itself assembles AFTER the H1 injection below so its
+    # bindings can carry the injection evidence, still before run_daily (and
+    # hence before runner.run) consumes any run facts.  When the config is
+    # undeclared the spec is not admitted at all - no environment variable or
+    # other ambient channel can enable it.
+    formal_config = None
+    if args.runner == "p11-formal-history":
+        from quanthus.p12_daily.p11_formal_runner import (
+            load_formal_runner_config,
+        )
+
+        if args.formal_runner_config is None:
+            raise FactError(
+                "RULE_VERSION_REJECTED",
+                "rule runner 'p11-formal-history' requires an explicit "
+                "--formal-runner-config declaration; the formal P11 chain "
+                "is never enabled without its versioned config",
+            )
+        if args.account_mode != "simulation":
+            raise FactError(
+                "RULE_VERSION_REJECTED",
+                "the formal P11 chain runs under account mode simulation; "
+                "--account-mode " + repr(args.account_mode) + " is refused",
+            )
+        formal_config = load_formal_runner_config(args.formal_runner_config)
+        runner = None
+    else:
+        runner = _load_runner(args.runner, args.candidates)
     # Round h1-sidecar-wiring-dev1-succ6-r1: the H1 injection runs at the
     # run point, before run_daily.  A successful read passes the envelope
     # verbatim; any failure keeps raw_history absent so run_daily blocks
@@ -2585,6 +2625,19 @@ def main(argv: list[str] | None = None) -> int:
                 + str(injection.get("error")),
                 file=sys.stderr,
             )
+    # Formal runner assembly: after the H1 injection completes, before the
+    # run (hence before runner.run).  The injection evidence rides the
+    # assembly so the facts view's intake clocks bind the real read; when no
+    # injection was attempted (raw_history_root unset) the evidence stays
+    # absent and the run blocks at history_inputs_unavailable inside run().
+    if formal_config is not None:
+        from quanthus.p12_daily.p11_formal_runner import assemble_formal_runner
+
+        runner = assemble_formal_runner(
+            formal_config,
+            injection_evidence=input_evidence,
+            account_id=args.account,
+        )
     receipt = run_daily(
         state_dir=args.state_dir,
         job_root=args.job_root,

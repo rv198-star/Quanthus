@@ -423,3 +423,54 @@ def test_identical_repeated_failures_also_all_preserved(tmp_path):
             perform_witness_read(cfg, now=frozen_clock)
     failures = sorted(custody.rglob("witness-failure*.json"))
     assert len(failures) == 2
+
+
+# ---------------------------------------------------------------------------
+# rework round 2 g5-witness-rework2-dev1-succ6-r1: G5W-R1 write boundary
+# ---------------------------------------------------------------------------
+
+
+def test_core_chain_custody_refusal_writes_zero_files(tmp_path):
+    # G5W-R1 audit probe reproduction: custody nested inside the resolved
+    # core chain is refused in phase two - and the refusal must write ZERO
+    # files under the just-refused root (writing the failure artifact there
+    # would violate the very isolation the refusal protects).
+    core, job_root, custody = _fixture(tmp_path)
+    evil = core / "nested-custody"
+    cfg = _config(job_root, evil)
+    cfg["p10_writable_ancestors"] = ["/some/unrelated/ods-root"]
+    with pytest.raises(WitnessError, match="WITNESS_CUSTODY_UNDER_P10_WRITABLE"):
+        perform_witness_read(cfg, now=_clock_factory())
+    assert not evil.exists(), list(evil.rglob("*")) if evil.exists() else ""
+
+
+def test_core_run_parent_custody_refusal_writes_zero_files(tmp_path):
+    core, job_root, custody = _fixture(tmp_path)
+    evil = core.parent / "witness-custody"
+    cfg = _config(job_root, evil)
+    cfg["p10_writable_ancestors"] = ["/some/unrelated/ods-root"]
+    with pytest.raises(WitnessError, match="WITNESS_CUSTODY_UNDER_P10_WRITABLE"):
+        perform_witness_read(cfg, now=_clock_factory())
+    assert not evil.exists()
+
+
+def test_job_nested_refusal_zero_writes_phase_parity(tmp_path):
+    # phase one behaves the same: the audit's control case stays zero-write
+    core, job_root, custody = _fixture(tmp_path)
+    evil = job_root / "nested-custody"
+    cfg = _config(job_root, evil)
+    with pytest.raises(WitnessError, match="WITNESS_CUSTODY_UNDER_P10_WRITABLE"):
+        perform_witness_read(cfg, now=_clock_factory())
+    assert not evil.exists()
+
+
+def test_valid_custody_ordinary_failure_still_preserved(tmp_path):
+    # no overcorrection: an ordinary read failure inside VALID custody keeps
+    # the full preserved-artifact channel
+    core, job_root, custody = _fixture(tmp_path)
+    cfg = _config(job_root, custody)
+    cfg["market_date"] = "2026-11-25"
+    with pytest.raises(WitnessError, match="WITNESS_COMMIT_ENTRY_MISSING"):
+        perform_witness_read(cfg, now=_clock_factory())
+    failures = list(custody.rglob("witness-failure*.json"))
+    assert len(failures) == 1

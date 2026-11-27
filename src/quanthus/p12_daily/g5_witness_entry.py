@@ -322,8 +322,21 @@ def perform_witness_read(
     # three artifact kinds write through collision-proof preservation -
     # identical bytes replay as a no-op, differing content lands additively
     # and never overwrites a prior artifact.
+    #
+    # G5W-R1 (rework round 2): a custody-validation failure NEVER enters the
+    # in-custody failure-artifact channel.  The custody root was just refused
+    # as P10-writable, so writing the failure artifact there would violate
+    # the isolation the refusal exists to protect - the failure raises
+    # directly with zero writes, uniformly across both validation phases.
     run_dir = custody / day / f"read-{started.strftime('%Y%m%dT%H%M%S%f')}"
     if failure is not None:
+        if failure["failure_reason"].startswith("WITNESS_CUSTODY_"):
+            if failure_source is not None:
+                raise failure_source
+            raise WitnessError(
+                failure["failure_reason"]
+                + " (custody refusal: zero writes anywhere, no artifact channel)"
+            )
         failure_path, _w = _atomic_write_preserve(
             run_dir / "witness-failure.json", _canonical(failure), dedupe=False
         )

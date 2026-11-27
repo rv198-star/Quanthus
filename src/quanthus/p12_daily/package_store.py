@@ -423,6 +423,35 @@ class DailyPackageStore:
             raise FactError("INVALID_PACKAGE", "run receipt schema differs")
         run_id = str(receipt["run_id"])
         path = self._runs / (f"{run_id}.json")
+        # Collision-free attempt receipts (724-REPLAY-RERUN ruling): a run
+        # receipt is never overwritten.  Identical content under the same id
+        # is an idempotent no-op; different content would destroy the first
+        # attempt's evidence, so it is refused fail-closed - callers derive
+        # a unique run id upfront (run_daily does this before any write).
+        if path.is_file():
+            try:
+                existing = _read_json(path)
+            except FactError:
+                existing = None
+            if existing == receipt:
+                return path
+            # The finalize() error-annotation rewrite is the single
+            # admitted overwrite: identical content except for the
+            # consumer_evidence_output annotation the same write tail
+            # appends once.  Anything else is a destroyed-attempt
+            # overwrite and stays refused.
+            strip = lambda doc: {
+                k: v for k, v in (doc or {}).items()
+                if k != "consumer_evidence_output"
+            }
+            if isinstance(existing, dict) and strip(existing) == strip(receipt):
+                _write_atomic(path, receipt)
+                return path
+            raise FactError(
+                "RUN_RECEIPT_COLLISION",
+                "a different run receipt already exists under run_id "
+                + run_id + "; independent attempts must carry distinct ids",
+            )
         _write_atomic(path, receipt)
         return path
     def write_day_receipt(self, *, run_id: str, payload: dict) -> dict:

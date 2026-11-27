@@ -118,6 +118,32 @@ def _run_id(now: datetime) -> str:
     return now.astimezone(EXCHANGE_TZ).strftime("%Y%m%dT%H%M%S%f%z")
 
 
+def _unique_run_id_in(store, receipt: dict) -> None:
+    """Derive a collision-free run_id inside the store (724-REPLAY-RERUN).
+
+    Independent attempts at the same logical instant must each keep their
+    own receipt; the second never overwrites the first.  The derivation is
+    recorded on the receipt so the identity chain stays auditable.
+    """
+    base = str(receipt["run_id"])
+    candidate = base
+    suffix = 1
+    while (store._runs / (candidate + ".json")).is_file():
+        suffix += 1
+        candidate = base + "-r" + str(suffix)
+    if candidate != base:
+        receipt["run_id"] = candidate
+        receipt["run_id_collision_derived"] = {
+            "base_run_id": base,
+            "derived_run_id": candidate,
+            "note": (
+                "an earlier attempt already holds a receipt under the base"
+                " clock-derived id; this independent attempt keeps its own"
+                " receipt under the derived id - never an overwrite"
+            ),
+        }
+
+
 def _trusted_producer_ids(config_path: Path, account_mode: str) -> tuple[str, ...]:
     '''Trusted rule-producer ids bound to this account mode (issue #719 seam).
 
@@ -683,6 +709,7 @@ def write_input_blocked_receipt(
         },
         "elapsed_ms": 0,
     }
+    _unique_run_id_in(DailyPackageStore(state_dir), receipt)
     run_path = DailyPackageStore(state_dir).write_run(receipt)
     if evidence_dir is not None:
         try:
@@ -816,6 +843,7 @@ def run_daily(
             receipt["input_evidence"] = input_evidence
         run_path = None
         with contextlib.suppress(Exception):  # nothing left to persist
+            _unique_run_id_in(DailyPackageStore(state_dir), receipt)
             run_path = DailyPackageStore(state_dir).write_run(receipt)
         # Task #726: the failed run still emits its evidence record when an
         # evidence dir is bound - best-effort only; a missing receipt never
@@ -878,6 +906,14 @@ def _run_daily_inner(
         "status": STATUS_FAILED,
         "runtime_environment": _runtime_environment(),
     }
+    # Collision-free attempt identity (724-REPLAY-RERUN ruling,
+    # engineering carrier): run_id derives from the wall clock, so two
+    # independent attempts at the same logical instant would collide and
+    # the second receipt would overwrite the first.  Derive a unique
+    # suffix upfront - BEFORE any day-receipt binding or finalize write -
+    # so every independent attempt keeps its own receipt and every
+    # downstream reference binds the final id.
+    _unique_run_id_in(store, receipt)
     # Product directive 2026-11-25: whatever status this run lands, the
     # receipt carries the SAME input evidence the entry bound for this
     # attempt - the materialized-envelope digest, or the verified entry
@@ -1584,6 +1620,160 @@ def _run_daily_inner(
         # what it actually read, never a file mtime as a publish time.
         receipt["consumer_receipt"] = None
         receipt["source_published_at"] = None
+
+    # R3 same-day rerun reuse (product ruling 724-REPLAY-RERUN): before
+    # re-executing the rule chain, verify the SAME qualified input closure
+    # (market date + core manifest sha + account + runner identity + mode)
+    # already has a completed, readable published package visible at this
+    # use moment.  When it does, this attempt writes its own distinct
+    # ALREADY_PUBLISHED receipt binding the ORIGINAL package verbatim -
+    # original sha, version, published_at and producing run - and never
+    # rewrites the package or recomputes its published_at.  A mismatched
+    # input closure keeps the publish-layer PACKAGE_EXISTS_DIFFERS
+    # fail-closed; a corrupt or unverifiable package blocks reuse with a
+    # named reason rather than reusing unreadable evidence.
+    existing_pkg = store.package_for(market_date)
+    if existing_pkg is not None:
+        reuse_block_reason = None
+        pkg_runner = (
+            (existing_pkg.runner or {})
+            if isinstance(existing_pkg.runner, dict)
+            else {}
+        )
+        # Account/ledger identity carrier (R3 ruling): the decision_set wire
+        # shape deliberately carries no mode field (the loader never trusts
+        # a wire mode), so the account binding is verified through the
+        # PRODUCING run receipt - the synthetic runtime binds account_id to
+        # its mode, and a reuse for the same account+mode must find the
+        # publication's own producing receipt with the SAME account id.
+        # Absent or mismatched provenance refuses reuse fail-closed.
+        producing_run = None
+        producing_account = None
+        producing_package_block = None
+        for candidate in reversed(store.runs()):
+            if (
+                str(candidate.get("market_date")) == market_date.isoformat()
+                and str((candidate.get("package") or {}).get("file_sha256") or "")
+                == existing_pkg.file_sha256
+                and str(candidate.get("status")) == "PUBLISHED"
+            ):
+                producing_run = candidate.get("run_id")
+                producing_account = candidate.get("account_id")
+                producing_package_block = candidate.get("package")
+                break
+        closure_match = (
+            str((existing_pkg.input_evidence or {}).get("manifest_sha256") or "")
+            == str(snapshot.core_manifest_sha256)
+            and str((existing_pkg.input_evidence or {}).get("market_date") or "")
+            == market_date.isoformat()
+            and pkg_runner.get("ref_id") == runner.runner_ref.ref_id
+            and str(pkg_runner.get("version")) == str(runner.runner_ref.version)
+            and producing_run is not None
+            and str(producing_account or "") == str(account_id)
+        )
+        visible = (
+            existing_pkg.published_at is not None
+            and existing_pkg.published_at <= moment
+        )
+        if existing_pkg.retracted:
+            reuse_block_reason = (
+                "existing package is retracted; a retracted publication is"
+                " not a qualified publication for reuse - the retraction"
+                " chain stays traceable and the original bytes are never"
+                " overwritten"
+            )
+        elif producing_run is None:
+            reuse_block_reason = (
+                "no producing PUBLISHED run receipt binds this package's"
+                " digest; provenance is unverifiable and reuse is refused"
+                " fail-closed"
+            )
+        elif closure_match and visible:
+            pkg_path = store.package_path(market_date)
+            try:
+                import hashlib as _hl2
+                recomputed = "sha256:" + _hl2.sha256(pkg_path.read_bytes()).hexdigest()
+            except OSError:
+                recomputed = None
+            registry = store.publisher_registry()
+            source_id = str((existing_pkg.decision_set or {}).get("source_id") or "")
+            registered = registry.get((source_id, market_date.isoformat())) or registry.get((source_id, "*"))
+            if (
+                recomputed is None
+                or recomputed != existing_pkg.file_sha256
+                or registered != existing_pkg.file_sha256
+            ):
+                reuse_block_reason = (
+                    "existing package fails integrity/provenance verification "
+                    "(recomputed or registry digest mismatch); reuse refused fail-closed"
+                )
+            else:
+                receipt["status"] = STATUS_ALREADY_PUBLISHED
+                # Return the publication original verbatim (R3): the
+                # package block is inherited whole from the producing run
+                # receipt - same id, digest, counts and admission
+                # disposition the original publication carried - plus
+                # this attempt's reuse annotations.  Nothing about the
+                # original package is recomputed or rewritten.
+                original_block = (
+                    dict(producing_package_block)
+                    if isinstance(producing_package_block, dict)
+                    else {"package_id": existing_pkg.package_id}
+                )
+                original_block["file_sha256"] = existing_pkg.file_sha256
+                original_block["published_at"] = existing_pkg.published_at.isoformat()
+                original_block["producing_run_id"] = producing_run
+                original_block["reused_original"] = True
+                receipt["package"] = original_block
+                receipt["rerun_reuse"] = {
+                    "rule": "R3 consume-level reuse",
+                    "closure": {
+                        "market_date": market_date.isoformat(),
+                        "core_manifest_sha256": snapshot.core_manifest_sha256,
+                        "account_id": account_id,
+                        "producing_account_id": producing_account,
+                        "runner_ref": runner.runner_ref.ref_id,
+                        "runner_version": str(runner.runner_ref.version),
+                        "mode": account_mode,
+                        "visible_at_moment": True,
+                    },
+                    "original_package": {
+                        "package_id": existing_pkg.package_id,
+                        "file_sha256": existing_pkg.file_sha256,
+                        "published_at": existing_pkg.published_at.isoformat(),
+                        "producing_run_id": producing_run,
+                    },
+                    "attempt_clock": moment.isoformat(),
+                    "ledger_snapshot_digest": ledger_snapshot_digest,
+                }
+                receipt["published_at"] = moment.isoformat()
+                receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+                finalize()
+                return receipt
+        elif closure_match and not visible:
+            reuse_block_reason = (
+                "existing package not yet visible at this use moment "
+                "(published_at after the attempt clock); reuse refused fail-closed"
+            )
+        if reuse_block_reason is not None:
+            t = stage("rerun_reuse", t, result="blocked", reason=reuse_block_reason)
+            _blocked_receipt(
+                receipt,
+                InputBlock(
+                    reason_code="INPUT_UNAVAILABLE",
+                    detail="R3 reuse verification failed: " + reuse_block_reason,
+                    checked_at=moment,
+                    expected_market_date=market_date,
+                    observed_market_date=snapshot.market_date,
+                ),
+                market_date=market_date,
+                missing_members=["published_package"],
+            )
+            receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            finalize()
+            return receipt
+        # Closure mismatch: do NOT reuse; the publish layer keeps its named
+        # PACKAGE_EXISTS_DIFFERS fail-closed when the decision set differs.
 
     try:
         output: RunnerOutput = runner.run(

@@ -1345,6 +1345,17 @@ class P12DesktopApplication:
                 return
             snapshot = self._facts.snapshot(self._context)
             package = self._publish(decisions, snapshot.history)
+            # Version-chain plan registration (round plan-registration-fix):
+            # the authoritative current package's entry plans enter the
+            # execution surface as READY rows at the first authoritative
+            # read after the package becomes visible - never the physical
+            # wall-clock publish instant.  Registration is idempotent per
+            # plan id (INSERT OR IGNORE inside the facts port): re-reading
+            # the same publication never rebuilds, superseded packages keep
+            # their plans' own windows and terminal receipts untouched.
+            register = getattr(self._facts, "register_plans", None)
+            if callable(register):
+                register(self._context, plan_ids(decisions))
             for plan in package.plans:
                 if plan.delta_qty > 0:
                     self._auto_reserve(plan.security_code)

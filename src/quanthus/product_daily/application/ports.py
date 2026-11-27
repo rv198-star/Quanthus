@@ -71,6 +71,10 @@ class SyntheticFactsPort(Protocol):
 
     def snapshot(self, context: SyntheticContext) -> AccountSnapshot: ...
 
+    def register_plans(
+        self, context: SyntheticContext, plan_ids: tuple[str, ...]
+    ) -> tuple[str, ...]: ...
+
     def funding_state(
         self, context: SyntheticContext
     ) -> tuple[FundingState, int] | None: ...

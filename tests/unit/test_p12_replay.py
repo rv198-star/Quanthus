@@ -67,6 +67,11 @@ class TestFillRule:
         assert match_limit("buy", Decimal("10.75"), self._bar()) == Decimal("10.40")
 
     def test_buy_no_fill_when_open_above_cap(self):
+        # The legacy open-only matcher keeps its frozen pin: a cap below
+        # the open never fills.  The written #724 section-4 rule (wired
+        # into the engine through match_limit_v4) DOES fill this case at
+        # the limit because low=10.00 <= 10.35 < open=10.40 - the v4
+        # contract is pinned in TestFillRuleV4 below.
         assert match_limit("buy", Decimal("10.35"), self._bar()) is None
 
     def test_sell_fills_at_open(self):
@@ -74,6 +79,100 @@ class TestFillRule:
 
     def test_sell_no_fill_when_open_below_floor(self):
         assert match_limit("sell", Decimal("10.50"), self._bar()) is None
+
+
+class TestFillRuleV4:
+    """#724 prep-sheet section 4 written fill rules (round
+    replay-scenarios-dev1-succ6-r1): open cross at the open, touch at the
+    limit under the declared day-touch assumption, one-way board
+    unfillable fail-closed, whole fills only."""
+
+    def _bar(self, low="10.00", high="10.80", open_="10.40", close="10.60"):
+        return DayBar(
+            security_code="600000",
+            trade_date=date(2026, 10, 20),
+            open=Decimal(open_),
+            high=Decimal(high),
+            low=Decimal(low),
+            close=Decimal(close),
+        )
+
+    def test_buy_open_cross_fills_at_open(self):
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+        m = match_limit_v4("buy", Decimal("10.75"), self._bar(), Decimal("10.30"))
+        assert m.fill_price == Decimal("10.40")
+        assert m.basis == "open" and m.touch_assumption is False
+
+    def test_buy_low_touch_fills_at_limit_with_assumption(self):
+        # Written rule: low <= L < open fills AT THE LIMIT (10.35), never
+        # at the open.  The legacy open-only pin refuses this same case -
+        # the before/after divergence is named in TestFillRule above.
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+        m = match_limit_v4("buy", Decimal("10.35"), self._bar(), Decimal("10.30"))
+        assert m.fill_price == Decimal("10.35")
+        assert m.basis == "limit_touch" and m.touch_assumption is True
+
+    def test_buy_no_touch_no_fill(self):
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+        m = match_limit_v4("buy", Decimal("9.95"), self._bar(), Decimal("10.30"))
+        assert m.fill_price is None and m.reason == "OPEN_BEYOND_LIMIT_NO_TOUCH"
+
+    def test_sell_open_cross_fills_at_open(self):
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+        m = match_limit_v4("sell", Decimal("10.30"), self._bar(), Decimal("10.30"))
+        assert m.fill_price == Decimal("10.40") and m.basis == "open"
+
+    def test_sell_high_touch_fills_at_limit_with_assumption(self):
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+        m = match_limit_v4("sell", Decimal("10.50"), self._bar(), Decimal("10.30"))
+        assert m.fill_price == Decimal("10.50")
+        assert m.basis == "limit_touch" and m.touch_assumption is True
+
+    def test_sell_no_touch_no_fill(self):
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+        m = match_limit_v4("sell", Decimal("10.85"), self._bar(), Decimal("10.30"))
+        assert m.fill_price is None and m.reason == "OPEN_BEYOND_LIMIT_NO_TOUCH"
+
+    def test_one_way_limit_up_board_unfillable(self):
+        # open=high=low=close at the +10% amplitude limit: nothing
+        # evidences a fill, fail-closed even when open would cross.
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+        board = self._bar(low="11.00", high="11.00", open_="11.00", close="11.00")
+        m = match_limit_v4("buy", Decimal("12.00"), board, Decimal("10.00"))
+        assert m.fill_price is None
+        assert m.reason == "ONE_WAY_LIMIT_BOARD_UNFILLABLE"
+        assert m.board_bar is True
+
+    def test_one_way_limit_down_board_unfillable_for_sell(self):
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+        board = self._bar(low="9.00", high="9.00", open_="9.00", close="9.00")
+        m = match_limit_v4("sell", Decimal("8.50"), board, Decimal("10.00"))
+        assert m.fill_price is None and m.board_bar is True
+
+    def test_flat_bar_off_limit_not_a_board(self):
+        # A quiet flat day away from the amplitude limit is not a board:
+        # the open cross rule decides fillability normally.
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+        flat = self._bar(low="10.20", high="10.20", open_="10.20", close="10.20")
+        m = match_limit_v4("buy", Decimal("10.50"), flat, Decimal("10.00"))
+        assert m.fill_price == Decimal("10.20") and m.basis == "open"
+
+    def test_flat_bar_missing_prev_close_indeterminate_fail_closed(self):
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+        flat = self._bar(low="10.20", high="10.20", open_="10.20", close="10.20")
+        m = match_limit_v4("buy", Decimal("10.50"), flat, None)
+        assert m.fill_price is None
+        assert m.reason == "ONE_WAY_LIMIT_BOARD_UNFILLABLE_INDETERMINATE_PREV_CLOSE"
 
 
 class TestQuotes:

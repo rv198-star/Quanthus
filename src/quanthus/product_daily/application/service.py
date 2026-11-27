@@ -133,6 +133,21 @@ class SyntheticFactService:
         """Projection and history from one committed state."""
         return self._port.snapshot(self._authorize(context))
 
+    def register_plans(
+        self, context: SyntheticContext, plan_ids: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        """Register newly published plan ids into the execution surface.
+
+        Version-chain registration (round plan-registration-fix): the
+        authoritative current package's entry plans enter the execution
+        surface as READY rows at the first authoritative read after the
+        package becomes visible.  Idempotent per plan id - re-reading the
+        same publication never rebuilds; superseded packages keep their
+        plans' own windows and terminal receipts untouched.  Returns the
+        ids newly inserted by THIS call.
+        """
+        return self._port.register_plans(self._authorize(context), tuple(plan_ids))
+
     def funding_state(
         self, context: SyntheticContext
     ) -> tuple[FundingState, int] | None:

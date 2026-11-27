@@ -1433,6 +1433,50 @@ class SQLiteSyntheticFactsAdapter:
                 raise
             return AccountSnapshot(projection, history)
 
+    def register_plans(
+        self, context: SyntheticContext, plan_ids: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        """Register newly published plan ids into the execution surface.
+
+        Version-chain registration (round plan-registration-fix-dev1-succ6):
+        when a qualified published package becomes the authoritative current
+        version, its entry plans enter the execution surface as READY rows.
+        Registration is keyed by plan_id - INSERT OR IGNORE makes re-reading
+        the same publication strictly idempotent (no rebuild; the original
+        based_on_revision and status survive).  Supersession stays passive
+        per the product ruling: plans of superseded packages are never
+        terminated here; an unconfirmed plan keeps its own window and
+        expires at its own bound deadline, and accepted orders, fills and
+        old receipts are untouched.  Returns the ids newly inserted by
+        THIS call so callers can evidence what actually changed.
+        """
+        inserted: list[str] = []
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                self._require_baseline(connection, context)
+                revision = self._projection(connection, context).revision
+                existing = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT plan_id FROM dependent_plans WHERE account_id=? AND mode=?",
+                        (context.account_id, context.mode),
+                    )
+                }
+                for identity in plan_ids:
+                    if identity in existing:
+                        continue
+                    connection.execute(
+                        "INSERT OR IGNORE INTO dependent_plans VALUES(?,?,?,?,?)",
+                        (context.account_id, context.mode, identity, revision, "READY"),
+                    )
+                    inserted.append(identity)
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+        return tuple(inserted)
+
     def bind_configuration(
         self, context: SyntheticContext, binding_digest: str, binding: dict[str, object]
     ) -> ConfigurationBinding:

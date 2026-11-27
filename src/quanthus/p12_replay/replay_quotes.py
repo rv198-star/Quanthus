@@ -1,14 +1,17 @@
 """Historical-daily-bar quote service for the replay desk (issue #748).
 
-Written fill rule (frozen in the issue body): a limit order placed before
-the T+1 session fills when the session's REAL 1d bar crosses it - a buy
-fills when the bar's low <= limit, a sell when the bar's high >= limit -
-at the recorded fill price (the limit itself when the market traded
-through it, so the buyer never pays above their cap).  ``open`` is exposed
-separately so a stricter rule can fill at the open when the open already
-crosses.  The service is session-scoped: each instance is built for ONE
-trading date, ``quote_time`` is that session's real 15:00 close, and
-``previous_close`` comes from the prior session's bar in the same slice.
+Fill rule authority: the written #724 replay-preparation section 4 rules
+(round replay-scenarios-dev1-succ6-r1) supersede the earlier open-only
+phase-1 matcher - open cross fills at the open, a buy low<=L<open or sell
+high>=L>open fills AT THE LIMIT under the declared day-touch engineering
+assumption, a one-way limit board (open=high=low=close at the amplitude
+limit) is unfillable fail-closed, fills are whole-only, and T+1 sellable
+plus fee 0.00 stay the ledger/paper account's own contracts.  The legacy
+``match_limit`` keeps its frozen open-only signature for archived callers;
+the engine fill path runs ``match_limit_v4``.  The service is
+session-scoped: each instance is built for ONE trading date,
+``quote_time`` is that session's real 15:00 close, and ``previous_close``
+comes from the prior session's bar in the same slice.
 """
 
 from __future__ import annotations
@@ -171,3 +174,132 @@ def match_limit(side: str, limit_price: Decimal, bar: DayBar) -> Decimal | None:
     if side == "sell":
         return open_2dp if open_2dp >= limit_price else None
     return None
+
+
+# ---------------------------------------------------------------------------
+# #724 preparation-sheet section 4 written fill rules (round
+# replay-scenarios-dev1-succ6-r1).  ``match_limit`` above stays the frozen
+# open-only phase-1 matcher; the engine fill path uses ``match_limit_v4``.
+# ---------------------------------------------------------------------------
+
+# Written-rule reason vocabulary: one-way board unfillable is distinct from
+# the plain no-touch so the evidence never blurs the fail-closed board case
+# into an ordinary miss.
+ONE_WAY_BOARD_UNFILLABLE = "ONE_WAY_LIMIT_BOARD_UNFILLABLE"
+PRICE_NEVER_TOUCHED = "OPEN_BEYOND_LIMIT_NO_TOUCH"
+
+
+@dataclass(frozen=True)
+class MatchResultV4:
+    """One section-4 match decision against one session's daily bar.
+
+    fill_price      the whole-fill price (open or the limit itself), None
+                    when the order never fills this session
+    basis           "open" / "limit_touch" / None - which written branch
+                    produced the fill
+    touch_assumption True exactly when the fill rests on the declared
+                    day-touch engineering assumption (the daily bar cannot
+                    prove the intraday path crossed the limit; the replay
+                    records the assumption instead of hiding it)
+    reason          the named no-fill cause when fill_price is None
+    board_bar       True when the bar is a one-way limit board
+    """
+
+    fill_price: Decimal | None
+    basis: str | None
+    touch_assumption: bool
+    reason: str | None
+    board_bar: bool
+
+
+def _q2(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.01"))
+
+
+def is_one_way_board(
+    bar: DayBar,
+    previous_close: Decimal | None,
+    *,
+    limit_ratio: Decimal = Decimal("0.10"),
+    tolerance: Decimal = Decimal("0.005"),
+) -> bool | None:
+    """One-way limit board: open=high=low=close AND the close sits at the
+    amplitude limit against the previous close.
+
+    Returns True/False when the board test is decidable, None when the
+    previous close is missing and the amplitude cannot be established -
+    the matcher treats that indeterminate case fail-closed (unfillable),
+    because section 4 admits a fill only when it is evidenced.
+    """
+    o, h, lo, c = (
+        _q2(bar.open), _q2(bar.high), _q2(bar.low), _q2(bar.close),
+    )
+    if not (o == h == lo == c):
+        return False
+    if previous_close is None or previous_close == 0:
+        return None
+    pct = (c - previous_close) / previous_close
+    if abs(pct) >= (limit_ratio - tolerance):
+        return True
+    # A flat bar away from the amplitude limit is an ordinary quiet day -
+    # not a board; the open cross rule below decides fillability.
+    return False
+
+
+def match_limit_v4(
+    side: str,
+    limit_price: Decimal,
+    bar: DayBar,
+    previous_close: Decimal | None,
+    *,
+    limit_ratio: Decimal = Decimal("0.10"),
+) -> MatchResultV4:
+    """The #724 preparation-sheet section 4 written fill rule.
+
+    buy : open <= L          -> fills AT THE OPEN (basis "open")
+          low <= L < open    -> fills AT THE LIMIT (basis "limit_touch",
+                                day-touch engineering assumption flagged)
+          low > L            -> no fill (PRICE_NEVER_TOUCHED)
+    sell: open >= L          -> fills AT THE OPEN
+          high >= L > open   -> fills AT THE LIMIT (touch assumption)
+          high < L           -> no fill (PRICE_NEVER_TOUCHED)
+    One-way limit board (open=high=low=close at the amplitude limit, or an
+    indeterminate flat bar with no previous close) is unfillable
+    fail-closed - nothing evidences a fill, so none posts.  Whole fills
+    only; the fee stays the account contract's 0.00 and T+1 sellability
+    stays the ledger's own invariant.
+    """
+    side = str(side).lower()
+    o, h, lo = _q2(bar.open), _q2(bar.high), _q2(bar.low)
+    board = is_one_way_board(
+        bar, previous_close, limit_ratio=limit_ratio
+    )
+    if board is not False:
+        return MatchResultV4(
+            fill_price=None,
+            basis=None,
+            touch_assumption=False,
+            reason=(
+                ONE_WAY_BOARD_UNFILLABLE
+                if board is True
+                else ONE_WAY_BOARD_UNFILLABLE + "_INDETERMINATE_PREV_CLOSE"
+            ),
+            board_bar=True,
+        )
+    if side == "buy":
+        if o <= limit_price:
+            return MatchResultV4(o, "open", False, None, False)
+        if lo <= limit_price < o:
+            return MatchResultV4(
+                _q2(limit_price), "limit_touch", True, None, False
+            )
+        return MatchResultV4(None, None, False, PRICE_NEVER_TOUCHED, False)
+    if side == "sell":
+        if o >= limit_price:
+            return MatchResultV4(o, "open", False, None, False)
+        if h >= limit_price > o:
+            return MatchResultV4(
+                _q2(limit_price), "limit_touch", True, None, False
+            )
+        return MatchResultV4(None, None, False, PRICE_NEVER_TOUCHED, False)
+    return MatchResultV4(None, None, False, PRICE_NEVER_TOUCHED, False)

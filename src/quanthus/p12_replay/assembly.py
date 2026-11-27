@@ -52,6 +52,7 @@ def build_replay_app(
         authorization=SyntheticRuntimeAuthorization(
             "local-paper:v1", frozenset({account_id})
         ),
+        account_id=account_id,
         now=clock,
         decision_source=decision_source,
         live_marks=None,

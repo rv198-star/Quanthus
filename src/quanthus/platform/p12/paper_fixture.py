@@ -200,17 +200,22 @@ def build_paper_application(
     decision_source=None,
     live_marks: Callable[[Iterable[str]], Mapping[str, Decimal]] | None = None,
     live_valuation_ref: str = "paper-live-quote",
+    account_id: str | None = None,
 ) -> P12DesktopApplication:
     """Bind the dedicated paper account on the system clock.
 
-    ``authorization`` must already admit ``SYN-PAPER-A``.  A fresh store gets
-    a default 100,000-cash baseline so the paper account is usable on first
-    login; reopening the same store replays the recorded baseline.
+    ``authorization`` must already admit the bound account id.  A fresh
+    store gets a default 100,000-cash baseline so the paper account is
+    usable on first login; reopening the same store replays the recorded
+    baseline.  ``account_id`` defaults to the shared synthetic paper
+    account (SYN-PAPER-A); an isolated replay account passes its own id
+    (#724 replay round - the ledger scope then carries that identity).
     """
     clock = now or _utcnow
     as_of = clock()
+    account = account_id or PAPER_ACCOUNT_ID
     context = SyntheticContext(
-        PAPER_ACCOUNT_ID, "synthetic", "p12-paper-service", as_of, "complete-cash-only"
+        account, "synthetic", "p12-paper-service", as_of, "complete-cash-only"
     )
     facts = build_synthetic_fact_service(
         Path(state_dir) / PAPER_FACTS_STORE,
@@ -239,7 +244,7 @@ def build_paper_application(
         resolved_decisions = decision_source
     app = P12DesktopApplication(
         scope=__import__("quanthus.shared.values", fromlist=["AccountScope"]).AccountScope(
-            PAPER_ACCOUNT_ID, "synthetic"
+            account, "synthetic"
         ),
         context=context,
         facts=facts,

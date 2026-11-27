@@ -170,6 +170,15 @@ class ReplayEngine:
     # as unavailable-for-digest when the input never materialized.
     run_failure_context: dict | None = None
 
+    # #724 replay-scenarios round: optional synthetic consumer-sidecar
+    # product root handed verbatim into run_daily for the as-of version
+    # resolution (consume chain evidence); None keeps the baseline no-
+    # sidecar consumption exactly as before.
+    sidecar_root: Any = None
+    # Optional internal consumer-evidence output directory (task #726
+    # record writer inside run_daily); None skips evidence output.
+    evidence_dir: Any = None
+
     # runtime state
     day_index: int = 0
     replay_now: datetime | None = None
@@ -242,6 +251,7 @@ class ReplayEngine:
         staged.mkdir(parents=True, exist_ok=True)
         parquet_path = staged / f"{day.isoformat()}.parquet"
         write_session_parquet(bars, parquet_path)
+
 
         # P11 口径 1: hand the runner the bounded raw history - the
         # session's own bars plus up to 60 prior open sessions (61
@@ -388,25 +398,73 @@ class ReplayEngine:
                         for k, v in self.spec.history.items()
                     },
                 )
-        product = write_replay_day(
-            self._job_root,
-            market_date=day,
-            bars_parquet=parquet_path,
-            row_counts={
-                "dwd_security_bar": len(bars),
-                "dwd_trading_calendar": 3,
-            },
-            spec=spec,
-            base_manifest_path=self.base_manifest_path,
-            base_manifest_sha256=self.base_manifest_sha256,
-            package_id=f"replay-core-{day.isoformat()}",
+        # Replay-scenarios round: materialization is input-keyed idempotent.
+        # When this day's product already exists and its payload bytes
+        # match this slice bit-for-bit, the existing product (manifest,
+        # index, pointer) is REUSED unchanged - a re-run over the same
+        # input closure consumes the identical input version, so a sidecar
+        # record bound to that manifest stays a valid same-batch binding
+        # and the repeated-execution chain is honestly byte-comparable.
+        # Only changed input bytes re-materialize the day.
+        existing_manifest = (
+            self._job_root
+            / f"{day.isoformat()}-replay"
+            / "core"
+            / "manifest.json"
         )
+        existing_payload = (
+            self._job_root
+            / f"{day.isoformat()}-replay"
+            / "core"
+            / "payload"
+            / "1d.parquet"
+        )
+        reused = False
+        if existing_manifest.is_file() and existing_payload.is_file() and (
+            existing_payload.read_bytes() == parquet_path.read_bytes()
+        ):
+            import hashlib as _hl
+
+            reused = True
+
+            class _ReusedProduct:
+                core_manifest_sha256 = (
+                    "sha256:"
+                    + _hl.sha256(existing_manifest.read_bytes()).hexdigest()
+                )
+                index_path = self._job_root / "DATES.json"
+                index_sha256 = (
+                    "sha256:" + _hl.sha256(index_path.read_bytes()).hexdigest()
+                    if index_path.is_file()
+                    else None
+                )
+                row_counts = {
+                    "dwd_security_bar": len(bars),
+                    "dwd_trading_calendar": 3,
+                }
+
+            product = _ReusedProduct()
+        else:
+            product = write_replay_day(
+                self._job_root,
+                market_date=day,
+                bars_parquet=parquet_path,
+                row_counts={
+                    "dwd_security_bar": len(bars),
+                    "dwd_trading_calendar": 3,
+                },
+                spec=spec,
+                base_manifest_path=self.base_manifest_path,
+                base_manifest_sha256=self.base_manifest_sha256,
+                package_id=f"replay-core-{day.isoformat()}",
+            )
         return {
             "market_date": day.isoformat(),
             "core_manifest_sha256": product.core_manifest_sha256,
             "index_sha256": product.index_sha256,
             "row_counts": product.row_counts,
             "security_count": len(bars),
+            "reused_materialization": reused,
         }
 
     # ---- app / order wiring --------------------------------------------------------
@@ -451,6 +509,24 @@ class ReplayEngine:
                 else {}
             ),
         )
+
+    def _previous_close(self, fill_day, code: str) -> Decimal | None:
+        """The prior session's close for the one-way-board amplitude test.
+
+        The fill day's own position in the session list names its previous
+        session - never the engine's current index, so a settle-from-
+        intent path bound to an earlier day still reads the correct
+        predecessor.  A missing bar yields None and the matcher treats
+        the board test as indeterminate fail-closed.
+        """
+        try:
+            idx = self.sessions.index(fill_day)
+        except ValueError:
+            return None
+        if idx <= 0:
+            return None
+        prev = (self.bars_by_day.get(self.sessions[idx - 1]) or {}).get(code)
+        return prev.close if prev is not None else None
 
     # ---- persistence ---------------------------------------------------------------
     def _records_path(self, kind: str) -> Path:
@@ -664,7 +740,9 @@ class ReplayEngine:
             )
         return receipt
 
-    def evening_run(self, *, rerun: bool = False) -> dict:
+    def evening_run(
+        self, *, rerun: bool = False, run_moment: datetime | None = None
+    ) -> dict:
         """Session T evening: materialize the input and run the daily job.
 
         A restart mid-replay may re-invoke the job on a day whose package
@@ -673,11 +751,18 @@ class ReplayEngine:
         returns ALREADY_PUBLISHED - the same engine never emits a second
         package for one day (R3 item 3: mid-stop resume must replay the
         published package, never diff a second run against it).
-        ``rerun=True`` forces a fresh run for evidence purposes.
+        ``rerun=True`` forces a fresh run for evidence purposes; the
+        receipt's run_id derives from the replay clock, so a deliberate
+        repeated-execution pass passes ``run_moment`` at a later logical
+        instant - the second pass never overwrites the first pass's
+        receipt under an identical run id.
         """
 
         day = self.current_day
-        self.set_now(_sh_now(day, self.publish_slots[-1]))
+        if run_moment is not None:
+            self.set_now(run_moment)
+        else:
+            self.set_now(_sh_now(day, self.publish_slots[-1]))
         existing = self._store.package_path(day)
         if existing.is_file() and not rerun:
             receipt = {
@@ -745,6 +830,20 @@ class ReplayEngine:
                 calendar_root=self._calendar_root,
                 raw_history=getattr(self, "_real_raw_history", None),
                 input_evidence=self._input_evidence(),
+                # #724 replay-scenarios round: the synthetic consumer
+                # sidecar root (as-of resolution evidence) and the #726
+                # consumer-evidence output, both opt-in; None keeps the
+                # baseline consumption exactly as before.
+                sidecar_root=(
+                    Path(self.sidecar_root)
+                    if getattr(self, "sidecar_root", None) is not None
+                    else None
+                ),
+                evidence_dir=(
+                    Path(self.evidence_dir)
+                    if getattr(self, "evidence_dir", None) is not None
+                    else None
+                ),
             )
         except Exception as exc:  # noqa: BLE001 - last engine line
             receipt = self._failed_receipt(
@@ -796,6 +895,17 @@ class ReplayEngine:
             plan = item.get("plan")
             if not plan:
                 continue
+            pid = plan.get("plan_id")
+            # A plan holding the replay's own terminal record (filled /
+            # rejected / not_marketable / expired) can no longer confirm:
+            # it is excluded from the confirmable surface even when the
+            # workbench's wall-clock window still spans the afternoon -
+            # the terminal receipt is the single authoritative original.
+            prior_record = self._confirm_records.get(pid)
+            if prior_record is not None and prior_record.get("status") in (
+                "filled", "rejected", "not_marketable", "expired",
+            ):
+                continue
             applicability = item.get("applicability") or {}
             status = (applicability.get("status") or item.get("status_code") or "").upper()
             if status in ("SKIPPED", "ENDED", "EXPIRED"):
@@ -827,6 +937,22 @@ class ReplayEngine:
                 )
         return plans
 
+    def _plan_ledger_status(self, plan_id: str) -> str | None:
+        """The plan's registration status in the fact ledger (READY / NEEDS_REASSESSMENT / None).
+
+        Read-only probe used by the expiry path to carry the dual causes;
+        absent registration returns None, never guessed.
+        """
+        try:
+            app = self._build_app()
+            hist = app.paper_history()
+            for item in getattr(hist, "plans", ()) or ():
+                if getattr(item, "plan_id", None) == plan_id:
+                    return str(getattr(item, "status", "") or "") or None
+        except Exception:  # noqa: BLE001 - probe is additive evidence only
+            return None
+        return None
+
     def _bound_package(self, plan_id: str):
         """The published package that issued plan_id + its bound facts.
 
@@ -855,6 +981,21 @@ class ReplayEngine:
                         str(d.get("stage") or ""),
                     )
         return (None, None, None, "")
+
+    def _package_retracted(self, plan_id: str) -> dict | None:
+        """The retraction record when the issuing package was retracted.
+
+        Existing desk semantics (paper_current_plan): a retracted package
+        keeps its filled facts but its unconfirmed plans can no longer
+        confirm.  The replay confirm path reads the same store truth so
+        replay never diverges from the production refusal direction."""
+        pkg_day, _bound, _elig, _stage = self._bound_package(plan_id)
+        if pkg_day is None:
+            return None
+        try:
+            return self._store.retraction_for(pkg_day)
+        except Exception:  # noqa: BLE001 - read-only probe
+            return None
 
     def confirm(self, plan_id: str) -> dict:
 
@@ -910,6 +1051,39 @@ class ReplayEngine:
                 "status": "pending_review",
                 "reason": "NON_ACTIONABLE_STAGE",
                 "stage": stage,
+            }
+            self._log("confirm", market_date=self.current_day.isoformat(),
+                      plan_id=plan_id, outcome=outcome)
+            return _ret(outcome)
+        # Retraction parity (existing desk semantics): a retracted package
+        # refuses every not-yet-terminal confirm with a named terminal
+        # receipt.  Already-terminal original receipts (fills posted
+        # before the retraction, or an earlier expired original) are
+        # replayed verbatim by the idempotency guard above and are never
+        # rewritten - original receipts stay preserved per the ruling.
+        # An already-accepted instruction (a registered intent predating
+        # the retraction) settles under its original order rules per the
+        # ruling; the refusal applies to first-time confirms only.
+        retraction = (
+            None
+            if prior is not None and prior.get("status") == "intent_registered"
+            else self._package_retracted(plan_id)
+        )
+        if retraction is not None:
+            outcome = {
+                "plan_id": plan_id,
+                "status": "rejected",
+                "reason": "PACKAGE_RETRACTED",
+                "detail": (
+                    "the issuing package was retracted at "
+                    + str(retraction.get("retracted_at"))
+                    + " ("
+                    + str(retraction.get("reason"))
+                    + "); the original package bytes, prior fills and"
+                    " receipts are untouched and this plan can no longer"
+                    " confirm"
+                ),
+                "retraction": retraction,
             }
             self._log("confirm", market_date=self.current_day.isoformat(),
                       plan_id=plan_id, outcome=outcome)
@@ -1026,15 +1200,28 @@ class ReplayEngine:
                     self._log("confirm", market_date=fill_day.isoformat(),
                               plan_id=plan_id, outcome=outcome)
                     return _ret(outcome)
-                from quanthus.p12_replay.replay_quotes import match_limit
-                fill_price = match_limit(side, Decimal(str(plan["price_cap"])), bar)
+                # #724 prep section 4 written fill rules: an open cross
+                # fills at the open, a low/high touch fills at the limit
+                # with the day-touch assumption flagged, a one-way board
+                # is unfillable fail-closed.
+                from quanthus.p12_replay.replay_quotes import match_limit_v4
+                match = match_limit_v4(
+                    side,
+                    Decimal(str(plan["price_cap"])),
+                    bar,
+                    self._previous_close(fill_day, code),
+                )
+                fill_price = match.fill_price
                 if fill_price is None:
                     outcome = {
                         "plan_id": plan_id,
                         "status": "not_marketable",
-                        "reason": "OPEN_BEYOND_LIMIT",
+                        "reason": match.reason,
                         "session_open": str(bar.open),
+                        "session_high": str(bar.high),
+                        "session_low": str(bar.low),
                         "limit": str(plan["price_cap"]),
+                        "board_bar": match.board_bar,
                         "fill_day": fill_day.isoformat(),
                     }
                     self._log("confirm", market_date=fill_day.isoformat(),
@@ -1118,6 +1305,14 @@ class ReplayEngine:
                     "status": "filled",
                     "fill_price": str(fill_price),
                     "session_open": str(bar.open),
+                    "fill_basis": match.basis,
+                    # The written day-touch assumption: a limit_touch fill
+                    # rests on the daily-bar touch; the compressed step
+                    # stamps the fill at the session-open clock and flags
+                    # the intraday timing as unknowable from daily bars.
+                    "touch_assumption": match.touch_assumption,
+                    "intraday_timing_unknowable": match.touch_assumption,
+                    "fill_instant_compression": "session_open_clock",
                     "quantity": qty,
                     "report_id": report.report_id,
                     "post_status": "POSTED",
@@ -1174,16 +1369,29 @@ class ReplayEngine:
             self._log("confirm", market_date=fill_day.isoformat(),
                       plan_id=plan_id, outcome=outcome)
             return _ret(outcome)
-        from quanthus.p12_replay.replay_quotes import match_limit
+        # #724 prep section 4 written fill rules (same wiring as the
+        # settle-from-intent path): open cross at the open, low/high touch
+        # at the limit with the declared day-touch assumption, one-way
+        # board unfillable fail-closed.
+        from quanthus.p12_replay.replay_quotes import match_limit_v4
 
-        fill_price = match_limit(side, Decimal(str(plan["price_cap"])), bar)
+        match = match_limit_v4(
+            side,
+            Decimal(str(plan["price_cap"])),
+            bar,
+            self._previous_close(fill_day, code),
+        )
+        fill_price = match.fill_price
         if fill_price is None:
             outcome = {
                 "plan_id": plan_id,
                 "status": "not_marketable",
-                "reason": "OPEN_BEYOND_LIMIT",
+                "reason": match.reason,
                 "session_open": str(bar.open),
+                "session_high": str(bar.high),
+                "session_low": str(bar.low),
                 "limit": str(plan["price_cap"]),
+                "board_bar": match.board_bar,
                 "fill_day": fill_day.isoformat(),
             }
             self._log("confirm", market_date=fill_day.isoformat(),
@@ -1317,6 +1525,11 @@ class ReplayEngine:
             "status": "filled",
             "fill_price": str(fill_price),
             "session_open": str(bar.open),
+            "fill_basis": match.basis,
+            # Written day-touch assumption fields (see the settle path).
+            "touch_assumption": match.touch_assumption,
+            "intraday_timing_unknowable": match.touch_assumption,
+            "fill_instant_compression": "session_open_clock",
             "quantity": report.quantity,
             "report_id": report_id,
             "post_status": status,
@@ -1383,14 +1596,30 @@ class ReplayEngine:
         later confirm click.  Plans the Owner already skipped or already
         holds a terminal receipt for are left alone."""
         today_iso = self.current_day.isoformat()
-        try:
-            open_plans = self._open_plans()
-        except Exception:  # noqa: BLE001 - expiry sweep is additive
-            return
-        for plan in open_plans:
-            plan_id = plan.get("plan_id")
-            if not plan_id:
+        # Expiry-sweep coverage fix (round plan-registration-fix): scan the
+        # entry-carrying decisions of every stored package, not only the
+        # BUY/SELL action-coded workbench items - a plan pending reassessment
+        # after a sibling fill reads REVIEW on the workbench and the legacy
+        # filter never reached it.  The confirm-refusal direction for the
+        # pending-review state is unchanged; only the expiry terminal now
+        # covers it, per the ruling.
+        candidates: list[str] = []
+        for pkg in self._store.packages():
+            ds = pkg.decision_set or {}
+            next_session = ds.get("next_session")
+            if not next_session or str(next_session) != today_iso:
                 continue
+            for decision in ds.get("decisions") or ():
+                entry = decision.get("entry")
+                if not isinstance(entry, dict):
+                    continue
+                opp = str(decision.get("opportunity_id") or "")
+                if not opp:
+                    continue
+                candidates.append(
+                    f"plan-{opp}-{pkg.market_date.isoformat()}"
+                )
+        for plan_id in candidates:
             rec = self._confirm_records.get(plan_id)
             if rec is not None and rec.get("status") in (
                 "filled", "rejected", "not_marketable", "expired",
@@ -1399,9 +1628,23 @@ class ReplayEngine:
                 # A registered intent is settled by the intent sweep above;
                 # a terminal receipt stays the single authoritative receipt.
                 continue
-            # Expire only advice that actually could have executed at this
-            # open: an actionable code with a real quantity, bound to a
-            # session whose open is today.
+            self._expire_unconfirmed(plan_id, market_date=today_iso)
+        # Legacy supplement: unit-level engines without stored packages
+        # still sweep their patched open-plan lists (the pre-fix path).
+        try:
+            open_plans = self._open_plans()
+        except Exception:  # noqa: BLE001 - expiry sweep is additive
+            open_plans = []
+        for plan in open_plans:
+            plan_id = plan.get("plan_id")
+            if not plan_id or plan_id in candidates:
+                continue
+            rec = self._confirm_records.get(plan_id)
+            if rec is not None and rec.get("status") in (
+                "filled", "rejected", "not_marketable", "expired",
+                "intent_registered",
+            ):
+                continue
             action_code = str(plan.get("action_code") or "").upper()
             if action_code not in ("BUY", "SELL"):
                 continue
@@ -1427,15 +1670,39 @@ class ReplayEngine:
         )
         if self.now() < exec_clock:
             return None
-        rec = self._confirm_records.get(plan_id) or {}
+        # Expiry-receipt ruling (724-PLAN-FREEZE + P11 next-package use):
+        # a pre-existing terminal expired receipt is the SINGLE authoritative
+        # original - restarts, reruns and repeated sweeps replay it verbatim,
+        # never rewrite it (prior_status drift eliminated).
+        existing = self._confirm_records.get(plan_id)
+        if existing is not None and existing.get("status") == "expired":
+            return dict(existing, idempotent_replay=True)
+        rec = existing or {}
+        # The expired terminal keeps BOTH causes when the plan was pending
+        # reassessment after a sibling fill: the account changed under it
+        # (NEEDS_REASSESSMENT) AND its confirmation window ended.  Per-plan
+        # custom deadlines are honored through the bound exec_clock above.
+        ledger_status = self._plan_ledger_status(plan_id)
+        causes = ["BOUND_SESSION_OPEN_PASSED_UNCONFIRMED"]
+        if ledger_status == "NEEDS_REASSESSMENT" or rec.get("status") in (
+            "pending_review", "intent_registered",
+        ):
+            causes.append("ACCOUNT_CHANGED_PENDING_REASSESSMENT")
         outcome = {
             "plan_id": plan_id,
             "status": "expired",
             "reason": "BOUND_SESSION_OPEN_PASSED_UNCONFIRMED",
+            "causes": causes,
             "detail": (
                 f"advice published on {pkg_day} was bound to fill at "
                 f"{exec_clock.isoformat()}; that open passed with no "
                 "confirmed intent - the replay refuses a back-dated fill"
+                + (
+                    "; the plan was also pending reassessment after the "
+                    "account changed under it"
+                    if "ACCOUNT_CHANGED_PENDING_REASSESSMENT" in causes
+                    else ""
+                )
             ),
             "bound_fill_day": bound_next.isoformat(),
             "exec_clock": exec_clock.isoformat(),

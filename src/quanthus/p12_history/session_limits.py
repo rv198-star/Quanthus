@@ -117,15 +117,24 @@ def select_regime(regimes, day, *, decision_cutoff=None):
     if not applicable:
         return None, "no_applicable_regime", evidence
 
-    def _priority(row):
+    def _priority_key(row):
+        # Authority direction (tradability_state.py ORDER BY priority ASC
+        # NULLS LAST; base24_p6_purpose.py min + REGIME_PRIORITY_CONFLICT):
+        # the smaller declared value wins - it names the more specific rule.
+        # Missing or unparseable values never win by default: they rank as
+        # the worst candidate, the pure-Python equivalent of NULLS LAST, so
+        # they only survive when no valued row applies; ties at that rank
+        # still collapse or conflict by content exactly like valued ties.
         raw = row.get("priority")
+        if raw is None or isinstance(raw, bool):
+            return (1, 0)
         try:
-            return int(raw) if raw is not None else 0
+            return (0, int(raw))
         except (TypeError, ValueError):
-            return 0
+            return (1, 0)
 
-    best_priority = max(_priority(row) for row in applicable)
-    winners = [row for row in applicable if _priority(row) == best_priority]
+    best_key = min(_priority_key(row) for row in applicable)
+    winners = [row for row in applicable if _priority_key(row) == best_key]
     distinct = {}
     for row in winners:
         key = (
@@ -136,10 +145,7 @@ def select_regime(regimes, day, *, decision_cutoff=None):
             str(row.get("reference_price_method") or ""),
         )
         distinct.setdefault(key, row)
-    evidence["priority_selected"] = (
-        best_priority if any(row.get("priority") is not None for row in applicable)
-        else None
-    )
+    evidence["priority_selected"] = best_key[1] if best_key[0] == 0 else None
     evidence["distinct_winners"] = len(distinct)
     if len(distinct) != 1:
         return None, "regime_conflict", evidence

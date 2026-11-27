@@ -170,17 +170,82 @@ def test_expired_regime_never_wins_by_position():
 
 
 def test_priority_participates_in_selection():
-    """Two applicable rows resolve by declared priority before uniqueness."""
+    """Two applicable rows resolve by declared priority before uniqueness.
+
+    Authority direction (tradability_state.py ORDER BY priority ASC NULLS
+    LAST; base24_p6_purpose.py min + REGIME_PRIORITY_CONFLICT): the smaller
+    declared value names the more specific rule and wins.  Here the
+    priority=1 row carries the 20% band and must beat the priority=2 10%
+    row; the reverse direction was the FR-IR-B1-D1 deviation."""
     calendar = [D19, D20]
     bars = [_bar(D19, "10.00"), _bar(D20, "10.10")]
-    low = _regime(0.2, priority=1)
-    high = _regime(0.1, priority=2)
+    specific = _regime(0.2, priority=1)
+    general = _regime(0.1, priority=2)
     rows, _ = project_session_limits(
-        calendar_days=calendar, bars=bars, regimes=[low, high], decision_cutoff=CUTOFF,
+        calendar_days=calendar, bars=bars, regimes=[specific, general], decision_cutoff=CUTOFF,
+    )
+    row20 = next(r for r in rows if r["session_date"] == "2026-11-20")
+    assert row20["upper_limit_pct"] == "20.0"
+    assert row20["derivation"]["regime"]["priority"] == 1
+    assert row20["derivation"]["regime_selection"]["priority_selected"] == 1
+
+
+def test_missing_priority_loses_to_valued_row():
+    """A row without a declared priority ranks NULLS LAST - the worst
+    candidate - so it loses to any valued row.  Even the coarsest valued
+    number (60, the base-row value in the warehouse oracle) beats a missing
+    priority; missing never wins by default."""
+    calendar = [D19, D20]
+    bars = [_bar(D19, "10.00"), _bar(D20, "10.10")]
+    no_priority = _regime(0.2)  # helper omits the priority key entirely
+    valued_coarse = _regime(0.1, priority=60)
+    rows, _ = project_session_limits(
+        calendar_days=calendar, bars=bars, regimes=[no_priority, valued_coarse], decision_cutoff=CUTOFF,
+    )
+    row20 = next(r for r in rows if r["session_date"] == "2026-11-20")
+    assert row20["upper_limit_pct"] == "10.0"
+    assert row20["derivation"]["regime"]["priority"] == 60
+    assert row20["derivation"]["regime_selection"]["priority_selected"] == 60
+
+
+def test_null_priority_tie_still_conflicts():
+    """Two distinct rows that both lack a declared priority tie at the
+    NULLS-LAST worst rank; content-distinct ties are a named conflict,
+    never a silent pick - the dedup/conflict logic is rank-agnostic."""
+    calendar = [D19, D20]
+    bars = [_bar(D19, "10.00"), _bar(D20, "10.10")]
+    a = _regime(0.1)
+    b = _regime(0.2)
+    rows, _ = project_session_limits(
+        calendar_days=calendar, bars=bars, regimes=[a, b], decision_cutoff=CUTOFF,
+    )
+    row20 = next(r for r in rows if r["session_date"] == "2026-11-20")
+    assert row20["upper_limit_price"] is None
+    assert row20["derivation"]["rejection"] == "regime_conflict"
+    assert row20["derivation"]["regime"] is None
+
+
+def test_invalid_priority_is_nulls_last_worst():
+    """An unparseable priority value is as absent as a missing one - it
+    ranks NULLS LAST and loses to any valued row; a lone invalid value
+    still yields its row with priority_selected NULL in evidence."""
+    calendar = [D19, D20]
+    bars = [_bar(D19, "10.00"), _bar(D20, "10.10")]
+    invalid = _regime(0.2, priority="not-a-number")
+    valued = _regime(0.1, priority=2)
+    rows, _ = project_session_limits(
+        calendar_days=calendar, bars=bars, regimes=[invalid, valued], decision_cutoff=CUTOFF,
     )
     row20 = next(r for r in rows if r["session_date"] == "2026-11-20")
     assert row20["upper_limit_pct"] == "10.0"
     assert row20["derivation"]["regime"]["priority"] == 2
+
+    rows2, _ = project_session_limits(
+        calendar_days=calendar, bars=bars, regimes=[invalid], decision_cutoff=CUTOFF,
+    )
+    row20b = next(r for r in rows2 if r["session_date"] == "2026-11-20")
+    assert row20b["upper_limit_pct"] == "20.0"
+    assert row20b["derivation"]["regime_selection"]["priority_selected"] is None
 
 
 # ---------------------------------------------------------------------------

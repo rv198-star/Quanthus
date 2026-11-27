@@ -77,17 +77,36 @@ def read_witness_config(path: Path | None = None) -> dict[str, Any] | None:
     return doc
 
 
-def validate_custody_root(custody: Path, forbidden_ancestors: list[str]) -> Path:
-    """The custody root must not sit inside or equal any declared
-    P10-writable ancestor.  The design parameterizes the forbidden set
-    because writability is a deployment property: the config declares the
-    actual P10-writable roots (job roots, Core roots, ODS release roots),
-    and the witness refuses any custody beneath them."""
+def _refuse_under(root: Path, ancestor_value: Any) -> None:
+    ancestor = Path(str(ancestor_value)).resolve()
+    if root == ancestor or ancestor in root.parents:
+        _fail(f"WITNESS_CUSTODY_UNDER_P10_WRITABLE: {root} under {ancestor}")
+
+
+def validate_custody_root(
+    custody: Path,
+    forbidden_ancestors: Any,
+    *,
+    intrinsic_ancestors: tuple = (),
+) -> Path:
+    """The custody root must not sit inside or equal any P10-writable ancestor.
+
+    G5W-F1 (independent review rework round): the declared ancestor list is
+    a REQUIRED non-empty list of strings - an omitted, empty or malformed
+    declaration refuses with the named reason instead of silently dropping
+    the isolation check.  The intrinsic ancestors (the job root and the
+    resolved core chain) are unconditional: they are P10-writable by
+    construction regardless of what the deployment declares.
+    """
+    if (
+        not isinstance(forbidden_ancestors, (list, tuple))
+        or not forbidden_ancestors
+        or any(not isinstance(item, str) or not item.strip() for item in forbidden_ancestors)
+    ):
+        _fail("WITNESS_CUSTODY_DECLARATION_REQUIRED")
     root = custody.resolve()
-    for entry in forbidden_ancestors:
-        ancestor = Path(str(entry)).resolve()
-        if root == ancestor or ancestor in root.parents:
-            _fail(f"WITNESS_CUSTODY_UNDER_P10_WRITABLE: {root} under {ancestor}")
+    for entry in list(forbidden_ancestors) + list(intrinsic_ancestors):
+        _refuse_under(root, entry)
     return root
 
 
@@ -132,6 +151,31 @@ def _atomic_write(path: Path, payload: bytes) -> None:
             temporary.unlink()
 
 
+def _atomic_write_preserve(path: Path, payload: bytes, *, dedupe: bool = True) -> tuple[Path, bool]:
+    """G5W-F3 collision-proof artifact write.
+
+    With dedupe (credentials and envelopes), identical bytes already in
+    place replay as a no-op - the idempotency contract.  Without dedupe
+    (failure artifacts), every attempt is preserved additively even when
+    byte-identical: repeated failures are distinct evidence events and the
+    rework contract requires all of them preserved.  Differing or repeated
+    content never overwrites - the payload lands at an additive -n numbered
+    sibling.  Returns (path_written_or_existing, wrote).
+    """
+    if dedupe:
+        if path.is_file() and path.read_bytes() == payload:
+            return path, False
+    candidate = path
+    serial = 1
+    while candidate.exists():
+        if dedupe and candidate.is_file() and candidate.read_bytes() == payload:
+            return candidate, False
+        serial += 1
+        candidate = path.with_name(f"{path.stem}-{serial}{path.suffix}")
+    _atomic_write(candidate, payload)
+    return candidate, True
+
+
 def _canonical(payload: dict[str, Any]) -> bytes:
     return (
         json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
@@ -170,8 +214,16 @@ def perform_witness_read(
     custody_raw = config.get("custody_root")
     if not custody_raw:
         _fail("WITNESS_CUSTODY_REQUIRED")
+    # G5W-F1 two-phase custody validation: the declared ancestor list is
+    # validated first (missing/empty/malformed refuses before ANY read), and
+    # the job root is an unconditional intrinsic P10-writable ancestor.  The
+    # resolved core chain joins the intrinsic set once the entry resolves -
+    # a custody declared inside the core chain is refused the moment the
+    # chain is known, before any artifact write.
     custody = validate_custody_root(
-        Path(str(custody_raw)), list(config.get("p10_writable_ancestors") or [])
+        Path(str(custody_raw)),
+        config.get("p10_writable_ancestors"),
+        intrinsic_ancestors=(str(job_root),),
     )
     member_ids = tuple(config.get("member_ids") or DEFAULT_MEMBER_IDS)
 
@@ -187,7 +239,15 @@ def perform_witness_read(
         #    channel index before any byte read - a missing entry means the
         #    real commit has not happened (or named another day).
         first = _read_channel_bytes(job_root)
-        index = json.loads(first["dates_bytes"])
+        # G5W-F2: a malformed channel index is a typed witness failure with
+        # a preserved failure artifact - raw JSON/Unicode exceptions never
+        # leak out of the witness boundary.
+        try:
+            index = json.loads(first["dates_bytes"])
+        except (ValueError, UnicodeDecodeError) as exc:
+            _fail(f"WITNESS_DATES_INDEX_MALFORMED: {type(exc).__name__}")
+        if not isinstance(index, dict):
+            _fail("WITNESS_DATES_INDEX_MALFORMED: not a json object")
         entry = (index.get("dates") or {}).get(day)
         if not isinstance(entry, dict):
             _fail("WITNESS_COMMIT_ENTRY_MISSING")
@@ -195,11 +255,20 @@ def perform_witness_read(
         if not isinstance(core_value, str) or not core_value:
             _fail("WITNESS_COMMIT_ENTRY_CORE_REQUIRED")
         core_root = Path(core_value).resolve()
+        # phase two of custody validation: the resolved core chain is
+        # P10-writable by construction, independent of the declaration.
+        for intrinsic in (str(core_root), str(core_root.parent)):
+            _refuse_under(custody, intrinsic)
 
         # 2. same-batch snapshot read through the real contract machinery:
         #    receipt date/path, manifest bytes and the full member closure
         #    are all re-verified from live bytes here.
-        context = validate_core_context(core_root=core_root, day=day, member_ids=member_ids)
+        try:
+            context = validate_core_context(core_root=core_root, day=day, member_ids=member_ids)
+        except SourceEvidenceError:
+            raise
+        except (ValueError, UnicodeDecodeError, OSError) as exc:
+            _fail(f"WITNESS_READ_BOUNDARY_ERROR: {type(exc).__name__}")
         members = [
             {
                 "member_id": row["member_id"],
@@ -249,11 +318,15 @@ def perform_witness_read(
             "clock": {"start": started.isoformat(), "end": ended.isoformat()},
         }
 
-    # 4. atomic seal in one write unit under the custody root.
+    # 4. atomic seal in one write unit under the custody root.  G5W-F3: all
+    # three artifact kinds write through collision-proof preservation -
+    # identical bytes replay as a no-op, differing content lands additively
+    # and never overwrites a prior artifact.
     run_dir = custody / day / f"read-{started.strftime('%Y%m%dT%H%M%S%f')}"
     if failure is not None:
-        failure_path = run_dir / "witness-failure.json"
-        _atomic_write(failure_path, _canonical(failure))
+        failure_path, _w = _atomic_write_preserve(
+            run_dir / "witness-failure.json", _canonical(failure), dedupe=False
+        )
         if failure_source is not None:
             raise failure_source
         raise WitnessError(failure["failure_reason"] + f" (preserved at {failure_path})")
@@ -273,6 +346,12 @@ def perform_witness_read(
             }
         except (OSError, ValueError):
             version = {"release_manifest_path": str(manifest_rel), "unreadable": True}
+    # Idempotency preserved: a byte-identical re-seal is a no-op replay;
+    # distinct content never overwrites - it lands at an additive sibling.
+    # The credential is sealed first so the envelope pins its ACTUAL path.
+    cred_path, _cw = _atomic_write_preserve(
+        run_dir / "channel-read-credential.json", cred_bytes
+    )
     envelope = {
         "schema": ENVELOPE_SCHEMA,
         "credential_sha256": cred_sha,
@@ -284,21 +363,11 @@ def perform_witness_read(
         },
         "version": version,
         "custody_root": str(custody),
-        "credential_path": str(run_dir / "channel-read-credential.json"),
+        "credential_path": str(cred_path),
         "clock": {"start": started.isoformat(), "end": ended.isoformat()},
     }
-    cred_path = run_dir / "channel-read-credential.json"
-    env_path = run_dir / "custody-envelope.json"
-    # Idempotency: a byte-identical re-seal is a no-op success - the witness
-    # never rewrites identical bytes, so repeated reads over an unchanged
-    # snapshot mint no new artifacts beyond their own clock-distinct runs.
-    cred_idempotent = cred_path.is_file() and cred_path.read_bytes() == cred_bytes
-    if not cred_idempotent:
-        _atomic_write(cred_path, cred_bytes)
     env_bytes = _canonical(envelope)
-    env_idempotent = env_path.is_file() and env_path.read_bytes() == env_bytes
-    if not env_idempotent:
-        _atomic_write(env_path, env_bytes)
+    env_path, _ew = _atomic_write_preserve(run_dir / "custody-envelope.json", env_bytes)
     return {
         "credential": credential,
         "credential_path": str(cred_path),

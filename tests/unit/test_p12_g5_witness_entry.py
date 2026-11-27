@@ -295,3 +295,131 @@ def test_five_minute_index_rewrite_produces_no_use_events(tmp_path):
     (job_root / "DATES.json").write_text(json.dumps(index, sort_keys=True) + chr(10))
     channel_files = sorted(p.name for p in job_root.iterdir())
     assert channel_files == ["CURRENT_DAILY_CORE_BASE24.json", "DATES.json"]
+
+
+# ---------------------------------------------------------------------------
+# rework round g5-witness-rework-dev1-succ6-r1: the three blocking findings
+# ---------------------------------------------------------------------------
+
+
+def test_omitted_ancestors_declaration_refused_fail_closed(tmp_path):
+    # G5W-F1 audit probe reproduction: omitting p10_writable_ancestors must
+    # NOT silently drop isolation - the read refuses before any byte read.
+    core, job_root, custody = _fixture(tmp_path)
+    cfg = _config(job_root, custody)
+    del cfg["p10_writable_ancestors"]
+    with pytest.raises(WitnessError, match="WITNESS_CUSTODY_DECLARATION_REQUIRED"):
+        perform_witness_read(cfg, now=_clock_factory())
+    assert not custody.exists() or list(custody.rglob("channel-read-credential.json")) == []
+
+
+def test_empty_ancestors_list_refused_fail_closed(tmp_path):
+    core, job_root, custody = _fixture(tmp_path)
+    cfg = _config(job_root, custody)
+    cfg["p10_writable_ancestors"] = []
+    with pytest.raises(WitnessError, match="WITNESS_CUSTODY_DECLARATION_REQUIRED"):
+        perform_witness_read(cfg, now=_clock_factory())
+
+
+def test_malformed_ancestors_entries_refused(tmp_path):
+    core, job_root, custody = _fixture(tmp_path)
+    cfg = _config(job_root, custody)
+    cfg["p10_writable_ancestors"] = [str(job_root), ""]
+    with pytest.raises(WitnessError, match="WITNESS_CUSTODY_DECLARATION_REQUIRED"):
+        perform_witness_read(cfg, now=_clock_factory())
+
+
+def test_nested_custody_under_job_root_refused_even_with_empty_declaration(tmp_path):
+    # the audit's exact probe: nested custody inside job_root must never
+    # succeed regardless of declaration gaps - here with a valid non-empty
+    # declaration that does NOT mention job_root, the intrinsic refusal holds
+    core, job_root, custody = _fixture(tmp_path)
+    evil = job_root / "nested-custody"
+    cfg = _config(job_root, evil)
+    cfg["p10_writable_ancestors"] = ["/some/unrelated/ods-root"]
+    with pytest.raises(WitnessError, match="WITNESS_CUSTODY_UNDER_P10_WRITABLE"):
+        perform_witness_read(cfg, now=_clock_factory())
+
+
+def test_malformed_dates_json_typed_failure_with_preserved_artifact(tmp_path):
+    # G5W-F2 audit probe reproduction: malformed DATES.json must surface as a
+    # typed witness failure (never raw JSONDecodeError) and preserve the
+    # failure artifact inside custody.
+    core, job_root, custody = _fixture(tmp_path)
+    (job_root / "DATES.json").write_bytes(b"{ not json at all")
+    try:
+        perform_witness_read(_config(job_root, custody), now=_clock_factory())
+        raised = None
+    except WitnessError as exc:
+        raised = exc
+    except Exception as exc:  # noqa: BLE001 - a raw exception here is the audit's exact defect
+        pytest.fail(f"raw exception leaked: {type(exc).__name__}: {exc}")
+    assert raised is not None
+    assert "WITNESS_DATES_INDEX_MALFORMED" in str(raised)
+    failures = list(custody.rglob("witness-failure.json*"))
+    assert len(failures) == 1
+    payload = json.loads(failures[0].read_text())
+    assert "WITNESS_DATES_INDEX_MALFORMED" in payload["failure_reason"]
+
+
+def test_non_object_dates_index_typed_failure(tmp_path):
+    core, job_root, custody = _fixture(tmp_path)
+    (job_root / "DATES.json").write_text("[1,2,3]")
+    with pytest.raises(WitnessError, match="WITNESS_DATES_INDEX_MALFORMED"):
+        perform_witness_read(_config(job_root, custody), now=_clock_factory())
+
+
+def test_same_start_double_failure_both_preserved(tmp_path):
+    # G5W-F3 audit probe reproduction: two failed attempts sharing the same
+    # start timestamp must BOTH be preserved - the second never replaces the
+    # first.
+    core, job_root, custody = _fixture(tmp_path)
+    cfg = _config(job_root, custody)
+    cfg["market_date"] = "2026-11-25"  # uncommitted: deterministic failure
+
+    def frozen_clock():
+        return datetime(2026, 11, 24, 19, 1, 0, tzinfo=TZ)
+
+    for _ in range(2):
+        with pytest.raises(WitnessError, match="WITNESS_COMMIT_ENTRY_MISSING"):
+            perform_witness_read(cfg, now=frozen_clock)
+    failures = sorted(custody.rglob("witness-failure*.json"))
+    assert len(failures) == 2, [str(f) for f in failures]
+    names = sorted(f.name for f in failures)
+    assert names == ["witness-failure-2.json", "witness-failure.json"]
+    for f in failures:
+        payload = json.loads(f.read_text())
+        assert "WITNESS_COMMIT_ENTRY_MISSING" in payload["failure_reason"]
+
+
+def test_same_start_triple_failure_all_preserved(tmp_path):
+    core, job_root, custody = _fixture(tmp_path)
+    cfg = _config(job_root, custody)
+    cfg["market_date"] = "2026-11-25"
+
+    def frozen_clock():
+        return datetime(2026, 11, 24, 19, 1, 0, tzinfo=TZ)
+
+    for _ in range(3):
+        with pytest.raises(WitnessError):
+            perform_witness_read(cfg, now=frozen_clock)
+    failures = sorted(custody.rglob("witness-failure*.json"))
+    assert len(failures) == 3
+
+
+def test_identical_repeated_failures_also_all_preserved(tmp_path):
+    # evidence-first semantics per the rework contract: even byte-identical
+    # repeated failures are distinct evidence events and every one of them
+    # is preserved additively - failure artifacts never dedupe
+    core, job_root, custody = _fixture(tmp_path)
+    cfg = _config(job_root, custody)
+    cfg["market_date"] = "2026-11-25"
+
+    def frozen_clock():
+        return datetime(2026, 11, 24, 19, 1, 0, tzinfo=TZ)
+
+    for _ in range(2):
+        with pytest.raises(WitnessError):
+            perform_witness_read(cfg, now=frozen_clock)
+    failures = sorted(custody.rglob("witness-failure*.json"))
+    assert len(failures) == 2

@@ -408,7 +408,10 @@ def _preopen_account(tmp_path, plan, facts=None):
     qbox = [_quote("10.66", box[0])]
     store = PaperOrderStore(tmp_path / "paper.sqlite", clock=now)
     app = _PreopenAppStub(plan, facts)
-    return PaperAccount(app=app, store=store, quotes=_quotes(now, qbox), now=now)
+    from tests.unit.e5_gate_fixtures import make_compliant_gate
+
+    gate, _register, _doc = make_compliant_gate(cutoff=lambda: box[0])
+    return PaperAccount(app=app, store=store, quotes=_quotes(now, qbox), now=now, use_admission=gate)
 
 
 def test_preopen_dependency_blocked_when_fact_unavailable(tmp_path):

@@ -166,6 +166,7 @@ def build_paper_service(
     intraday: IntradaySeries | None = None,
     daily_kline: Any | None = None,
     now: Callable[[], datetime] | None = None,
+    use_admission: Any | None = None,
 ) -> PaperService:
     """Assemble the paper service over the bound desktop applications.
 
@@ -180,8 +181,13 @@ def build_paper_service(
     if daily_kline is None:
         daily_kline = intraday if hasattr(intraday, "fetch_daily_kline") else DailyKlineSeries()
     store = PaperOrderStore(Path(state_dir) / PAPER_STORE_NAME, clock=clock)
+    # E5 use-admission (final-acceptance wiring): the gate is a deployment
+    # input, never silently constructed.  When no gate is supplied every plan
+    # confirm fails closed with E5_GATE_UNBOUND - production enablement must
+    # wire the trusted registry snapshot explicitly, per the ruling.
     accounts = {
-        account_id: PaperAccount(app=app, store=store, quotes=quotes, now=clock)
+        account_id: PaperAccount(app=app, store=store, quotes=quotes, now=clock,
+                                 use_admission=use_admission)
         for account_id, app in applications.items()
     }
     service = PaperService(

@@ -88,7 +88,10 @@ def env(tmp_path):
     qbox = [_quote("11.60", box[0])]
     store = PaperOrderStore(tmp_path / "paper.sqlite", clock=now)
     app = apps["SYN-P12-A"]
-    account = PaperAccount(app=app, store=store, quotes=_quotes(now, qbox), now=now)
+    from tests.unit.e5_gate_fixtures import make_compliant_gate
+
+    gate, _reg, _doc = make_compliant_gate(cutoff=lambda: box[0])
+    account = PaperAccount(app=app, store=store, quotes=_quotes(now, qbox), now=now, use_admission=gate)
     return account, app, box, qbox, now
 
 
@@ -388,36 +391,61 @@ def test_e7_duplicate_confirm_rejected_per_contract_wording(env):
     assert again.status == "rejected" and again.reason_code == "DUPLICATE_ORDER"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="E7-ADOPTION-GATE-ABSENT: the confirm path resolves plan, window, "
-    "funding, bucket capacity and now package/account versions, but never "
-    "consults adoption state; the rejection vocabulary carries no adoption code, "
-    "so an unadopted action cannot be refused at the order seam today",
-)
 def test_e7_unadopted_action_refused_at_confirm_gate():
-    adoption_vocabulary = {"ADOPTION_NOT_ADOPTED"}
-    assert adoption_vocabulary.issubset(set(REJECT)), (
-        "rejection vocabulary has no adoption code: "
-        + str(sorted(adoption_vocabulary - set(REJECT)))
-    )
+
+    """BEFORE/AFTER for E7-ADOPTION-GATE-ABSENT.
+
+
+
+    BEFORE: the confirm path never consulted adoption state.  AFTER
+
+    (final-acceptance wiring): the use-admission gate is consulted for
+
+    every plan confirm before the version tokens, and the rejection
+
+    vocabulary carries typed E5 codes.  Adoption-state enforcement is no
+
+    longer absent at the seam; the remaining unified-gate residuals are
+
+    risk-policy consultation and legacy tokenless versioning."""
+
+    assert "E5_NOT_ADMITTED" in REJECT
+
+    assert "E5_REVOKED" in REJECT
+
+    assert "E5_EXPIRED" in REJECT
+
+    assert "E5_BINDING_MISMATCH" in REJECT
+
+    import quanthus.p12_paper.application as paper_app
+
+    import inspect as _inspect
+
+
+
+    source = _inspect.getsource(paper_app.PaperAccount.submit)
+
+    assert "use_admission" in source
+
+
+
 
 
 @pytest.mark.xfail(
     strict=True,
     reason="E7-UNIFIED-GATE-SEAM-ABSENT: package/account version, window, "
     "funding and bucket capacity are checked in one ordered confirm path, "
-    "but adoption and risk are not consulted at the seam; there is no single "
+    "but risk is not consulted at the seam; there is no single "
     "six-facet implementation point and legacy tokenless confirms stay unversioned",
 )
 def test_e7_unified_preconfirmation_checkpoint_exists():
     import quanthus.p12_paper.application as paper_app
 
     source = inspect.getsource(paper_app.PaperAccount.submit)
-    adoption_checked = "adoption" in source or "missing_for_action" in source
+    adoption_checked = "use_admission" in source
     risk_checked = "risk_check" in source
     assert adoption_checked and risk_checked, (
-        "submit() checks versions/window/funding but not adoption and risk: "
+        "submit() checks use-admission/versions/window/funding but not risk: "
         "the unified six-facet pre-confirmation checkpoint is absent"
     )
 
@@ -565,4 +593,117 @@ def test_e7_legacy_tokenless_confirm_compatibility_documented(env):
     out = account.submit(command)
     assert out.status in ("filled", "open")
     assert account.order(CONFIRM_ID) is not None
+
+
+
+# ---------------------------------------------------------------------------
+# final-acceptance E5 wiring matrix (round final-acceptance-dev1-succ6-r1)
+# ---------------------------------------------------------------------------
+
+
+def _account_with_gate(env, gate):
+    account, app, box, qbox, now = env
+    return PaperAccount(app=app, store=account._store, quotes=account._quotes,
+                        now=now, use_admission=gate), app, box, qbox, now
+
+
+def test_e5_gate_unbound_refuses_fail_closed(env):
+    """A desk with no gate wired refuses every plan confirm fail-closed -
+    the production enablement consequence of the ruling."""
+    account, app, box, qbox, now = env
+    bare = PaperAccount(app=app, store=account._store.__class__(account._store._path, clock=now),
+                        quotes=account._quotes, now=now)
+    out = bare.submit(OrderCommand(CONFIRM_ID, "buy", "600000", 400, Decimal("12.40")))
+    assert out.status == "rejected" and out.reason_code == "E5_GATE_UNBOUND"
+
+
+def test_e5_compliant_admission_passes_to_e7_layer(env):
+    """Positive: compliant trusted registry -> admission -> E7 checks -> fill."""
+    account, app, box, qbox, now = env  # env fixture binds the compliant gate
+    out = _confirm(account)
+    assert out.status == "filled"
+    assert app.paper_projection().quantity("600000") == 400
+
+
+def test_e5_no_registration_refuses_at_e5_layer(env):
+    """Reverse: an empty trusted registry refuses the confirm before any
+    version check runs (the probe-A2 violation is now closed)."""
+    from quanthus.p12_paper.use_admission import UseAdmissionGate
+    account, app, box, qbox, now = env
+    gate = UseAdmissionGate(registry_records=[], receipt_bytes_by_sha={},
+                            environment={}, cutoff=lambda: box[0], purpose_mode="formal_daily")
+    gated, app2, box2, qbox2, now2 = _account_with_gate(env, gate)
+    out = gated.submit(OrderCommand(CONFIRM_ID, "buy", "600000", 400, Decimal("12.40")))
+    assert out.status == "rejected"
+    assert out.reason_code == "E5_NOT_ADMITTED"
+    assert app.paper_projection().quantity("600000") == 0
+
+
+def test_e5_binding_mismatch_refuses_with_status(env):
+    """A receipt whose bindings diverge from the actual environment refuses
+    with the typed binding-mismatch reason."""
+    from tests.unit.e5_gate_fixtures import make_compliant_gate
+    gate, register, doc = make_compliant_gate(
+        cutoff=lambda: datetime(2026, 11, 19, 14, 0, 0, tzinfo=SHANGHAI),
+        env_overrides={"p11_run_id": "different-run"},
+    )
+    # rebuild the environment so the receipt pins no longer match it
+    gate._environment = dict(gate._environment, p11_run_id="different-run")
+    account, app, box, qbox, now = env
+    gated = PaperAccount(app=app, store=account._store, quotes=account._quotes,
+                         now=now, use_admission=gate)
+    out = gated.submit(OrderCommand(CONFIRM_ID, "buy", "600000", 400, Decimal("12.40")))
+    assert out.status == "rejected"
+    assert out.reason_code == "E5_BINDING_MISMATCH"
+
+
+def test_e5_expired_receipt_refuses_at_e5_layer(env):
+    """A confirm evaluated after the receipt validity window refuses expired."""
+    from tests.unit.e5_gate_fixtures import make_compliant_gate, T_EFFECTIVE
+    account, app, box, qbox, now = env
+    late = datetime(2026, 11, 20, 10, 0, 0, tzinfo=SHANGHAI)  # past expires_at
+    gate, register, doc = make_compliant_gate(cutoff=lambda: late)
+    gated = PaperAccount(app=app, store=account._store, quotes=account._quotes,
+                         now=now, use_admission=gate)
+    out = gated.submit(OrderCommand(CONFIRM_ID, "buy", "600000", 400, Decimal("12.40")))
+    assert out.status == "rejected"
+    assert out.reason_code == "E5_EXPIRED"
+
+
+def test_e5_revoked_receipt_refuses_at_e5_layer(env):
+    """A revocation fully visible before the confirm cutoff refuses revoked."""
+    from tests.unit.e5_gate_fixtures import make_compliant_gate
+    from test_p12_e5_use_receipt import make_revoke, make_environment
+    account, app, box, qbox, now = env
+    gate, register, doc = make_compliant_gate(cutoff=lambda: box[0])
+    t_rev = datetime(2026, 11, 18, 21, 30, 0, tzinfo=SHANGHAI)
+    revoke = make_revoke(register, sequence=2, issued_at=t_rev, effective_at=t_rev,
+                         visible_at=datetime(2026, 11, 18, 21, 45, 0, tzinfo=SHANGHAI))
+    gate._records = list(gate._records) + [revoke]
+    gated = PaperAccount(app=app, store=account._store, quotes=account._quotes,
+                         now=now, use_admission=gate)
+    out = gated.submit(OrderCommand(CONFIRM_ID, "buy", "600000", 400, Decimal("12.40")))
+    assert out.status == "rejected"
+    assert out.reason_code == "E5_REVOKED"
+
+
+def test_e5_refusal_is_ephemeral_and_retryable(env):
+    """E5 outcomes are confirm-instant properties: nothing is stored, and a
+    retry after the registry catches up may succeed."""
+    from quanthus.p12_paper.use_admission import UseAdmissionGate
+    from tests.unit.e5_gate_fixtures import make_compliant_gate
+    account, app, box, qbox, now = env
+    empty = UseAdmissionGate(registry_records=[], receipt_bytes_by_sha={},
+                             environment={}, cutoff=lambda: box[0], purpose_mode="formal_daily")
+    store = account._store
+    gated = PaperAccount(app=app, store=store, quotes=account._quotes,
+                         now=now, use_admission=empty)
+    out = gated.submit(OrderCommand(CONFIRM_ID, "buy", "600000", 400, Decimal("12.40")))
+    assert out.status == "rejected" and out.reason_code == "E5_NOT_ADMITTED"
+    assert gated.orders() == []
+    # registry catches up: same order id now evaluates admitted and fills
+    good, register, doc = make_compliant_gate(cutoff=lambda: box[0])
+    gated._use_admission = good
+    retry = gated.submit(OrderCommand(CONFIRM_ID, "buy", "600000", 400, Decimal("12.40")))
+    assert retry.status in ("filled", "open")
 

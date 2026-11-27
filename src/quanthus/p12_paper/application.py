@@ -337,11 +337,13 @@ class PaperAccount:
         store: PaperOrderStore,
         quotes: QuoteService,
         now: Callable[[], datetime] | None = None,
+        use_admission: Any | None = None,
     ) -> None:
         self._app = app
         self._store = store
         self._quotes = quotes
         self._now = now or _utcnow
+        self._use_admission = use_admission
         self._account_id = app.scope.account_id
 
     # ---- queries ---------------------------------------------------------------
@@ -473,6 +475,24 @@ class PaperAccount:
                 return self._reject(command, "PLAN_NOT_FOUND", None)
             if plan.side != command.side or plan.security_code != command.security_code:
                 return self._reject(command, "ORDER_CONTEXT_MISMATCH", None)
+            # E5 use-admission gate (final-acceptance wiring, approved minimal):
+            # every plan confirm first passes the trusted use-admission layer.
+            # The evaluation is ephemeral like the version tokens - registry
+            # state, effectiveness and revocation are properties of the confirm
+            # instant, so nothing is stored and a later-valid retry may succeed.
+            from quanthus.p12_paper.use_admission import action_for_plan
+
+            if self._use_admission is None:
+                return self._reject_ephemeral(command, "E5_GATE_UNBOUND", None)
+            # target_qty is part of the published-plan contract; test stubs
+            # modelling only delta fall back to zero (never widening a buy).
+            action = action_for_plan(plan.side, getattr(plan, "target_qty", 0))
+            admission = self._use_admission.evaluate(action=action, account_id=self._account_id)
+            if admission.status != "ADMITTED_FOR_PURPOSE":
+                reason = "E5_" + admission.status
+                if reason not in REJECT:
+                    reason = "E5_NOT_ADMITTED"
+                return self._reject_ephemeral(command, reason, None)
             # E7 version gates: when the confirm carries the package digest
             # and/or account revision it was issued against, both are compared
             # with the currently effective values.  A mismatch means the

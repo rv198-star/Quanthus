@@ -63,6 +63,17 @@ REJECT = {
     "PREOPEN_SUSPENSION_UNAVAILABLE": "suspension/resumption fact for this plan has no named supply",
     "PREOPEN_LIMIT_PRICE_UNAVAILABLE": "native limit-price fact for this plan has no named supply",
     "PREOPEN_AUCTION_UNAVAILABLE": "call-auction fact for this plan has no named supply",
+    # E5 use-admission gate (final-acceptance wiring): the confirm is
+    # refused at the use-admission layer with the deterministic outcome
+    # carried in the reason.  Distinct codes per outcome family.
+    "E5_NOT_ADMITTED": "no trusted use admission for this action at the confirm cutoff",
+    "E5_BINDING_MISMATCH": "the use-receipt bindings mismatch the actual environment",
+    "E5_NOT_EFFECTIVE": "the use receipt is not yet effective at the confirm cutoff",
+    "E5_REVOKED": "the use receipt was revoked at or before the confirm cutoff",
+    "E5_EXPIRED": "the use receipt expired at the confirm cutoff",
+    "E5_EVIDENCE_ERROR": "the registered use receipt evidence cannot be verified",
+    "E5_REGISTRY_UNAVAILABLE": "the trusted use-adoption registry cannot be derived",
+    "E5_GATE_UNBOUND": "no use-admission gate is wired for this desk; confirms fail closed",
 }
 
 ORDER_STATUS = {

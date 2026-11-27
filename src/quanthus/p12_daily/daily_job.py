@@ -37,7 +37,10 @@ from quanthus.p12_daily.consumer_sidecar import (
     read_sidecar,
 )
 from quanthus.p12_daily.consumer_evidence import write_evidence_record
-from quanthus.p12_daily.consumer_sidecar import resolve_sidecar_record
+from quanthus.p12_daily.consumer_sidecar import (
+    resolve_sidecar_record,
+    validate_member_root_binding,
+)
 from quanthus.p12_daily.daily_core_input import (
     EXCHANGE_TZ,
     DailyCoreSnapshot,
@@ -1310,6 +1313,39 @@ def _run_daily_inner(
         receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
         finalize()
         return receipt
+    # Round h1-sidecar-wiring-dev1-succ6-r1 / addendum A1 clause 4: the
+    # injected envelope, the sidecar resolution and the consumption receipt
+    # all bind ONE market date.  An envelope declaring a different T than
+    # this run is a named same-batch refusal, never a silent mismatch.
+    envelope_day = raw_history.get("market_date")
+    if envelope_day and str(envelope_day) != market_date.isoformat():
+        t = stage("history", t, result="blocked", reason_code="history_inputs_unavailable")
+        _blocked_receipt(
+            receipt,
+            InputBlock(
+                reason_code="INPUT_UNAVAILABLE",
+                detail=(
+                    "raw history envelope market_date " + str(envelope_day)
+                    + " does not match this run's market_date "
+                    + market_date.isoformat()
+                    + "; the H1 envelope, sidecar resolution and consumption "
+                    "receipt must bind one market date"
+                ),
+                checked_at=moment,
+                expected_market_date=market_date,
+                observed_market_date=snapshot.market_date,
+            ),
+            market_date=market_date,
+            missing_members=["history_inputs"],
+        )
+        receipt["history_inputs_unavailable"] = {
+            "reason": "envelope market_date mismatch",
+            "envelope_market_date": str(envelope_day),
+            "run_market_date": market_date.isoformat(),
+        }
+        receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        finalize()
+        return receipt
     t = stage("history", t, result="carried", schema=raw_history_marker)
 
     # M2 F11 / audit R7: each declared corporate-action / adjustment field is
@@ -1511,6 +1547,12 @@ def _run_daily_inner(
                 Path(sidecar_root),
                 market_date=market_date.isoformat(),
                 purpose_id=sidecar_purpose or "production_daily",
+                # Round h1-sidecar-wiring-dev1-succ6-r1 / addendum A1:
+                # the version is selected AS OF the configured consumer
+                # cutoff - a later-visible REVISE/WITHDRAW never replaces
+                # the in-cutoff version, a withdrawn-at-cutoff version is
+                # refused, unknown/crossing visibility fails closed.
+                decision_cutoff=decision_cutoff,
             )
             sidecar_path = resolved_sidecar.path
             receipt["consumer_sidecar_resolution"] = {
@@ -1548,23 +1590,87 @@ def _run_daily_inner(
     # REVISE/WITHDRAW event never becomes a same-day replacement package.
     sidecar_read = None
     if sidecar_path is not None:
+        # Round h1-sidecar-wiring-dev1-succ6-r1 / addendum A1 clause 2: the
+        # record's declared manifest binds the member payload root inside
+        # the entitled Core root of the SAME qualified input this run
+        # consumes (same-batch binding), with per-member id/path/sha/size
+        # re-verified against the bound manifest inventory.  The metadata
+        # store root keeps its store role only.  A frozen v1-layout record
+        # whose synthetic manifest reference cannot resolve locally keeps
+        # the legacy metadata-root member resolution unchanged.
+        member_files_root = (
+            resolved_sidecar.member_files_root
+            if resolved_sidecar is not None
+            else (
+                sidecar_path.parent.parent
+                if sidecar_path.parent.name in ("synthetic", "fixtures")
+                else sidecar_path.parent
+            )
+        )
+        member_root_binding = None
+        member_root_error = None
+        try:
+            # The binding layout comes from the product-root resolution when
+            # present; an explicit --sidecar path self-declares through the
+            # envelope schema it carries (an R2 envelope never falls back to
+            # the v1 synthetic-manifest exception).
+            explicit_layout = "v1_root"
+            if resolved_sidecar is None:
+                try:
+                    _head = json.loads(sidecar_path.read_bytes().decode("utf-8"))
+                    if isinstance(_head, dict) and _head.get("schema") == (
+                        "quanthus.p10.sidecar-verified-event-envelope.v1"
+                    ):
+                        explicit_layout = "r2_records"
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    explicit_layout = "v1_root"
+            member_root_binding = validate_member_root_binding(
+                sidecar_path,
+                entitled_core_root=Path(snapshot.core_root),
+                qualified_manifest_sha256=snapshot.core_manifest_sha256,
+                layout=(
+                    (resolved_sidecar.diagnostics or {}).get("layout")
+                    if resolved_sidecar is not None else explicit_layout
+                ) or "v1_root",
+            )
+        except SidecarError as exc:
+            member_root_error = str(exc)
+        if member_root_error is not None:
+            t = stage("sidecar", t, result="blocked", detail=member_root_error)
+            _blocked_receipt(
+                receipt,
+                InputBlock(
+                    reason_code="INPUT_UNAVAILABLE",
+                    detail="consumer sidecar member-root binding failed: "
+                    + member_root_error,
+                    checked_at=moment,
+                    expected_market_date=market_date,
+                    observed_market_date=snapshot.market_date,
+                ),
+                market_date=market_date,
+                missing_members=["consumer_sidecar"],
+            )
+            receipt["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            finalize()
+            return receipt
+        if member_root_binding is not None:
+            member_files_root = member_root_binding.member_root
+            receipt["consumer_sidecar_member_root"] = {
+                "member_root": str(member_root_binding.member_root),
+                "manifest_path": str(member_root_binding.manifest_path),
+                "manifest_sha256": member_root_binding.manifest_sha256,
+                "entitled_core_root": str(Path(snapshot.core_root)),
+                "same_batch": True,
+            }
         try:
             sidecar_read = read_sidecar(
                 sidecar_path,
                 consumer_now=moment,
                 decision_cutoff=decision_cutoff,
-                # Member paths are relative to the product root the record
-                # was resolved from; an explicit --sidecar keeps the legacy
-                # fixture heuristic (the dir containing "synthetic/x.json").
-                member_files_root=(
-                    resolved_sidecar.member_files_root
-                    if resolved_sidecar is not None
-                    else (
-                        sidecar_path.parent.parent
-                        if sidecar_path.parent.name in ("synthetic", "fixtures")
-                        else sidecar_path.parent
-                    )
-                ),
+                # Member paths resolve against the bound member payload root
+                # (addendum A1) or the legacy metadata/fixture root when the
+                # frozen v1 fixture layout binds no resolvable manifest.
+                member_files_root=member_files_root,
             )
         except SidecarError as exc:
             t = stage("sidecar", t, result="blocked", detail=str(exc))
@@ -2079,6 +2185,202 @@ def _cli_runner_ref() -> tuple[str, str, str]:
     return ("quanthus.p12_daily.daily_job", "cli", "sha256:" + file_sha)
 
 
+def _json_wire_norm(value):
+    """Project one wire payload onto JSON-native values for hashing.
+
+    Mirrors the replay wire boundary: Decimal -> exact source-precision
+    text, datetime -> ISO-8601 preserving its own offset, date -> ISO date.
+    Any other object raises TypeError - the injection evidence never hashes
+    a silent default=str representation."""
+    from decimal import Decimal
+    if isinstance(value, dict):
+        return {k: _json_wire_norm(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_wire_norm(v) for v in value]
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise TypeError(
+        "raw-history wire boundary: unmapped object "
+        + type(value).__name__ + " cannot be canonicalized"
+    )
+
+
+def _sha256_json(payload) -> str:
+    import hashlib as _hl
+    canonical = json.dumps(
+        _json_wire_norm(payload),
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    return "sha256:" + _hl.sha256(canonical).hexdigest()
+
+
+def build_raw_history_injection(
+    *,
+    raw_history_root: Path,
+    state_dir: Path,
+    account_id: str,
+    market_date: date,
+    decision_cutoff: datetime,
+    base_package_root: Path | None = None,
+    calendar_members_path: Path | None = None,
+    read_history_fn=None,
+    source_map_cls=None,
+    account_facts_fn=None,
+) -> dict:
+    """Round h1-sidecar-wiring-dev1-succ6-r1: build the H1 injection once.
+
+    Reads the H1 mapping package root (BASE-MEMBERS.json + DAILY-MEMBERS.json)
+    through the frozen SourceMap, calls the accepted 749A read_history reader
+    with purpose production_daily at the run point, and returns the injection
+    outcome: the verbatim envelope when the read qualifies, plus the coverage
+    receipt, the SourceMap binding summary (member roots + map digests) and
+    the envelope/coverage digests for the run receipt.  A failed read NEVER
+    becomes an envelope: the job then receives no envelope and blocks with
+    the original history_inputs_unavailable semantics.
+
+    Callable seams exist so the synthetic fixture tests drive the same code
+    path with a controlled reader/map; the production defaults are the real
+    read_history / SourceMap / _account_facts."""
+    from quanthus.p12_history.clocks import FORMAL_DAILY_UPDATE
+    if read_history_fn is None:
+        from quanthus.p12_history.reader import read_history as read_history_fn
+    if source_map_cls is None:
+        from quanthus.p12_history.source_pins import SourceMap as source_map_cls
+    if account_facts_fn is None:
+        account_facts_fn = _account_facts
+
+    root = Path(raw_history_root)
+    base_members = root / "BASE-MEMBERS.json"
+    daily_members = root / "DAILY-MEMBERS.json"
+    binding = {
+        "raw_history_root": str(root),
+        "base_members_path": str(base_members),
+        "daily_members_path": str(daily_members),
+        "base_members_sha256": None,
+        "daily_members_sha256": None,
+        "base_package_root": str(base_package_root) if base_package_root else None,
+        "calendar_members_path": str(calendar_members_path) if calendar_members_path else None,
+    }
+    for key, path in (("base_members_sha256", base_members), ("daily_members_sha256", daily_members)):
+        if path.is_file():
+            import hashlib as _hl
+            binding[key] = "sha256:" + _hl.sha256(path.read_bytes()).hexdigest()
+    missing = [
+        str(p) for p in (base_members, daily_members) if not p.is_file()
+    ]
+    if missing:
+        return {
+            "ok": False,
+            "error": "H1 raw-history mapping package incomplete: missing "
+            + ", ".join(missing),
+            "source_map_binding": binding,
+        }
+    try:
+        kwargs = {}
+        if base_package_root is not None:
+            kwargs["base_package_root"] = Path(base_package_root)
+        if calendar_members_path is not None:
+            kwargs["calendar_members_path"] = Path(calendar_members_path)
+        source_map = source_map_cls(base_members, daily_members, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - input fault, never a bypass
+        return {
+            "ok": False,
+            "error": "H1 SourceMap construction failed: "
+            + type(exc).__name__ + ": " + str(exc),
+            "source_map_binding": binding,
+        }
+    try:
+        holdings, pending, _state, _digest = account_facts_fn(state_dir, account_id)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "error": "account facts for the H1 universe read failed: "
+            + type(exc).__name__ + ": " + str(exc),
+            "source_map_binding": binding,
+        }
+    try:
+        result = read_history_fn(
+            market_date,
+            decision_cutoff,
+            holdings=holdings,
+            pending=pending,
+            source_map=source_map,
+            purpose=FORMAL_DAILY_UPDATE,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "error": "H1 read_history raised: "
+            + type(exc).__name__ + ": " + str(exc),
+            "source_map_binding": binding,
+        }
+    coverage = dict(result.coverage or {})
+    try:
+        coverage_digest = _sha256_json(coverage)
+    except TypeError as exc:
+        return {
+            "ok": False,
+            "error": "H1 coverage receipt is not wire-canonical: " + str(exc),
+            "source_map_binding": binding,
+        }
+    outcome = {
+        "ok": result.status == "READ",
+        "reader_status": result.status,
+        "read_at": result.read_at,
+        "coverage": coverage,
+        "coverage_sha256": coverage_digest,
+        "source_map_binding": binding,
+    }
+    if result.status == "READ":
+        try:
+            outcome["raw_history"] = result.raw_history
+            outcome["envelope_sha256"] = _sha256_json(result.raw_history)
+        except TypeError as exc:
+            outcome["ok"] = False
+            outcome["error"] = (
+                "H1 envelope is not wire-canonical: " + str(exc)
+            )
+            outcome.pop("raw_history", None)
+    else:
+        block = coverage.get("day_block") or {}
+        outcome["error"] = (
+            "H1 read_history returned INPUT_BLOCKED: "
+            + str(block.get("reason_code") or "unnamed day_block")
+            + (" - " + str(block.get("detail")) if block.get("detail") else "")
+        )
+    return outcome
+
+
+def _injection_input_evidence(injection: dict) -> dict:
+    """The run receipt's input evidence for one H1 injection attempt.
+
+    Records the SourceMap binding summary (member roots and the two frozen
+    map digests), the envelope/coverage digests and the coverage receipt
+    verbatim; a failed injection carries its honest unavailable reason.
+    The envelope bytes themselves are transported verbatim to run_daily -
+    only their digest is duplicated here."""
+    evidence = {
+        "kind": "p12.h1-raw-history-injection.v1",
+        "reader_status": injection.get("reader_status"),
+        "read_at": injection.get("read_at"),
+        "source_map_binding": injection.get("source_map_binding"),
+        "envelope_sha256": injection.get("envelope_sha256"),
+        "coverage_sha256": injection.get("coverage_sha256"),
+        "purpose": "production_daily",
+    }
+    if injection.get("coverage") is not None:
+        evidence["coverage"] = injection["coverage"]
+    if injection.get("error"):
+        evidence["unavailable_reason"] = injection["error"]
+    return evidence
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", type=Path, required=True)
@@ -2156,6 +2458,38 @@ def main(argv: list[str] | None = None) -> int:
         "(task #726); unset writes no evidence record",
     )
     parser.add_argument(
+        "--raw-history-root",
+        type=Path,
+        default=(
+            Path(os.environ["QUANTHUS_P12_RAW_HISTORY_ROOT"])
+            if os.environ.get("QUANTHUS_P12_RAW_HISTORY_ROOT")
+            else None
+        ),
+        help="H1 raw-history mapping package root (BASE-MEMBERS.json + "
+        "DAILY-MEMBERS.json); when set, the job calls the 749A read_history "
+        "reader at the run point with purpose production_daily and passes "
+        "the p11.raw-history-input.v1 envelope verbatim to run_daily "
+        "(round h1-sidecar-wiring-dev1-succ6-r1)",
+    )
+    parser.add_argument(
+        "--raw-history-base-root",
+        type=Path,
+        default=(
+            Path(os.environ["QUANTHUS_P12_RAW_HISTORY_BASE_ROOT"])
+            if os.environ.get("QUANTHUS_P12_RAW_HISTORY_BASE_ROOT")
+            else None
+        ),
+        help="override the SourceMap base package root (deployment-local "
+        "Base package path); default: the frozen pinned Base root",
+    )
+    parser.add_argument(
+        "--raw-history-calendar-map",
+        type=Path,
+        default=None,
+        help="optional P10 full-history calendar member map overriding the "
+        "Base calendar partition registration",
+    )
+    parser.add_argument(
         "--retract",
         action="store_true",
         help="append a retraction for --market-date instead of running",
@@ -2209,6 +2543,48 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     runner = _load_runner(args.runner, args.candidates)
+    # Round h1-sidecar-wiring-dev1-succ6-r1: the H1 injection runs at the
+    # run point, before run_daily.  A successful read passes the envelope
+    # verbatim; any failure keeps raw_history absent so run_daily blocks
+    # with the original history_inputs_unavailable semantics - the honest
+    # reason, coverage receipt and SourceMap binding ride the run receipt
+    # through input_evidence either way.
+    raw_history = None
+    input_evidence = None
+    if args.raw_history_root is not None:
+        if decision_cutoff is None:
+            write_input_blocked_receipt(
+                args.state_dir,
+                account_id=args.account,
+                market_date=market_date,
+                detail=(
+                    "--raw-history-root is configured but --decision-cutoff "
+                    "is absent; the H1 read needs the same tz-aware decision "
+                    "cutoff the run consumes"
+                ),
+                runner_ref=_cli_runner_ref(),
+                missing_members=("decision_cutoff",),
+                evidence_dir=args.evidence_dir,
+            )
+            return 2
+        injection = build_raw_history_injection(
+            raw_history_root=args.raw_history_root,
+            state_dir=args.state_dir,
+            account_id=args.account,
+            market_date=market_date,
+            decision_cutoff=decision_cutoff,
+            base_package_root=args.raw_history_base_root,
+            calendar_members_path=args.raw_history_calendar_map,
+        )
+        input_evidence = _injection_input_evidence(injection)
+        if injection.get("ok"):
+            raw_history = injection["raw_history"]
+        else:
+            print(
+                "p12-daily-job: H1 raw-history injection unavailable: "
+                + str(injection.get("error")),
+                file=sys.stderr,
+            )
     receipt = run_daily(
         state_dir=args.state_dir,
         job_root=args.job_root,
@@ -2223,6 +2599,8 @@ def main(argv: list[str] | None = None) -> int:
         evidence_dir=args.evidence_dir,
         decision_cutoff=decision_cutoff,
         calendar_root=args.calendar_root,
+        raw_history=raw_history,
+        input_evidence=input_evidence,
     )
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
     # A blocked or precheck run is a successful execution of the fail-closed

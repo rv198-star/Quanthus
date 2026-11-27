@@ -11,6 +11,7 @@ import pytest
 from quanthus.p10_daily_sidecar_publisher import (
     PublisherAdapterConfig,
     append_publication_record,
+    publish_sidecar_if_configured,
 )
 from quanthus.p10_sidecar_readability import (
     READABILITY_SCHEMA,
@@ -169,8 +170,12 @@ def test_unknown_group_fails_closed_and_preserves_committed_bytes(tmp_path):
     raw["readability"] = readability_block("nonexistent-group-726")
     pub.canonical_file(tmp_path / "adapter.json", raw)
     adapter = PublisherAdapterConfig.from_file(tmp_path / "adapter.json")
-    with pytest.raises(ReadabilityError, match="READ_GROUP_UNKNOWN"):
+    with pytest.raises(Exception) as excinfo:
         append_publication_record(cycle_config={}, entry=entry, adapter=adapter)
+    assert getattr(excinfo.value, "reason", str(excinfo.value)) in {
+        "READ_GROUP_UNKNOWN",
+        "G5_READABILITY_NOT_READY",
+    }
     record_files = sorted((adapter.metadata_root / "records").glob("*.json"))
     # append already committed durably before the readability stage failed
     assert len(record_files) == 1
@@ -209,7 +214,7 @@ def test_invalid_readability_config_rejected():
         )
     with pytest.raises(ReadabilityError, match="READABILITY_FIELDS_MISMATCH"):
         ReadabilityConfig.from_dict({"schema": READABILITY_SCHEMA, "read_group": "x"})
-    with pytest.raises(ReadabilityError, match="CREDENTIAL_MODE_MUST_NOT_GRANT_WRITE_OR_WORLD"):
+    with pytest.raises(ReadabilityError, match="CREDENTIAL_MUST_NOT_GRANT_WRITE_OR_WORLD"):
         ReadabilityConfig.from_dict(
             {
                 "schema": READABILITY_SCHEMA,
@@ -218,6 +223,103 @@ def test_invalid_readability_config_rejected():
                 "credential_mode": 0o644,
             }
         )
+
+
+def test_out_of_policy_mode_profiles_rejected_by_name():
+    base = readability_block()
+    with pytest.raises(ReadabilityError, match="DIRECTORY_MUST_RETAIN_READER_TRAVERSAL"):
+        ReadabilityConfig.from_dict(dict(base, dir_mode=0o2700))
+    with pytest.raises(ReadabilityError, match="DIRECTORY_MUST_BE_GROUP_READ_ONLY"):
+        ReadabilityConfig.from_dict(dict(base, dir_mode=0o2770))
+    with pytest.raises(ReadabilityError, match="CREDENTIAL_MUST_BE_GROUP_READABLE"):
+        ReadabilityConfig.from_dict(dict(base, credential_mode=0o600))
+    # the approved profile parses cleanly
+    config = ReadabilityConfig.from_dict(dict(base, dir_mode=0o2750, credential_mode=0o640))
+    assert config.dir_mode == 0o2750 and config.credential_mode == 0o640
+
+
+# --- 真实 publish 接缝：同值重试、真冲突、部分失败恢复 --------------------------
+
+
+def _seam_args(tmp_path):
+    core, entry, adapter = build_adapter_with_readability(tmp_path)
+    publication_root = tmp_path / "publication-root"
+    publication_root.mkdir(exist_ok=True)
+    config = pub.seam_config(publication_root, adapter, tmp_path)
+    return core, entry, adapter, config
+
+
+def _frozen_bytes(core, adapter):
+    receipt = core.parent / "p10-sidecar-publication.json"
+    record_files = sorted((adapter.metadata_root / "records").glob("*.json"))
+    return receipt, record_files, (
+        receipt.read_bytes() if receipt.exists() else None,
+        [path.read_bytes() for path in record_files],
+    )
+
+
+def test_real_seam_same_value_retry_preserves_success_and_single_event(tmp_path):
+    core, entry, adapter, config = _seam_args(tmp_path)
+    first = publish_sidecar_if_configured(config, entry)
+    assert first["status"] == "EVENT_RECORDED"
+    assert first["readability"]["state"] in {"NORMALIZED", "ALREADY_CONFORMING"}
+    receipt, record_files_before, frozen = _frozen_bytes(core, adapter)
+    second = publish_sidecar_if_configured(config, entry)
+    assert second["status"] == "EVENT_RECORDED"
+    assert second["appended"] is False
+    assert second["receipt"]["action"] == "RETAINED_EXISTING"
+    receipt_after, record_files_after, current = _frozen_bytes(core, adapter)
+    assert current == frozen
+    assert len(record_files_after) == 1
+    # attempt-specific normalization differs between first and retry but identity holds
+    assert second["core_manifest_sha256"] == first["core_manifest_sha256"]
+    assert second["record_id"] == first["record_id"]
+
+
+def test_real_seam_conflict_still_rejected(tmp_path):
+    core, entry, adapter, config = _seam_args(tmp_path)
+    first = publish_sidecar_if_configured(config, entry)
+    assert first["status"] == "EVENT_RECORDED"
+    receipt = core.parent / "p10-sidecar-publication.json"
+    poisoned = dict(json.loads(receipt.read_text()))
+    poisoned["delivery_id"] = "forged-different-identity"
+    receipt.write_text(json.dumps(poisoned, sort_keys=True) + "\n")
+    second = publish_sidecar_if_configured(config, entry)
+    assert second["status"] == "SIDECAR_USE_BLOCKED"
+    assert second["failure"]["reason"] == "P10_SIDECAR_PUBLICATION_RECEIPT_CONFLICT"
+
+
+def test_partial_failure_stays_blocked_and_same_input_recovers(tmp_path, monkeypatch):
+    core, entry, adapter, config = _seam_args(tmp_path)
+
+    original_chmod = os.chmod
+
+    def deny_credentials(path, mode, *args, **kwargs):
+        if str(path).endswith(".json") and "/records/" in str(path):
+            raise PermissionError("synthetic credential permission refusal")
+        return original_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "quanthus.p10_sidecar_readability.os.chmod",
+        lambda path, mode, *a, **k: deny_credentials(path, mode, *a, **k),
+    )
+    first = publish_sidecar_if_configured(config, entry)
+    assert first["status"] == "SIDECAR_USE_BLOCKED"
+    assert first["failure"]["reason"] == "G5_READABILITY_NOT_READY"
+    assert first["stage"] == "readability"
+    # committed envelope bytes survived the failed normalization attempt
+    record_files = sorted((adapter.metadata_root / "records").glob("*.json"))
+    assert len(record_files) == 1
+    frozen_bytes = record_files[0].read_bytes()
+    monkeypatch.undo()
+    recovered = publish_sidecar_if_configured(config, entry)
+    assert recovered["status"] == "EVENT_RECORDED"
+    assert recovered["record_id"] == first["record_id"]
+    assert record_files[0].read_bytes() == frozen_bytes
+    assert len(sorted((adapter.metadata_root / "records").glob("*.json"))) == 1
+    assert recovered["readability"]["state"] in {"NORMALIZED", "ALREADY_CONFORMING"}
+    final_files = sorted((adapter.metadata_root / "records").glob("*.json"))
+    assert mode_of(final_files[0]) == 0o640
 
 
 def test_inspect_reports_actual_facts_without_mutation(tmp_path):
@@ -247,3 +349,40 @@ def test_store_contract_still_enforced_after_normalization(tmp_path):
     records = store.read()
     assert len(records) == 1
     assert records[0]["binding"]["market_date"] == DAY
+
+
+def test_partial_credential_failure_reports_partial_state(tmp_path, monkeypatch):
+    core, entry, adapter, outcome = append_once(tmp_path)
+    record_file = sorted((adapter.metadata_root / "records").glob("*.json"))[0]
+    frozen = record_file.read_bytes()
+    record_file.chmod(0o600)
+
+    original_chmod = os.chmod
+
+    def deny_one(path, mode, *args, **kwargs):
+        if Path(path) == record_file:
+            raise PermissionError("synthetic refusal")
+        return original_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(
+        "quanthus.p10_sidecar_readability.os.chmod",
+        lambda path, mode, *a, **k: deny_one(path, mode, *a, **k),
+    )
+    result = finalize_metadata_readability(
+        metadata_root=adapter.metadata_root,
+        config=adapter.readability,
+        protected_roots=tuple(adapter.protected_roots) + (Path(entry["core"]),),
+    )
+    assert result["state"] == "PARTIAL_FAILURE"
+    assert len(result["failures"]) == 1
+    assert mode_of(record_file) == 0o600
+    assert record_file.read_bytes() == frozen
+    monkeypatch.undo()
+    recovered = finalize_metadata_readability(
+        metadata_root=adapter.metadata_root,
+        config=adapter.readability,
+        protected_roots=tuple(adapter.protected_roots) + (Path(entry["core"]),),
+    )
+    assert recovered["state"] in {"NORMALIZED", "ALREADY_CONFORMING"}
+    assert not recovered["failures"]
+    assert mode_of(record_file) == 0o640

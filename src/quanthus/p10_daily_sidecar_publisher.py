@@ -81,7 +81,7 @@ COMMON_BINDING_FIELDS = {
     "manifest_sha256",
     "member_ids",
 }
-ATTEMPT_VOLATILE_RECEIPT_KEYS = {"appended", "append_state", "receipt"}
+ATTEMPT_VOLATILE_RECEIPT_KEYS = {"appended", "append_state", "receipt", "readability"}
 
 
 class PublisherAdapterError(ValueError):
@@ -1235,16 +1235,32 @@ def append_publication_record(
         previous=previous,
     )
     if adapter.readability is not None:
-        outcome["readability"] = finalize_metadata_readability(
-            metadata_root=adapter.metadata_root,
-            config=adapter.readability,
-            protected_roots=tuple(adapter.protected_roots) + (Path(entry["core"]),),
-        )
+        outcome["readability"] = _finalize_readability_strict(adapter, entry)
     return outcome
 
 
 def _receipt_path(entry: Mapping[str, Any]) -> Path:
     return Path(_text(entry.get("core"), "CORE_PATH_REQUIRED")).parent / RECEIPT_NAME
+
+
+def _finalize_readability_strict(
+    adapter: PublisherAdapterConfig, entry: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Run readability finalization and fail closed on any partial or error attempt.
+
+    A partially normalized metadata root is not G5-ready even when every committed byte
+    is intact: the normal seam treats the attempt as failed, the bytes stay preserved,
+    and the same authorized input may retry after the cause is repaired.
+    """
+    assert adapter.readability is not None
+    report = finalize_metadata_readability(
+        metadata_root=adapter.metadata_root,
+        config=adapter.readability,
+        protected_roots=tuple(adapter.protected_roots) + (Path(entry["core"]),),
+    )
+    if report["state"] == "PARTIAL_FAILURE" or report["failures"]:
+        raise PublisherAdapterError("G5_READABILITY_NOT_READY")
+    return report
 
 
 def _diagnostics_path(entry: Mapping[str, Any]) -> Path:
@@ -1638,11 +1654,7 @@ def publish_sidecar_if_configured(
             )
             stage = "readability"
             if adapter.readability is not None:
-                outcome["readability"] = finalize_metadata_readability(
-                    metadata_root=adapter.metadata_root,
-                    config=adapter.readability,
-                    protected_roots=tuple(adapter.protected_roots) + (Path(entry["core"]),),
-                )
+                outcome["readability"] = _finalize_readability_strict(adapter, entry)
             stage = "receipt"
             return _install_success_receipt(
                 receipt_path=receipt_path,

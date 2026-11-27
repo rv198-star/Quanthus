@@ -74,8 +74,20 @@ class ReadabilityConfig:
         for mode in (self.dir_mode, self.credential_mode):
             _require(type(mode) is int and 0 <= mode <= 0o7777, "INVALID_MODE")
         _require(
+            self.dir_mode & 0o050 == 0o050,
+            "DIRECTORY_MUST_RETAIN_READER_TRAVERSAL",
+        )
+        _require(
+            not self.dir_mode & 0o020,
+            "DIRECTORY_MUST_BE_GROUP_READ_ONLY",
+        )
+        _require(
+            self.credential_mode & 0o040,
+            "CREDENTIAL_MUST_BE_GROUP_READABLE",
+        )
+        _require(
             not (self.credential_mode & 0o137),
-            "CREDENTIAL_MODE_MUST_NOT_GRANT_WRITE_OR_WORLD",
+            "CREDENTIAL_MUST_NOT_GRANT_WRITE_OR_WORLD",
         )
 
     @classmethod
@@ -146,6 +158,20 @@ def finalize_metadata_readability(
             if (stat.st_mode & 0o7777) != config.dir_mode:
                 os.chmod(path, config.dir_mode)
                 changed.append("mode")
+            verify_stat = path.stat()
+            gid_failed = stat.st_gid != gid and verify_stat.st_gid != gid
+            mode_failed = (stat.st_mode & 0o7777) != config.dir_mode and (
+                verify_stat.st_mode & 0o7777
+            ) != config.dir_mode
+            if gid_failed or mode_failed:
+                failures.append(
+                    {
+                        "path": str(path),
+                        "error": "POST_CHANGE_VERIFICATION_FAILED",
+                        "detail": "ownership or mode did not converge after change",
+                    }
+                )
+                return
             actions.append(
                 {
                     "path": str(path),
@@ -167,6 +193,20 @@ def finalize_metadata_readability(
             if (stat.st_mode & 0o7777) != config.credential_mode:
                 os.chmod(path, config.credential_mode)
                 changed.append("mode")
+            verify_stat = path.stat()
+            gid_failed = stat.st_gid != gid and verify_stat.st_gid != gid
+            mode_failed = (stat.st_mode & 0o7777) != config.credential_mode and (
+                verify_stat.st_mode & 0o7777
+            ) != config.credential_mode
+            if gid_failed or mode_failed:
+                failures.append(
+                    {
+                        "path": str(path),
+                        "error": "POST_CHANGE_VERIFICATION_FAILED",
+                        "detail": "ownership or mode did not converge after change",
+                    }
+                )
+                return
             actions.append(
                 {
                     "path": str(path),
@@ -197,7 +237,7 @@ def finalize_metadata_readability(
     state = "NORMALIZED" if actions and not failures else (
         "ALREADY_CONFORMING" if not failures else "PARTIAL_FAILURE"
     )
-    if actions and all(item["action"] == "ALREADY_CONFORMING" for item in actions):
+    if not failures and actions and all(item["action"] == "ALREADY_CONFORMING" for item in actions):
         state = "ALREADY_CONFORMING"
     return {
         "schema": RESULT_SCHEMA,

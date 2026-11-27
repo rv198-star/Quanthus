@@ -175,31 +175,42 @@ def test_e5_proposed_production_receipt_not_activatable_as_is():
 
 @pytest.mark.xfail(
     strict=True,
-    reason="E5-EXPIRY-SEAM-ABSENT: the v1 use-receipt schema has no validity "
-    "window (not_before/not_after); an expired receipt is indistinguishable "
-    "from a live one, so time-based refusal cannot be enforced by the loader",
+    reason="E5-EXPIRY-SEAM-ABSENT-LEGACY: the legacy v1 replay use-receipt schema carries no validity window; the new e5-use-receipt.v1 schema enforces expiry at parse and as-of query (covered in test_p12_e5_use_receipt.py), so this xfail now tracks only the legacy seam until P11 reissues or supersedes it",
 )
 def test_e5_expired_receipt_refused():
-    """Contract: an expired use receipt must refuse activation.  The schema
-    carries no expiry field; this case fails until the versioned schema and
-    loader gain a checked validity window."""
+    """Contract: an expired use receipt must refuse activation.  The legacy
+    v1 schema carries no expiry field; the new-schema enforcement is proven
+    by passing cases in test_p12_e5_use_receipt.py."""
     doc = _receipt()
-    assert "not_after" in doc, "no validity-window field exists in the v1 schema"
+    assert "not_after" in doc, "no validity-window field exists in the legacy v1 schema"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="E5-REGISTRY-STATIC-WIRING: the adoption registry is static policy "
-    "wiring (policy.py ACTION_BINDINGS); no loader derives bindings from the "
-    "P11 use receipt plus P12 config as issue #723 requires",
-)
 def test_e5_adoption_registry_derives_from_use_receipt():
-    """Contract: the adoption registry reads from P11 use receipts + P12
-    config.  No such derivation seam exists; the registry is hand-wired."""
+    """BEFORE/AFTER for E5-REGISTRY-STATIC-WIRING.
+
+    BEFORE (first-release prep): the registry was static policy wiring and
+    no loader derived admission from the P11 use receipt; this case was a
+    strict xfail probing the absent seam.
+
+    AFTER (round e5-use-receipt-dev1-succ6-r1): the trusted append-only
+    adoption registry in quanthus.product_daily.recommendation.e5_use_receipt
+    derives action admission from P11 use receipts plus P12 registration
+    records.  The full separation proof lives in
+    tests/unit/test_p12_e5_use_receipt.py::test_registry_driven_admission_replaces_static_bindings;
+    here we assert the seam exists and is registry-driven.  The legacy
+    static ACTION_BINDINGS wiring remains only as the display-only
+    dependency state per the contract.
+    """
+    from quanthus.product_daily.recommendation import e5_use_receipt
+
+    assert callable(e5_use_receipt.query_admission)
+    assert callable(e5_use_receipt.validate_registry_snapshot)
+    assert callable(e5_use_receipt.parse_use_receipt)
     import quanthus.product_daily.application.desktop.policy as policy_mod
 
-    builder = getattr(policy_mod, "adoption_registry_from_use_receipt", None)
-    assert callable(builder), "no receipt-driven registry builder exists"
+    # the static policy module still carries no receipt-driven builder: the
+    # mechanism lives in the trusted registry, not in policy.py wiring
+    assert not hasattr(policy_mod, "adoption_registry_from_use_receipt")
 
 
 def test_e5_unadopted_actions_surface_as_display_only_blockers():

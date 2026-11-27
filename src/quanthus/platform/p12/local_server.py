@@ -202,6 +202,13 @@ def build_local_kernel(
     from quanthus.platform.p12.http import P12Runtime
     runtime = P12Runtime(runtime_ref=runtime.runtime_ref, bindings=bindings)
 
+    # E5 use-admission wiring (round run-preparation-succ6-r1): the gate is
+    # assembled only when QUANTHUS_P12_E5_ADMISSION_CONFIG (or an explicit
+    # deployment declaration) points at a validated input set.  Undeclared or
+    # untrusted input wires nothing - the service keeps its byte-identical
+    # fail-closed default (E5_GATE_UNBOUND on every plan confirm).
+    from quanthus.p12_paper.e5_admission_assembly import wire_use_admission_if_declared
+
     paper = build_paper_service(
         state_dir=state_dir,
         applications={PAPER_ACCOUNT_ID: paper_app},
@@ -209,6 +216,7 @@ def build_local_kernel(
         intraday=replay,
         daily_kline=replay,
         now=system_clock,
+        use_admission=wire_use_admission_if_declared(system_clock),
     )
     kernel = create_platform_kernel(
         store=InMemoryPlatformStore(),

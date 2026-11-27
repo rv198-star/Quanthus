@@ -67,6 +67,13 @@ def build_replay_paper(*, state_dir: Path, applications: dict, quotes, now):
     ExecutionReports directly through app.paper_submit_report, so the
     order-book matcher is not used in phase 1."""
 
+    # E5 use-admission wiring (round run-preparation-succ6-r1): explicit
+    # injection surface, same declaration contract as the local server.
+    # Undeclared or untrusted input wires nothing - byte-identical
+    # fail-closed default.  The replay's compressed clock is the cutoff
+    # supplier so an admission evaluates at the replay logical instant.
+    from quanthus.p12_paper.e5_admission_assembly import wire_use_admission_if_declared
+
     service = build_paper_service(
         state_dir=state_dir,
         applications=applications,
@@ -74,6 +81,7 @@ def build_replay_paper(*, state_dir: Path, applications: dict, quotes, now):
         intraday=None,
         daily_kline=None,
         now=now,
+        use_admission=wire_use_admission_if_declared(now),
     )
     # The replay's compressed step never wants the 5s background matcher
     # racing the day boundary - matching runs through explicit ticks.

@@ -224,3 +224,95 @@ def test_collision_additive_never_overwrites(tmp_path):
     assert cred_copy.read_bytes() == b"tampered-after-fact"
     original = Path(witness["credential_path"]).read_bytes()
     assert second_path.read_bytes() == original
+
+
+# ---------------------------------------------------------------------------
+# rework round g5-copy-rework-dev1-succ6-r1: input validation hardening
+# ---------------------------------------------------------------------------
+
+
+def test_cross_run_incoherent_artifact_set_refused(tmp_path):
+    # G5C-F1 audit probe reproduction: a valid credential from a DIFFERENT
+    # witness run paired with the first envelope must refuse - the canonical
+    # anchor names a different object than the copied credential.
+    core, job_root, witness_a = _witness_set(tmp_path / "run-a")
+    core2, job_root2, witness_b = _witness_set(tmp_path / "run-b")
+    cfg = {
+        "schema_version": "quanthus.p12.726.g5-copy-config.v1",
+        "credential_path": witness_b["credential_path"],  # run B's credential
+        "envelope_path": witness_a["envelope_path"],      # run A's envelope
+        "copy_root": str(tmp_path / "copies"),
+    }
+    with pytest.raises(CopyCarrierError, match="COPY_INCOHERENT_ARTIFACT_SET"):
+        perform_copy_transfer(cfg)
+    # nothing registered anywhere
+    assert not (tmp_path / "copies").exists() or list((tmp_path / "copies").rglob("g5-copy-registration*")) == []
+
+
+def test_tampered_canonical_path_refused(tmp_path):
+    # same-run artifacts but the envelope canonical path points elsewhere
+    core, job_root, witness = _witness_set(tmp_path)
+    env_path = Path(witness["envelope_path"])
+    doc = json.loads(env_path.read_text())
+    doc["credential_path"] = str(tmp_path / "elsewhere" / "channel-read-credential.json")
+    env_path.write_text(json.dumps(doc, sort_keys=True) + chr(10))
+    cfg = _copy_config(witness, tmp_path / "copies")
+    with pytest.raises(CopyCarrierError, match="COPY_INCOHERENT_ARTIFACT_SET"):
+        perform_copy_transfer(cfg)
+
+
+def test_incomplete_credential_fields_refused_never_seals_null(tmp_path):
+    # G5C-F2 audit probe reproduction: a parseable credential missing
+    # market_date/channel/reader refuses - no registration seals nulls
+    core, job_root, witness = _witness_set(tmp_path)
+    cred_path = Path(witness["credential_path"])
+    original = json.loads(cred_path.read_text())
+    for field in ("market_date", "channel", "reader"):
+        tampered = dict(original)
+        tampered[field] = None
+        cred_path.write_text(json.dumps(tampered, sort_keys=True) + chr(10))
+        cfg = _copy_config(witness, tmp_path / ("copies-" + field))
+        with pytest.raises(CopyCarrierError, match="COPY_CREDENTIAL_FIELD_INCOMPLETE"):
+            perform_copy_transfer(cfg)
+        assert not (tmp_path / ("copies-" + field)).exists() or list(
+            (tmp_path / ("copies-" + field)).rglob("g5-copy-registration*")
+        ) == []
+        cred_path.write_text(json.dumps(original, sort_keys=True) + chr(10))
+
+
+def test_missing_credential_fields_refused(tmp_path):
+    core, job_root, witness = _witness_set(tmp_path)
+    cred_path = Path(witness["credential_path"])
+    original = json.loads(cred_path.read_text())
+    tampered = dict(original)
+    del tampered["market_date"]
+    cred_path.write_text(json.dumps(tampered, sort_keys=True) + chr(10))
+    with pytest.raises(CopyCarrierError, match="COPY_CREDENTIAL_FIELD_INCOMPLETE"):
+        perform_copy_transfer(_copy_config(witness, tmp_path / "copies"))
+
+
+def test_malformed_credential_typed_never_raw(tmp_path):
+    # G5C-F3 audit probe reproduction: malformed credential bytes surface as
+    # a typed CopyCarrierError, never a raw JSONDecodeError
+    core, job_root, witness = _witness_set(tmp_path)
+    cred_path = Path(witness["credential_path"])
+    cred_path.write_bytes(b"{ not json")
+    try:
+        perform_copy_transfer(_copy_config(witness, tmp_path / "copies"))
+        raised = None
+    except CopyCarrierError as exc:
+        raised = exc
+    except Exception as exc:  # noqa: BLE001 - raw leakage is the audit's exact defect
+        pytest.fail(f"raw exception leaked: {type(exc).__name__}: {exc}")
+    assert raised is not None
+    assert "COPY_CREDENTIAL_MALFORMED" in str(raised)
+    assert not (tmp_path / "copies").exists() or list(
+        (tmp_path / "copies").rglob("g5-copy-registration*")
+    ) == []
+
+
+def test_non_object_credential_typed(tmp_path):
+    core, job_root, witness = _witness_set(tmp_path)
+    Path(witness["credential_path"]).write_text("[1,2,3]")
+    with pytest.raises(CopyCarrierError, match="COPY_CREDENTIAL_MALFORMED"):
+        perform_copy_transfer(_copy_config(witness, tmp_path / "copies"))

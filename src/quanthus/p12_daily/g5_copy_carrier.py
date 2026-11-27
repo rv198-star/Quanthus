@@ -143,10 +143,43 @@ def perform_copy_transfer(
         envelope = json.loads(env_bytes)
     except ValueError:
         _fail("COPY_ENVELOPE_UNREADABLE")
-    credential = json.loads(cred_bytes)
+    # G5C-F3: malformed credential bytes are a typed carrier failure, never
+    # a raw JSONDecodeError leaking out of the input boundary.
+    try:
+        credential = json.loads(cred_bytes)
+    except ValueError as exc:
+        _fail(f"COPY_CREDENTIAL_MALFORMED: {type(exc).__name__}")
+    if not isinstance(credential, dict):
+        _fail("COPY_CREDENTIAL_MALFORMED: not a json object")
+    # G5C-F2: the independent registration anchors a verification pass, so
+    # the credential must carry complete non-empty identity fields - null or
+    # missing market_date/channel/reader refuse before anything is sealed.
+    for field in ("market_date", "channel", "reader"):
+        value = credential.get(field)
+        if not isinstance(value, str) or not value.strip():
+            _fail(f"COPY_CREDENTIAL_FIELD_INCOMPLETE: {field}")
     canonical_source = envelope.get("credential_path")
     if not isinstance(canonical_source, str) or not canonical_source:
         _fail("COPY_ENVELOPE_CANONICAL_PATH_MISSING")
+    # G5C-F1: the artifact set must be coherent - the envelope's canonical
+    # credential path resolves to the SAME original object being copied, and
+    # the envelope's pinned credential sha equals the actual credential
+    # bytes.  A cross-run mixup refuses before any copy or registration.
+    try:
+        canonical_resolved = Path(canonical_source).resolve()
+    except (OSError, ValueError):
+        _fail("COPY_INCOHERENT_ARTIFACT_SET: canonical path unresolvable")
+    if canonical_resolved != cred_path.resolve():
+        _fail(
+            "COPY_INCOHERENT_ARTIFACT_SET: envelope canonical path resolves to"
+            f" {canonical_resolved}, not the copied credential {cred_path.resolve()}"
+        )
+    envelope_cred_sha = envelope.get("credential_sha256")
+    if isinstance(envelope_cred_sha, str) and envelope_cred_sha and envelope_cred_sha != cred_sha:
+        _fail(
+            "COPY_INCOHERENT_ARTIFACT_SET: envelope credential_sha256 pins"
+            " different bytes than the copied credential"
+        )
     witness_clock = envelope.get("clock") or {}
     version = envelope.get("version") or {}
     run_id = str(config.get("run_id") or "").strip()

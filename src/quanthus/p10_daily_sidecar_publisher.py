@@ -35,6 +35,10 @@ from quanthus.p10_daily_sidecar import (
     inventory_digest,
     record_id,
 )
+from quanthus.p10_sidecar_readability import (
+    ReadabilityConfig,
+    finalize_metadata_readability,
+)
 from quanthus.pipelines.securities_warehouse.base22 import file_sha
 from quanthus.pipelines.securities_warehouse.daily_core_domain import verify_daily_domain_increment
 from quanthus.pipelines.securities_warehouse.daily_core_ods_catalog import (
@@ -263,6 +267,7 @@ class PublisherAdapterConfig:
     delivery_id_prefix: str = "p10-daily-core"
     validation_subject: str = "daily_base24_cycle.assemble"
     version_event: VersionEvent | None = None
+    readability: ReadabilityConfig | None = None
 
     def __post_init__(self) -> None:
         _require(self.schema == ADAPTER_SCHEMA, "INVALID_ADAPTER_SCHEMA")
@@ -299,6 +304,8 @@ class PublisherAdapterConfig:
             _require(_sha_text(self.m0_ref) == self.m0_ref, "INVALID_M0_REFERENCE")
         if self.version_event is not None:
             _require(isinstance(self.version_event, VersionEvent), "INVALID_VERSION_EVENT")
+        if self.readability is not None:
+            _require(isinstance(self.readability, ReadabilityConfig), "INVALID_READABILITY_CONFIG")
 
     @classmethod
     def from_file(cls, path: Path) -> PublisherAdapterConfig:
@@ -371,6 +378,11 @@ class PublisherAdapterConfig:
             validation_subject=raw.get("validation_subject", "daily_base24_cycle.assemble"),
             version_event=(
                 VersionEvent.from_dict(version_event) if version_event is not None else None
+            ),
+            readability=(
+                ReadabilityConfig.from_dict(raw.get("readability"))
+                if raw.get("readability") is not None
+                else None
             ),
         )
 
@@ -1215,13 +1227,20 @@ def append_publication_record(
         cycle_config=cycle_config, entry=entry, adapter=adapter
     )
     appended = store.append(record, verification)
-    return _success_outcome(
+    outcome = _success_outcome(
         record=record,
         verification=verification,
         adapter=adapter,
         appended=appended,
         previous=previous,
     )
+    if adapter.readability is not None:
+        outcome["readability"] = finalize_metadata_readability(
+            metadata_root=adapter.metadata_root,
+            config=adapter.readability,
+            protected_roots=tuple(adapter.protected_roots) + (Path(entry["core"]),),
+        )
+    return outcome
 
 
 def _receipt_path(entry: Mapping[str, Any]) -> Path:
@@ -1617,6 +1636,13 @@ def publish_sidecar_if_configured(
                 appended=appended,
                 previous=previous,
             )
+            stage = "readability"
+            if adapter.readability is not None:
+                outcome["readability"] = finalize_metadata_readability(
+                    metadata_root=adapter.metadata_root,
+                    config=adapter.readability,
+                    protected_roots=tuple(adapter.protected_roots) + (Path(entry["core"]),),
+                )
             stage = "receipt"
             return _install_success_receipt(
                 receipt_path=receipt_path,

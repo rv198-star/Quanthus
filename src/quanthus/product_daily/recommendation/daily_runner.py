@@ -523,6 +523,18 @@ def run_daily_advice_from_raw(
     # Required (non-None) alongside the private OctoberReplayContext token;
     # without the token it is a contract breach.
     as_observed_at: datetime | None = None,
+    # Formal action-coverage admission (round coverage-admission-fix-dev1-succ6-r1,
+    # product ruling a4703401 + P11 consumption convention v1 5fc6fba9): the
+    # versioned signed coverage input's per-security verdicts, consumed in the
+    # P11 layer BEFORE any CandidateDailyInput.adjustment_effective flag is
+    # generated.  An isolated security never reaches feature computation or the
+    # scan rows - its verdict lands in input_exclusions with the original
+    # unknown/unresolved reason family, and the scan flag inversion the wiring
+    # check pinned (raw-row presence treated as proven absence) is closed.
+    # None keeps the legacy passthrough for replay/synthetic consumers; the
+    # formal production runner always supplies it (unbound coverage input is
+    # fail-closed upstream at the runner).
+    coverage_admission: Mapping[str, Any] | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> RuleDayOutput:
     """Build real panel facts + the scan series from raw inputs, then run the core.
@@ -613,6 +625,60 @@ def run_daily_advice_from_raw(
             # enters feature/scan construction, so it cannot degrade into a
             # contradictory missing_signal_membership exclusion.
             continue
+        if coverage_admission is not None:
+            # Formal coverage admission derivation (consumption convention v1):
+            # BEFORE any adjustment flag or feature is generated, a security
+            # whose coverage verdict is not admitted is isolated - it never
+            # reaches compute_security_feature_facts or the scan rows, and its
+            # per-security input_exclusions entry carries the original
+            # unknown/unresolved reason, the owed windows and the evidence
+            # detail.  The H1 envelope rows are never rewritten: they stay
+            # inside the raw closure verbatim and simply never reach
+            # construction for this security.
+            verdict = (coverage_admission.get("verdicts") or {}).get(code)
+            def _held_coverage_reason(v_detail: str) -> None:
+                # Holdings continuity (convention v1 line 37): a HELD security
+                # isolated by coverage degrades to the retained hold review -
+                # the hold_alert names the actual coverage cause in
+                # held_reasons, never the bare held_market_input_unavailable
+                # placeholder.
+                if code in held_facts:
+                    held_reasons[code] = "; ".join(
+                        part
+                        for part in (
+                            held_reasons.get(code),
+                            "formal action coverage isolation: " + v_detail,
+                        )
+                        if part
+                    )
+
+            if verdict is None:
+                input_exclusions.append(
+                    {
+                        "security_code": code,
+                        "reason": "formal_action_coverage_unknown",
+                        "member_or_field": "formal action coverage: no derivation verdict produced for this security",
+                        "at": signal_date.isoformat(),
+                        "scope": "per_security",
+                    }
+                )
+                _held_coverage_reason("no derivation verdict produced for this security")
+                continue
+            if verdict.get("verdict") != "admitted":
+                verdict["entered_scan"] = False
+                input_exclusions.append(
+                    {
+                        "security_code": code,
+                        "reason": str(verdict.get("reason") or "formal_action_coverage_unknown"),
+                        "member_or_field": "formal action coverage: " + str(verdict.get("detail") or "unproven"),
+                        "at": signal_date.isoformat(),
+                        "scope": "per_security",
+                    }
+                )
+                _held_coverage_reason(str(verdict.get("detail") or "unproven"))
+                continue
+            if verdict is not None:
+                verdict["entered_scan"] = None  # final value set after construction
         close_map = item.close_at_by_date or {}
         cutoff_map = item.knowledge_cutoff_by_date or {}
         try:
@@ -788,6 +854,10 @@ def run_daily_advice_from_raw(
         # Commit both projections together, only after this security is fully valid.
         features_by_security[code] = facts_row
         scan_rows.extend(security_rows)
+        if coverage_admission is not None:
+            verdict = (coverage_admission.get("verdicts") or {}).get(code)
+            if verdict is not None and verdict.get("entered_scan") is None:
+                verdict["entered_scan"] = True
         date_context_rows.extend(security_date_rows)
         source_clock_rows.extend(security_source_clock_rows)
         all_trading_dates.update(security_dates)
@@ -839,6 +909,35 @@ def run_daily_advice_from_raw(
         consumption_evidence = {
             **(dict(consumption_evidence) if consumption_evidence else {}),
             "source_knowledge_clock_rows": tuple(source_clock_rows),
+        }
+    if coverage_admission is not None:
+        # Consumption convention v1 (closure binding): the actual signed
+        # coverage adopted this run and the per-security two-window verdicts
+        # (three keys, evidence refs, route, admission/exclusion reason, scan
+        # entry) are bound inside source_closure through consumption_evidence,
+        # so the run receipt traces the coverage version and each security's
+        # outcome back to the same original bytes.
+        # Materialized HERE, after the scan loop, so entered_scan carries its
+        # final per-security truth.
+        from quanthus.p12_daily.coverage_admission import coverage_closure_evidence
+
+        identity = dict(coverage_admission.get("identity") or {})
+        coverage_evidence = coverage_closure_evidence(
+            coverage_admission["input"],
+            coverage_admission["verdicts"],
+            h1_envelope_sha256=identity.get("h1_envelope_sha256"),
+            h1_injection_coverage_sha256=identity.get("h1_injection_coverage_sha256"),
+            run_id=str(identity.get("run_id") or ""),
+        )
+        if coverage_admission.get("registration") is not None:
+            # Registration carrier evidence (combined acceptance checklist):
+            # the as-of selection, read-verify clocks and publication-receipt
+            # anchor ride the closure separately from the coverage input
+            # digest - never cross-bound with the H1 injection coverage sha.
+            coverage_evidence["registration"] = dict(coverage_admission["registration"])
+        consumption_evidence = {
+            **(dict(consumption_evidence) if consumption_evidence else {}),
+            "formal_action_coverage": coverage_evidence,
         }
 
     return run_daily_advice(

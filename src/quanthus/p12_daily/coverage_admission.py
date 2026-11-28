@@ -1,0 +1,844 @@
+"""Formal action-coverage admission: the versioned signed coverage input and
+the consumption-layer derivation gate (round coverage-admission-fix-dev1-succ6-r1).
+
+Authority chain: product ruling FORMAL-COVERAGE-ADMISSION-RULING.md (sha256
+a4703401) + P11 consumption convention FORMAL-COVERAGE-CONSUMPTION-v1.md
+(sha256 5fc6fba9 - the implementation caliber; where the start-report shape
+and this convention differ, the convention wins and differences are registered).
+
+The H1 fact envelope and its action rows are transported byte-verbatim and are
+NEVER annotated or neutralized in this seam.  The formal evaluation entry
+separately consumes a versioned signed coverage input.  Inside the P11
+consumption layer the verified coverage DERIVES per-security admission and
+input exclusions BEFORE CandidateDailyInput.adjustment_effective is generated,
+repairing the daily_runner.py:763 inversion (raw-row presence can never prove
+a negative - an empty action list, a B10 zero-hit and a factor value 1 all lack
+the fields authoritative negative coverage requires).
+
+event_state semantics fixed by the convention:
+  verified_none  - authoritative negative coverage over the window; ONLY then
+                   may the boundary-session adjustment flags derive False and
+                   the 61-session raw-price returns compute;
+  verified_event - a verified adjustment effective in the window: the original
+                   corporate_action_boundary rule excludes the new entry (still
+                   counted as coverage fact); terms project into the affected
+                   returns segments per the original panel contract;
+  unknown        - coverage or material absent;
+  unresolved     - validity/time/version/three-key/window alignment failed.
+Both unknown and unresolved derive new-entry non-admission with per-security
+input_exclusions carrying the owed window/sessions and the original reason.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Mapping
+
+from quanthus.shared.fact_contracts import FactError
+
+COVERAGE_INPUT_SCHEMA = "p12.formal-coverage-input.v1"
+COVERAGE_UNAVAILABLE = "coverage_input_unavailable"
+
+WINDOW_SCAN = "scan_two_session"
+WINDOW_RETURNS = "returns_61_session"
+VALID_WINDOWS = (WINDOW_SCAN, WINDOW_RETURNS)
+STATE_VERIFIED_NONE = "verified_none"
+STATE_VERIFIED_EVENT = "verified_event"
+STATE_UNKNOWN = "unknown"
+STATE_UNRESOLVED = "unresolved"
+VERIFIED_STATES = {STATE_VERIFIED_NONE, STATE_VERIFIED_EVENT}
+VALID_STATES = VERIFIED_STATES | {STATE_UNKNOWN, STATE_UNRESOLVED}
+
+VERDICT_ADMITTED = "admitted"
+VERDICT_ISOLATED = "isolated"
+
+# input_exclusions reason family per the consumption convention: unknown for
+# absent coverage/material, unresolved for alignment failures.  Each keeps the
+# owed window/sessions and the original cause in detail.
+REASON_UNKNOWN = "formal_action_coverage_unknown"
+REASON_UNRESOLVED = "formal_action_coverage_unresolved"
+
+
+def _fail(message: str) -> None:
+    raise FactError(COVERAGE_UNAVAILABLE, message)
+
+
+def _text(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        _fail(label + " must be a non-empty string")
+    return value
+
+
+def _sha256(value: Any, label: str) -> str:
+    body = _text(value, label)
+    if body.startswith("sha256:"):
+        body = body[7:]
+    if len(body) != 64 or any(c not in "0123456789abcdef" for c in body.lower()):
+        _fail(label + " is not a sha256 digest")
+    return "sha256:" + body.lower()
+
+
+def _isodate(value: Any, label: str) -> date:
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    _fail(label + " must be an ISO date")
+    raise AssertionError("unreachable")
+
+
+def _isoinstant(value: Any, label: str) -> datetime:
+    if isinstance(value, datetime):
+        out = value
+    elif isinstance(value, str):
+        raw = value[:-1] + "+00:00" if value.endswith("Z") else value
+        try:
+            out = datetime.fromisoformat(raw)
+        except ValueError:
+            _fail(label + " must be an ISO datetime")
+            raise AssertionError("unreachable")
+    else:
+        _fail(label + " must be an ISO datetime")
+        raise AssertionError("unreachable")
+    if out.tzinfo is None or out.tzinfo.utcoffset(out) is None:
+        _fail(label + " must be timezone-aware")
+    return out
+
+
+def sha256_file(path: Path) -> str:
+    return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def canonical_digest(obj: Any) -> str:
+    body = json.dumps(obj, sort_keys=True, ensure_ascii=False, default=str)
+    return "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class WindowCoverage:
+    """One security's coverage state for one purpose window."""
+
+    window: str
+    event_state: str  # verified_none | verified_event | unknown | unresolved
+    sessions: tuple[dict[str, str], ...]  # ordered [{session_id, date}]
+    events: tuple[dict[str, Any], ...]
+    refs: tuple[dict[str, Any], ...]
+    proven_at: datetime | None
+    register_id: str
+    negative_closure: Mapping[str, Any] | None
+    pending: Mapping[str, Any] | None
+    raw: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class SecurityCoverage:
+    security_code: str
+    security_id: str
+    listing_id: str
+    venue_id: str
+    windows: Mapping[str, WindowCoverage]
+
+
+@dataclass(frozen=True)
+class CoverageInput:
+    schema_version: str
+    signed_original: Mapping[str, Any]
+    batch_binding: Mapping[str, Any]
+    pool: Mapping[str, SecurityCoverage]
+    input_sha256: str
+    path: Path | None
+
+    @property
+    def batch_id(self) -> str:
+        return str(self.batch_binding.get("batch_id") or "")
+
+    @property
+    def market_date(self) -> date:
+        return self.batch_binding["market_date"]
+
+    @property
+    def decision_cutoff(self) -> datetime:
+        return self.batch_binding["decision_cutoff"]
+
+
+def load_coverage_input(path: Path) -> CoverageInput:
+    """Strict-load one versioned coverage input artifact; fail-closed on any defect."""
+    path = Path(path)
+    if not path.is_file():
+        _fail("coverage input file does not exist: " + str(path))
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        _fail("coverage input is not parseable JSON: " + str(exc))
+    return parse_coverage_input(doc, path=path, input_sha256=sha256_file(path))
+
+
+def parse_coverage_input(
+    doc: Mapping[str, Any], *, path: Path | None, input_sha256: str
+) -> CoverageInput:
+    """Validate the artifact structure per the consumption convention v1."""
+    if not isinstance(doc, Mapping):
+        _fail("coverage input root must be an object")
+    if doc.get("schema_version") != COVERAGE_INPUT_SCHEMA:
+        _fail(
+            "schema_version must be " + COVERAGE_INPUT_SCHEMA + ", got "
+            + repr(doc.get("schema_version"))
+        )
+    signed = doc.get("signed_original")
+    if not isinstance(signed, Mapping):
+        _fail("signed_original must be an object")
+    for key in ("coverage_id", "signer", "signed_version", "original_sha256"):
+        _text(signed.get(key), "signed_original." + key)
+    _sha256(signed["original_sha256"], "signed_original.original_sha256")
+    binding_raw = doc.get("batch_binding")
+    if not isinstance(binding_raw, Mapping):
+        _fail("batch_binding must be an object")
+    binding = dict(binding_raw)
+    binding["batch_id"] = _text(binding.get("batch_id"), "batch_binding.batch_id")
+    binding["market_date"] = _isodate(
+        binding.get("market_date"), "batch_binding.market_date"
+    )
+    binding["decision_cutoff"] = _isoinstant(
+        binding.get("decision_cutoff"), "batch_binding.decision_cutoff"
+    )
+    _sha256(binding.get("pool_sha256"), "batch_binding.pool_sha256")
+    h1 = binding.get("h1")
+    if not isinstance(h1, Mapping):
+        _fail("batch_binding.h1 must be an object")
+    # The run-time verifiable H1 input identity: the core manifest the runner
+    # actually qualifies (snapshot.core_manifest_sha256).  A deeper parent-base
+    # identity rides informational-only when supplied.
+    _sha256(h1.get("core_manifest_sha256"), "batch_binding.h1.core_manifest_sha256")
+    for key in ("source_id", "source_version"):
+        _text(h1.get(key), "batch_binding.h1." + key)
+    raw_pool = doc.get("pool")
+    if not isinstance(raw_pool, list):
+        _fail("pool must be a list of per-security coverage records")
+    pool: dict[str, SecurityCoverage] = {}
+    for index, row in enumerate(raw_pool):
+        label = "pool[%d]" % index
+        if not isinstance(row, Mapping):
+            _fail(label + " must be an object")
+        code = _text(row.get("security_code"), label + ".security_code")
+        sid = _text(row.get("security_id"), label + ".security_id")
+        lid = _text(row.get("listing_id"), label + ".listing_id")
+        vid = _text(row.get("venue_id"), label + ".venue_id")
+        raw_windows = row.get("windows")
+        if not isinstance(raw_windows, Mapping):
+            _fail(label + ".windows must be an object keyed by window name")
+        windows: dict[str, WindowCoverage] = {}
+        for wname in VALID_WINDOWS:
+            wdoc = raw_windows.get(wname)
+            # An absent window record is legitimate unknown coverage - the
+            # derivation isolates; it is never a parse failure.
+            if wdoc is None:
+                continue
+            wl = label + ".windows." + wname
+            if not isinstance(wdoc, Mapping):
+                _fail(wl + " must be an object")
+            state = _text(wdoc.get("event_state"), wl + ".event_state")
+            if state not in VALID_STATES:
+                _fail(wl + ".event_state " + repr(state) + " is not a valid state")
+            sessions = []
+            for si, srow in enumerate(wdoc.get("sessions") or ()):
+                if isinstance(srow, Mapping):
+                    sessions.append(
+                        {
+                            "session_id": str(srow.get("session_id") or ""),
+                            "date": str(srow.get("date") or ""),
+                        }
+                    )
+                else:
+                    _fail(wl + ".sessions[%d] must be an object" % si)
+            events = tuple(
+                dict(e) for e in (wdoc.get("events") or ()) if isinstance(e, Mapping)
+            )
+            refs = tuple(
+                dict(r) for r in (wdoc.get("refs") or ()) if isinstance(r, Mapping)
+            )
+            if state == STATE_VERIFIED_NONE and events:
+                _fail(wl + " declares verified_none but carries events")
+            proven_raw = wdoc.get("proven_at")
+            proven_at = (
+                _isoinstant(proven_raw, wl + ".proven_at")
+                if proven_raw is not None
+                else None
+            )
+            if state in VERIFIED_STATES and proven_at is None:
+                _fail(wl + " verified state requires proven_at evidence")
+            register_id = str(wdoc.get("register_id") or "")
+            if state in VERIFIED_STATES and not register_id:
+                _fail(wl + " verified state requires register_id")
+            windows[wname] = WindowCoverage(
+                window=wname,
+                event_state=state,
+                sessions=tuple(sessions),
+                events=events,
+                refs=refs,
+                proven_at=proven_at,
+                register_id=register_id,
+                negative_closure=(
+                    dict(wdoc["negative_closure"])
+                    if isinstance(wdoc.get("negative_closure"), Mapping)
+                    else None
+                ),
+                pending=(
+                    dict(wdoc["pending"])
+                    if isinstance(wdoc.get("pending"), Mapping)
+                    else None
+                ),
+                raw=dict(wdoc),
+            )
+        if code in pool:
+            _fail(label + " duplicates security_code " + code)
+        pool[code] = SecurityCoverage(
+            security_code=code,
+            security_id=sid,
+            listing_id=lid,
+            venue_id=vid,
+            windows=windows,
+        )
+    if not pool:
+        _fail("pool must carry at least one security coverage record")
+    return CoverageInput(
+        schema_version=COVERAGE_INPUT_SCHEMA,
+        signed_original=dict(signed),
+        batch_binding=binding,
+        pool=pool,
+        input_sha256=input_sha256,
+        path=path,
+    )
+
+
+def _sessions_iso(win: WindowCoverage) -> tuple[str, ...]:
+    return tuple(s["date"] for s in win.sessions)
+
+
+# --- H1 raw action-row normalization (original-clause route) ----------------
+#
+# The H1 envelope transports the warehouse dwd_corporate_action rows verbatim
+# (ruling a4703401: original rows pass byte-identical, never annotated or
+# neutralized).  The P11 consumption layer owns the panel-only projection of
+# those rows into the normalized feature-action shape
+# (security_code/effective_date/cash_dividend_per_share/bonus_share_ratio/
+# known_at) - the consumption convention v1 internal view explicitly carries
+# "verified action projection for this panel only".  This module owns the
+# single shared normalization the derivation layer (window conflict and event
+# matching) and the parse-level projection both consume; the semantics mirror
+# the October as-observed projection's original-clause mechanics
+# (project_signed_actions) without its replay-scoped signed-register lookup.
+
+
+def row_effective_date(row: Mapping[str, Any]) -> str | None:
+    """The effective (ex) date of one H1 raw action row as an ISO string."""
+    if not isinstance(row, Mapping):
+        return None
+    value = row.get("ex_date")
+    if isinstance(value, datetime):
+        value = value.date()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str) and value.strip():
+        return value.strip()[:10]
+    return None
+
+
+def is_implemented(row: Mapping[str, Any]) -> bool:
+    return str(row.get("action_status") or "") == "IMPLEMENTED"
+
+
+def _term_decimal(term: Any) -> Any:
+    """Numeric content of one raw term cell (amount first, else ratio)."""
+    from decimal import Decimal, InvalidOperation
+
+    if not isinstance(term, Mapping):
+        return None
+    value = term.get("amount_per_share")
+    if value is not None and str(value) != "":
+        try:
+            return Decimal(str(value))
+        except (InvalidOperation, ValueError):
+            return None
+    num, den = term.get("ratio_numerator"), term.get("ratio_denominator")
+    if num is None or den is None or str(num) == "" or str(den) == "":
+        return None
+    try:
+        d = Decimal(str(den))
+        if d == 0:
+            return None
+        return Decimal(str(num)) / d
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def raw_row_terms(row: Mapping[str, Any]) -> tuple[Any, Any]:
+    """(cash_per_share, bonus_share_ratio_incl_transfer) for one raw row.
+
+    Original-clause semantics (consumption convention v1): pre-tax cash per
+    share, bonus and transfer shares per original share summed once; no unit
+    recomputation, no per-10 conversion - the warehouse row's own typed terms
+    carry the original precision verbatim.
+    """
+    terms = row.get("terms")
+    if not isinstance(terms, Mapping):
+        return None, None
+    cash = _term_decimal(terms.get("CASH_AMOUNT_PER_SHARE"))
+    shares = [x for x in (
+        _term_decimal(terms.get("BONUS_SHARES_PER_SHARE")),
+        _term_decimal(terms.get("TRANSFER_SHARES_PER_SHARE")),
+    ) if x is not None]
+    bonus = sum(shares) if shares else None
+    return cash, bonus
+
+
+def raw_row_known_date(row: Mapping[str, Any]) -> str | None:
+    """The day-level source knowledge date of one raw row (announcement first,
+    else the row's own knowledge_from); never a back-filled instant."""
+    for key in ("announced_at", "knowledge_from"):
+        value = row.get(key)
+        if isinstance(value, datetime):
+            return value.date().isoformat()
+        if isinstance(value, date):
+            return value.isoformat()
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:10]
+    return None
+
+
+def raw_row_owner_conflicts(row: Mapping[str, Any], identity: Mapping[str, Any]) -> list[str]:
+    """Named owner contradictions between one raw row and the envelope identity.
+
+    A field the row leaves empty is unconstraining; a filled field that
+    disagrees with the envelope security's identity is a contradiction (the
+    read groups rows by security_id, so any contrary value is corrupt input).
+    """
+    conflicts = []
+    for row_key, id_key in (("security_id", "security_id"), ("listing_id", "listing_id")):
+        row_value, id_value = row.get(row_key), identity.get(id_key)
+        if row_value is not None and id_value is not None and str(row_value) != str(id_value):
+            conflicts.append(row_key)
+    return conflicts
+
+
+def action_rows_projectable(
+    rows,
+    *,
+    identity: Mapping[str, Any],
+) -> str | None:
+    """Fail-closed projectability check over a security's raw action rows.
+
+    Returns None when every IMPLEMENTED row can honestly project into the
+    panel feature shape, else the first named defect.  Only IMPLEMENTED rows
+    are adjustments; NO_DISTRIBUTION/PROPOSED rows never project (they are
+    consumed by the coverage semantics, not the panel).
+    """
+    implemented = [r for r in rows or () if isinstance(r, Mapping) and is_implemented(r)]
+    by_date: dict[str, int] = {}
+    for row in implemented:
+        eff = row_effective_date(row)
+        if eff is None:
+            return "implemented row %s lacks ex_date" % str(row.get("corporate_action_id") or "?")
+        conflicts = raw_row_owner_conflicts(row, identity)
+        if conflicts:
+            return (
+                "implemented row %s contradicts the envelope identity on %s"
+                % (str(row.get("corporate_action_id") or "?"), ",".join(conflicts))
+            )
+        cash, bonus = raw_row_terms(row)
+        if cash is None and bonus is None:
+            return (
+                "implemented row %s carries no resolvable original terms"
+                % str(row.get("corporate_action_id") or "?")
+            )
+        if raw_row_known_date(row) is None:
+            return (
+                "implemented row %s carries no source knowledge date"
+                % str(row.get("corporate_action_id") or "?")
+            )
+        by_date[eff] = by_date.get(eff, 0) + 1
+    for eff, count in sorted(by_date.items()):
+        if count > 1:
+            return (
+                "multiple distinct implemented rows share effective date %s - "
+                "the multiplicity conflict cannot merge original terms" % eff
+            )
+    return None
+
+
+def project_raw_action_rows(
+    rows,
+    *,
+    identity: Mapping[str, Any],
+) -> tuple[dict[str, Any], ...]:
+    """Panel-only projection of one security's H1 raw action rows.
+
+    Row-level rules (original-clause route):
+      * already feature-shaped rows pass through verbatim;
+      * non-IMPLEMENTED raw rows never project (not adjustments);
+      * each IMPLEMENTED raw row projects one feature row per ex_date with
+        the row's own original terms at source precision; known_at is the
+        day-level source knowledge date (announcement first);
+      * projectability is checked by the caller first - rows reaching this
+        projection have already passed action_rows_projectable.
+    """
+    out: list[dict[str, Any]] = []
+    feature_seen: set[tuple] = set()
+    implemented: list[Mapping[str, Any]] = []
+    for row in rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("effective_date") is not None and row.get("action_status") is None:
+            key = (
+                str(row.get("security_code") or ""),
+                str(row.get("effective_date") or ""),
+                str(row.get("cash_dividend_per_share") or ""),
+                str(row.get("bonus_share_ratio") or ""),
+                str(row.get("known_at") or ""),
+            )
+            if key not in feature_seen:
+                feature_seen.add(key)
+                out.append(dict(row))
+            continue
+        if is_implemented(row):
+            implemented.append(row)
+    implemented.sort(
+        key=lambda r: (row_effective_date(r) or "", str(r.get("corporate_action_id") or ""))
+    )
+    for row in implemented:
+        eff = row_effective_date(row)
+        cash, bonus = raw_row_terms(row)
+        out.append(
+            {
+                "security_code": str(
+                    identity.get("stock_code") or identity.get("listing_code") or ""
+                ),
+                "effective_date": eff,
+                "cash_dividend_per_share": str(cash) if cash is not None else "0",
+                "bonus_share_ratio": str(bonus) if bonus is not None else "0",
+                "known_at": raw_row_known_date(row),
+                "projection_provenance": "h1_original_terms",
+                "corporate_action_id": str(row.get("corporate_action_id") or ""),
+                "action_status": "IMPLEMENTED",
+            }
+        )
+    return tuple(out)
+
+
+def verify_binding(
+    cov: CoverageInput,
+    *,
+    market_date: date,
+    decision_cutoff: datetime,
+    core_manifest_sha256: str,
+    venue_open_sessions: Mapping[str, tuple[date, ...]],
+) -> None:
+    """Bind the input to THIS run context; any mismatch refuses fail-closed.
+
+    venue_open_sessions maps venue_id -> the authoritative open-session tuple
+    the same H1 calendar rows carry.  The scan window must be exactly [T-1, T]
+    and the returns window exactly the contiguous 61 open sessions ending at T
+    for each security's own venue.
+    """
+    if cov.market_date != market_date:
+        _fail(
+            "coverage input market_date " + cov.market_date.isoformat()
+            + " != run market_date " + market_date.isoformat()
+        )
+    if cov.decision_cutoff != decision_cutoff:
+        _fail(
+            "coverage input decision_cutoff " + cov.decision_cutoff.isoformat()
+            + " != run decision_cutoff " + decision_cutoff.isoformat()
+        )
+    declared = str(cov.batch_binding["h1"].get("core_manifest_sha256") or "")
+    if declared != str(core_manifest_sha256):
+        _fail(
+            "coverage input h1 core_manifest_sha256 mismatch: "
+            + declared[:26] + "… != run snapshot " + str(core_manifest_sha256)[:26] + "…"
+        )
+    for code, sec in cov.pool.items():
+        opens = tuple(venue_open_sessions.get(sec.venue_id) or ())
+        if market_date not in opens:
+            _fail(
+                "run market_date " + market_date.isoformat()
+                + " is not an authoritative open session for venue " + sec.venue_id
+                + " (security " + code + ")"
+            )
+        idx = opens.index(market_date)
+        scan = sec.windows.get(WINDOW_SCAN)
+        if scan is not None and scan.event_state in VERIFIED_STATES:
+            if idx < 1:
+                _fail("no T-1 open session exists for " + code)
+            expected = (opens[idx - 1].isoformat(), market_date.isoformat())
+            if _sessions_iso(scan) != expected:
+                _fail(
+                    code + " scan window " + repr(_sessions_iso(scan))
+                    + " != authoritative " + repr(expected)
+                )
+        returns = sec.windows.get(WINDOW_RETURNS)
+        if returns is not None and returns.event_state in VERIFIED_STATES:
+            start = max(0, idx - 60)
+            expected_r = tuple(d.isoformat() for d in opens[start : idx + 1])
+            if _sessions_iso(returns) != expected_r:
+                _fail(
+                    code + " returns window does not match the authoritative "
+                    "contiguous 61 open sessions ending at T"
+                )
+
+
+def derive_admission(
+    cov: CoverageInput,
+    *,
+    envelope_securities,
+    market_date: date,
+) -> dict[str, dict[str, Any]]:
+    """Per-security consumption verdicts: admitted or isolated(reason, detail).
+
+    Derivation per the consumption convention v1:
+
+    * absent pool membership, absent window record, unknown/unresolved state,
+      or proven_at after the decision cutoff all derive non-admission with
+      formal_action_coverage_unknown (absent material) or
+      formal_action_coverage_unresolved (alignment failure) respectively;
+    * verified_none windows whose window contains an H1 raw action row with
+      an effective date inside that same window are a conflict - the signed
+      negative and the raw positive disagree, so the security isolates as
+      unresolved (evidence preserved verbatim, never silently resolved);
+    * verified_event windows need each verified effective event matched by an
+      H1 raw row on the same effective date; a mismatch isolates as
+      unresolved.  Matching rows keep the security ADMITTED - the original
+      corporate_action_boundary scan rule then fires on the real rows, per
+      the ruling's behavior semantics;
+    * three-key identity mismatch against the envelope security isolates as
+      unresolved;
+    * admission requires BOTH windows verified (scan_two_session and
+      returns_61_session): unproven returns coverage silently corrupts the
+      total_return_index the panel consumes, so it gates identically.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    cutoff = cov.decision_cutoff
+    for sec in envelope_securities:
+        ident = sec.get("identity") if isinstance(sec, Mapping) else None
+        if not isinstance(ident, Mapping):
+            continue
+        code = str(ident.get("listing_code") or ident.get("security_code") or "")
+        if not code:
+            continue
+        entry = cov.pool.get(code)
+        verdict_base = {
+            "security_code": code,
+            "three_keys": {
+                "security_id": str(ident.get("security_id") or ""),
+                "listing_id": str(ident.get("listing_id") or ""),
+                "venue_id": str(ident.get("venue_id") or ""),
+            },
+            "route": "terms",
+        }
+        if entry is None:
+            out[code] = {
+                **verdict_base,
+                "verdict": VERDICT_ISOLATED,
+                "reason": REASON_UNKNOWN,
+                "detail": "security absent from the signed coverage pool",
+                "windows": {},
+                "scope": "per_security",
+            }
+            continue
+        mismatch = [
+            key for key in ("security_id", "listing_id", "venue_id")
+            if str(getattr(entry, key)) != str(ident.get(key) or "")
+        ]
+        window_reports: dict[str, dict[str, Any]] = {}
+        isolation = None
+        for wname in VALID_WINDOWS:
+            win = entry.windows.get(wname)
+            if win is None:
+                window_reports[wname] = {"event_state": STATE_UNKNOWN, "refs": ()}
+                if isolation is None:
+                    isolation = (REASON_UNKNOWN, wname + " coverage record absent")
+                continue
+            report = {
+                "event_state": win.event_state,
+                "register_id": win.register_id,
+                "refs": [
+                    {
+                        "member": str(r.get("member") or ""),
+                        "row_ref": str(r.get("row_ref") or ""),
+                        "sha256": str(r.get("sha256") or ""),
+                    }
+                    for r in win.refs
+                ],
+            }
+            window_reports[wname] = report
+            if win.event_state in (STATE_UNKNOWN, STATE_UNRESOLVED):
+                if isolation is None:
+                    isolation = (
+                        REASON_UNKNOWN
+                        if win.event_state == STATE_UNKNOWN
+                        else REASON_UNRESOLVED,
+                        wname + " event_state " + win.event_state
+                        + (
+                            " ("
+                            + str((win.pending or {}).get("missing") or "material absent")
+                            + ")"
+                        ),
+                    )
+                continue
+            if win.proven_at is not None and win.proven_at > cutoff:
+                if isolation is None:
+                    isolation = (
+                        REASON_UNKNOWN,
+                        wname + " proven_at " + win.proven_at.isoformat()
+                        + " after decision_cutoff " + cutoff.isoformat()
+                        + " - unusable at this cutoff",
+                    )
+                continue
+            raw_actions = sec.get("actions") or ()
+            window_dates = set(_sessions_iso(win))
+            # Raw-row effective dates: implemented rows key on ex_date (the
+            # original adjustment date); already feature-shaped rows key on
+            # effective_date.  Both normalize here - a bare actions[] list,
+            # a B10 zero-hit and a factor value 1 never produce either.
+            def _row_eff(a):
+                if not isinstance(a, Mapping):
+                    return ""
+                if a.get("effective_date") is not None:
+                    value = a.get("effective_date")
+                    if isinstance(value, datetime):
+                        value = value.date()
+                    if isinstance(value, date):
+                        return value.isoformat()
+                    return str(value)[:10]
+                if is_implemented(a):
+                    return row_effective_date(a) or ""
+                return ""
+
+            if win.event_state == STATE_VERIFIED_NONE:
+                conflicting = [
+                    _row_eff(a)
+                    for a in raw_actions
+                    if _row_eff(a) and _row_eff(a) in window_dates
+                ]
+                if conflicting and isolation is None:
+                    isolation = (
+                        REASON_UNRESOLVED,
+                        wname + " verified_none conflicts with H1 raw action rows effective in-window: "
+                        + ",".join(sorted(set(conflicting))[:3]),
+                    )
+            elif win.event_state == STATE_VERIFIED_EVENT:
+                for event in win.events:
+                    eff = str(event.get("effective_date") or "")
+                    matched = any(
+                        _row_eff(a) == eff and eff
+                        for a in raw_actions
+                    )
+                    if (not eff or not matched) and isolation is None:
+                        isolation = (
+                            REASON_UNRESOLVED,
+                            wname + " verified event effective " + (eff or "?")
+                            + " has no matching H1 raw action row",
+                        )
+                    elif eff and eff not in window_dates and isolation is None:
+                        isolation = (
+                            REASON_UNRESOLVED,
+                            wname + " verified event effective " + eff
+                            + " lies outside the declared window sessions",
+                        )
+        if isolation is None:
+            # Projectability is verified for ADMITTED securities only: an
+            # isolated security never reaches construction, so its raw rows
+            # need no shape judgment here.  An admitted security whose
+            # implemented rows cannot honestly project (missing ex_date or
+            # terms, owner contradiction, same-date multiplicity) would
+            # corrupt the returns or lose the boundary evidence - isolate it
+            # as unresolved with the exact defect, never a silent drop.
+            defect = action_rows_projectable(raw_actions, identity=ident)
+            if defect is not None:
+                isolation = (
+                    REASON_UNRESOLVED,
+                    "H1 raw action rows cannot project to the original-clause terms: " + defect,
+                )
+        if mismatch and isolation is None:
+            isolation = (
+                REASON_UNRESOLVED,
+                "coverage three-key identity mismatch on " + ",".join(mismatch),
+            )
+        if isolation is not None:
+            out[code] = {
+                **verdict_base,
+                "verdict": VERDICT_ISOLATED,
+                "reason": isolation[0],
+                "detail": isolation[1],
+                "windows": window_reports,
+                "scope": "per_security",
+            }
+        else:
+            out[code] = {
+                **verdict_base,
+                "verdict": VERDICT_ADMITTED,
+                "reason": None,
+                "detail": None,
+                "windows": window_reports,
+                "scope": None,
+            }
+    return out
+
+
+def coverage_closure_evidence(
+    cov: CoverageInput,
+    verdicts: Mapping[str, Any],
+    *,
+    h1_envelope_sha256: str | None = None,
+    h1_injection_coverage_sha256: str | None = None,
+    run_id: str = "",
+) -> dict[str, Any]:
+    """The consumption-evidence block bound inside source_closure: the actual
+    coverage adopted this run plus per-security two-window verdicts."""
+    counts: dict[str, int] = {}
+    for verdict in verdicts.values():
+        key = str(verdict.get("verdict") or "?") + ":" + str(verdict.get("reason") or "none")
+        counts[key] = counts.get(key, 0) + 1
+    return {
+        "schema_version": cov.schema_version,
+        "coverage_id": str(cov.signed_original.get("coverage_id") or ""),
+        "signed_version": str(cov.signed_original.get("signed_version") or ""),
+        "input_sha256": cov.input_sha256,
+        "original_sha256": str(cov.signed_original.get("original_sha256") or ""),
+        "pool_sha256": str(cov.batch_binding.get("pool_sha256") or ""),
+        "batch_id": cov.batch_id,
+        "market_date": cov.market_date.isoformat(),
+        "decision_cutoff": cov.decision_cutoff.isoformat(),
+        "h1_envelope_sha256": h1_envelope_sha256,
+        "h1_injection_coverage_sha256": h1_injection_coverage_sha256,
+        "run_id": run_id,
+        "pool_size": len(cov.pool),
+        "verdict_counts": counts,
+        "verdicts": {
+            code: {
+                "verdict": v.get("verdict"),
+                "reason": v.get("reason"),
+                "detail": v.get("detail"),
+                "three_keys": v.get("three_keys"),
+                "route": v.get("route"),
+                "windows": v.get("windows"),
+                "entered_scan": v.get("entered_scan"),
+            }
+            for code, v in sorted(verdicts.items())
+        },
+        "verdicts_digest": canonical_digest(
+            {
+                code: {
+                    "verdict": v.get("verdict"),
+                    "reason": v.get("reason"),
+                    "detail": v.get("detail"),
+                }
+                for code, v in sorted(verdicts.items())
+            }
+        ),
+    }

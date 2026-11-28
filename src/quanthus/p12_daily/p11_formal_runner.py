@@ -166,6 +166,16 @@ def load_formal_runner_config(path: Path) -> dict:
     }
     if raw.get("runner_id"):
         normalized["runner_id"] = _require_text(raw, "runner_id")
+    if raw.get("coverage_input") is not None:
+        # Round coverage-admission-fix-dev1-succ6-r1: the versioned coverage
+        # input declaration rides the normalized config verbatim (validated
+        # at run time against the artifact bytes and the run context; an
+        # absent declaration fails closed inside run(), never here, so the
+        # legacy assembly-time refusal matrix keeps its exact shape).
+        cov_decl = raw["coverage_input"]
+        if not isinstance(cov_decl, dict):
+            _fail_config("coverage_input must be an object when declared")
+        normalized["coverage_input"] = dict(cov_decl)
     return normalized
 
 
@@ -528,6 +538,188 @@ class P11FormalProductionRunner:
         )
         from quanthus.product_daily.recommendation.rule_seam import SeamResources
 
+        # Round coverage-admission-fix-dev1-succ6-r1 (product ruling a4703401 +
+        # P11 consumption convention v1 5fc6fba9): the formal entry requires the
+        # separately declared, versioned signed coverage input.  An unbound or
+        # mismatched input is a shared fail-closed block BEFORE any evaluation
+        # (consumption convention: shared coverage unverifiable / zero qualified
+        # scope keeps the original blocked receipt).  The H1 envelope itself is
+        # never annotated or neutralized - derivation rides typed in-memory
+        # inputs only, inside the P11 consumption layer.
+        from quanthus.p12_daily.coverage_admission import (
+            derive_admission,
+            load_coverage_input,
+            verify_binding,
+        )
+        from quanthus.p12_daily.coverage_registration import (
+            resolve_registered_coverage,
+        )
+        from quanthus.p12_daily.coverage_admission import parse_coverage_input as _parse_cov
+
+        coverage_decl = self._config.get("coverage_input")
+        registration_decl = (
+            coverage_decl.get("registration") if isinstance(coverage_decl, dict) else None
+        )
+        resolution = None
+        if isinstance(registration_decl, dict):
+            # Combined acceptance checklist (ruling lines 97-99): the signed
+            # coverage input's registration carrier is the versioned batch
+            # root + append index quanthus.p12.726.coverage-registration.v1 -
+            # never a bare file slot.  The consumer independent read-verify
+            # order is fixed: index registration read first (registration
+            # precedes verification), as-of cutoff selection reusing the
+            # sidecar verified semantics, original bytes located inside the
+            # batch member root, digest recomputed against the registration
+            # pin, receive/first-read/verify clocks recorded.  The
+            # authoritative publication receipt anchors the same-batch scope,
+            # the actual-cutoff authoritative version and the index head
+            # digest three-way - absent, the authoritative cutoff state is
+            # unverifiable and the input gate refuses by name.
+            if not registration_decl.get("index_path"):
+                raise FactError(
+                    HISTORY_INPUTS_UNAVAILABLE,
+                    "coverage_input.registration carries no index_path; the "
+                    "registration index is the authoritative locator for the "
+                    "versioned batch root",
+                )
+            receipt_path = registration_decl.get("publication_receipt_path")
+            if not receipt_path:
+                raise FactError(
+                    HISTORY_INPUTS_UNAVAILABLE,
+                    "coverage_input.registration binds no authoritative "
+                    "publication receipt: without it the index completeness "
+                    "and the authoritative cutoff state cannot be verified "
+                    "(ordinal skips are undetectable by design - the receipt "
+                    "three-way anchor is the only completeness proof), so "
+                    "the input gate refuses by name",
+                )
+            resolution = resolve_registered_coverage(
+                index_path=registration_decl["index_path"],
+                batch_id=str(registration_decl.get("batch_id") or ""),
+                decision_cutoff=request.decision_cutoff,
+                core_manifest_sha256=str(request.snapshot.core_manifest_sha256),
+                receipt_path=receipt_path,
+            )
+            try:
+                resolved_bytes = resolution.original_path.read_bytes()
+                doc = json.loads(resolved_bytes.decode("utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise FactError(
+                    HISTORY_INPUTS_UNAVAILABLE,
+                    "registered coverage original is not parseable JSON: " + str(exc),
+                ) from exc
+            cov_input = _parse_cov(
+                doc,
+                path=resolution.original_path,
+                input_sha256=resolution.original_bytes_sha256,
+            )
+            # Cross-consistency: the artifact's own declared identity must
+            # agree with the registration selection - a registered artifact
+            # that names a different coverage identity or signed version is
+            # a substitution, never a same-version read.
+            if str(cov_input.signed_original.get("coverage_id") or "") != resolution.index.coverage_id:
+                raise FactError(
+                    HISTORY_INPUTS_UNAVAILABLE,
+                    "registered coverage artifact coverage_id "
+                    + repr(cov_input.signed_original.get("coverage_id"))
+                    + " != the registration identity " + repr(resolution.index.coverage_id),
+                )
+            if str(cov_input.signed_original.get("signed_version") or "") != resolution.signed_version:
+                raise FactError(
+                    HISTORY_INPUTS_UNAVAILABLE,
+                    "registered coverage artifact signed_version "
+                    + repr(cov_input.signed_original.get("signed_version"))
+                    + " != the registration selected version " + repr(resolution.signed_version),
+                )
+            if cov_input.batch_id != resolution.index.batch_id:
+                raise FactError(
+                    HISTORY_INPUTS_UNAVAILABLE,
+                    "registered coverage artifact batch_id " + repr(cov_input.batch_id)
+                    + " != the registration batch scope " + repr(resolution.index.batch_id),
+                )
+        elif isinstance(coverage_decl, dict) and coverage_decl.get("path"):
+            # Direct file-slot declarations cannot prove the as-of version,
+            # chain integrity or the authoritative three-way anchor: under
+            # the combined acceptance registration contract they are refused
+            # for the formal evaluation entry.
+            raise FactError(
+                HISTORY_INPUTS_UNAVAILABLE,
+                "coverage_input declares a direct file slot; the combined "
+                "acceptance registration contract requires the versioned "
+                "batch root + append index carrier "
+                "(coverage_input.registration{index_path,batch_id,"
+                "publication_receipt_path}) for the formal evaluation entry",
+            )
+        else:
+            raise FactError(
+                HISTORY_INPUTS_UNAVAILABLE,
+                "formal coverage input is not bound: the versioned declaration "
+                "coverage_input.registration is required for the formal evaluation "
+                "entry; without verified coverage the adjustment flags cannot "
+                "honestly distinguish verified-none from unknown (consumption "
+                "convention v1: shared coverage unverifiable keeps the original "
+                "blocked receipt)",
+            )
+        # Venue open-session authority comes from the same envelope calendar
+        # rows this run consumes - never a rebuilt or guessed calendar.
+        venue_open: dict[str, list] = {}
+        for row in raw_history.get("calendar_rows") or ():
+            if not isinstance(row, dict) or row.get("is_open") is not True:
+                continue
+            try:
+                rdate = date.fromisoformat(str(row.get("session_date"))[:10])
+            except ValueError:
+                continue
+            venue_open.setdefault(str(row.get("venue_id") or ""), []).append(rdate)
+        venue_open_sessions = {
+            venue: tuple(sorted(days)) for venue, days in venue_open.items()
+        }
+        verify_binding(
+            cov_input,
+            market_date=request.snapshot.market_date,
+            decision_cutoff=request.decision_cutoff,
+            core_manifest_sha256=str(request.snapshot.core_manifest_sha256),
+            venue_open_sessions=venue_open_sessions,
+        )
+        cov_verdicts = derive_admission(
+            cov_input,
+            envelope_securities=tuple(raw_history.get("securities") or ()),
+            market_date=request.snapshot.market_date,
+        )
+        envelope_sha256 = sha256_digest(_wire_norm(raw_history))
+
+        injection_cov_sha = None
+        if isinstance(self._injection, dict):
+            injection_cov_sha = self._injection.get("coverage_sha256")
+        coverage_admission = {
+            "input": cov_input,
+            "verdicts": cov_verdicts,
+            "identity": {
+                "h1_envelope_sha256": envelope_sha256,
+                "h1_injection_coverage_sha256": injection_cov_sha,
+                "run_id": request.run_id or "",
+            },
+        }
+        if resolution is not None:
+            # Registration resolution evidence (combined acceptance item 3):
+            # the consumer independent read-verify clocks and the as-of
+            # selection are bound into the closure identity so the same-run
+            # receipt traces which registered version was adopted, when it
+            # was received/read/verified, and on what selection basis.
+            coverage_admission["registration"] = {
+                "index_sha256": resolution.index.index_sha256,
+                "index_head_digest": resolution.index.head_digest,
+                "batch_id": resolution.index.batch_id,
+                "coverage_id": resolution.index.coverage_id,
+                "selection": resolution.selection,
+                "original_sha256": resolution.original_sha256,
+                "clocks": dict(resolution.clocks),
+                "receipt": (
+                    {k: resolution.receipt.get(k) for k in ("batch_id", "authoritative_version", "index_head_sha256", "cutoff")}
+                    if resolution.receipt else None
+                ),
+            }
+
         assets = self._assets
         cutoff = request.decision_cutoff
         envelope_digest = sha256_digest(_wire_norm(raw_history))
@@ -585,6 +777,7 @@ class P11FormalProductionRunner:
             clock=lambda: cutoff,
             anchor_mode=self._config["anchor_mode"],
             panel_report_factory=_factory,
+            coverage_admission=coverage_admission,
         )
         inner = P11HistoryRunner(
             runner_ref_id=self._inner.runner_ref.ref_id,

@@ -322,6 +322,15 @@ class CandidateEvaluationReceipt:
     evaluated_universe: tuple[str, ...] = ()
     evaluation_started_at: datetime | None = None
     source_closure_digest: str | None = None
+    # Versioned additive claim lists (round coverage-admission-fix-dev1-succ6-r1):
+    # the (opportunity_id, security_code) pairs this evaluation produced for
+    # entry candidates and for held decisions.  The binding digest already
+    # covers the full signal payloads these claims project; the lists are the
+    # explicit claim surface the publish gate compares against the emitted
+    # decision set (issue #723 holding binding semantics), additive on the
+    # wire and never a substitute for the digest.
+    evaluated_candidates: tuple = ()
+    holding_signals: tuple = ()
 
     def __post_init__(self) -> None:
         for name in (
@@ -474,6 +483,8 @@ class CandidateEvaluationReceipt:
             "coverage_digest": self.coverage_digest,
             "evaluated_count": self.evaluated_count,
             "evaluated_universe": list(self.evaluated_universe),
+            "evaluated_candidates": [dict(item) for item in self.evaluated_candidates],
+            "holding_signals": [dict(item) for item in self.holding_signals],
             "evaluation_started_at": (
                 None
                 if self.evaluation_started_at is None

@@ -1571,6 +1571,26 @@ def run_daily_advice(
             evaluated_count=len(seam.evaluated_universe),
             qualified_count=len(candidates),
             coverage_digest="sha256:" + "0" * 64,
+            # Versioned additive claim lists (round coverage-admission-fix-dev1-succ6-r1):
+            # the evaluation's own produced signal identities, projected per
+            # the issue #723 holding binding semantics the publish gate
+            # compares against the emitted decision set.  Without them the
+            # first real trigger or hold day could never publish - the gate's
+            # claim comparison had nothing to bind on the formal receipt.
+            evaluated_candidates=tuple(
+                {
+                    "opportunity_id": c.opportunity_id,
+                    "security_code": c.security_code,
+                }
+                for c in sorted(candidates, key=lambda item: item.opportunity_id)
+            ),
+            holding_signals=tuple(
+                {
+                    "opportunity_id": h.opportunity_id,
+                    "security_code": h.security_code,
+                }
+                for h in sorted(held, key=lambda item: item.opportunity_id)
+            ),
             binding_digest=CandidateEvaluationReceipt.expected_binding_digest(
                 facts,
                 policy,

@@ -46,6 +46,7 @@ from quanthus.p12_daily.p11_formal_runner import (
 from quanthus.p12_daily.package_store import DailyPackageStore
 from quanthus.p12_history.reader import read_history
 from quanthus.shared.fact_contracts import FactError
+from tests.unit.p12_coverage_fixtures import write_coverage_config
 
 UTC = timezone.utc
 TZ = timezone(timedelta(hours=8))
@@ -80,7 +81,9 @@ def weekday_sessions(n: int, end: date) -> list[date]:
     return sorted(out)
 
 
-def build_h1_fixture(root_dir: Path, market_date: date, *, trend: bool = False) -> dict:
+def build_h1_fixture(root_dir: Path, market_date: date, *, trend: bool = False,
+                     second_security: bool = False,
+                     corporate_action: dict | None = None) -> dict:
     """H1 mapping package + member payloads with honest SSE intraday clocks.
 
     open 09:30 +08 == 01:30 UTC, close 15:00 +08 == 07:00 UTC; member
@@ -103,6 +106,16 @@ def build_h1_fixture(root_dir: Path, market_date: date, *, trend: bool = False) 
             [rel, _sha256_file(path), path.stat().st_size, "READABLE", "2026"]
         )
 
+    # Multi-security support (round coverage-admission-fix-dev1-succ6-r1): the
+    # admission matrix needs same-batch independent securities.  Each entry is
+    # (code, security_id, listing_id, display_name, company_id); a second
+    # security repeats the identity shape with its own rows on the same SSE
+    # venue/calendar.  corporate_action optionally injects one effective row
+    # into dwd_corporate_action for the boundary-exclusion case.
+    sec_rows = [("600000", "security-600000", "listing-600000", "浦发银行", "company-1")]
+    if second_security:
+        sec_rows.append(("600001", "security-600001", "listing-600001", "测试第二", "company-2"))
+
     _reg("dwd_trading_calendar", "cal.parquet", lambda p: _write(p, pa.table({
         "venue_id": ["SSE"] * len(days),
         "trade_date": days,
@@ -114,80 +127,84 @@ def build_h1_fixture(root_dir: Path, market_date: date, *, trend: bool = False) 
         "knowledge_from": [datetime(d.year, d.month, d.day, 8, 0, tzinfo=UTC) for d in days],
     })))
     _reg("dwd_listing", "listing.parquet", lambda p: _write(p, pa.table({
-        "security_id": ["security-600000"],
-        "listing_id": ["listing-600000"],
-        "venue_id": ["SSE"],
-        "effective_from": [datetime(2026, 1, 1, tzinfo=UTC)],
-        "effective_to": pa.array([None], type=pa.timestamp("us", tz="UTC")),
-        "knowledge_from": [datetime(2026, 1, 1, tzinfo=UTC)],
+        "security_id": [s[1] for s in sec_rows],
+        "listing_id": [s[2] for s in sec_rows],
+        "venue_id": ["SSE"] * len(sec_rows),
+        "effective_from": [datetime(2026, 1, 1, tzinfo=UTC)] * len(sec_rows),
+        "effective_to": pa.array([None] * len(sec_rows), type=pa.timestamp("us", tz="UTC")),
+        "knowledge_from": [datetime(2026, 1, 1, tzinfo=UTC)] * len(sec_rows),
     })))
     _reg("dwd_security", "dwd_security.parquet", lambda p: _write(p, pa.table({
-        "security_id": ["security-600000"],
-        "company_id": ["company-1"],
-        "instrument_type": ["common_equity"],
-        "effective_from": [datetime(2026, 1, 1, tzinfo=UTC)],
-        "effective_to": pa.array([None], type=pa.timestamp("us", tz="UTC")),
+        "security_id": [s[1] for s in sec_rows],
+        "company_id": [s[4] for s in sec_rows],
+        "instrument_type": ["common_equity"] * len(sec_rows),
+        "effective_from": [datetime(2026, 1, 1, tzinfo=UTC)] * len(sec_rows),
+        "effective_to": pa.array([None] * len(sec_rows), type=pa.timestamp("us", tz="UTC")),
     })))
     _reg("dwd_security_identifier", "dwd_security_identifier.parquet", lambda p: _write(p, pa.table({
-        "security_id": ["security-600000"], "identifier_namespace": ["code"],
-        "identifier_value": ["600000"], "venue_id": ["SSE"]})))
+        "security_id": [s[1] for s in sec_rows], "identifier_namespace": ["code"] * len(sec_rows),
+        "identifier_value": [s[0] for s in sec_rows], "venue_id": ["SSE"] * len(sec_rows)})))
     _reg("dwd_trading_venue", "dwd_trading_venue.parquet", lambda p: _write(p, pa.table({
         "venue_id": ["SSE"], "mic_code": ["XSHG"]})))
     _reg("dwd_listed_company", "dwd_listed_company.parquet", lambda p: _write(p, pa.table({
-        "company_id": ["company-1"], "display_name": ["浦发银行"]})))
+        "company_id": [s[4] for s in sec_rows], "display_name": [s[3] for s in sec_rows]})))
     _reg("dwd_company_industry_membership", "dwd_company_industry_membership.parquet", lambda p: _write(p, pa.table({
-        "company_id": ["company-1"], "industry_node_id": ["ind-bank"],
-        "membership_type": ["primary"],
-        "effective_from": [datetime(2026, 1, 1, tzinfo=UTC)],
-        "effective_to": pa.array([None], type=pa.timestamp("us", tz="UTC")),
-        "knowledge_from": [datetime(2026, 1, 1, tzinfo=UTC)]})))
+        "company_id": [s[4] for s in sec_rows], "industry_node_id": ["ind-bank"] * len(sec_rows),
+        "membership_type": ["primary"] * len(sec_rows),
+        "effective_from": [datetime(2026, 1, 1, tzinfo=UTC)] * len(sec_rows),
+        "effective_to": pa.array([None] * len(sec_rows), type=pa.timestamp("us", tz="UTC")),
+        "knowledge_from": [datetime(2026, 1, 1, tzinfo=UTC)] * len(sec_rows)})))
 
     n = len(days)
-    if trend:
-        closes = []
-        close = 100.0
-        for i in range(n):
-            if i < n - 2:
-                close += 1.0 if i % 2 == 0 else -0.4
-            elif closes:
-                close = closes[-1]
-            closes.append(close)
-    else:
-        closes = [10.5 + i * 0.01 for i in range(n)]
-    highs = []
-    lows = []
-    amounts = []
-    for i, close in enumerate(closes):
-        if trend and i == n - 2:
-            highs.append(close * 1.004)
-            lows.append(close * 0.996)
-            amounts.append(50.0)
-        elif trend and i == n - 1:
-            highs.append(close * 1.05)
-            lows.append(close * 0.95)
-            amounts.append(400.0)
-        else:
-            highs.append(close * 1.01)
-            lows.append(close * 0.99)
-            amounts.append(100.0)
+
+    def _closes(sec_index: int) -> list:
+        if trend:
+            closes = []
+            close = 100.0 + sec_index * 3.0
+            for i in range(n):
+                if i < n - 2:
+                    close += 1.0 if i % 2 == 0 else -0.4
+                elif closes:
+                    close = closes[-1]
+                closes.append(close)
+            return closes
+        return [10.5 + sec_index + i * 0.01 for i in range(n)]
+
+    bar_cols: dict[str, list] = {k: [] for k in (
+        "source_record_id", "observation_end", "listing_id", "calendar_session_id",
+        "interval_size", "price_basis", "currency", "open", "high", "low", "close",
+        "volume", "turnover", "source_revision", "record_source", "knowledge_from",
+    )}
+    knowledge_to_vals: list = []
+    for sec_index, srow in enumerate(sec_rows):
+        for i, close in enumerate(_closes(sec_index)):
+            d = days[i]
+            if trend and i == n - 2:
+                hi, lo, amt = close * 1.004, close * 0.996, 50.0
+            elif trend and i == n - 1:
+                hi, lo, amt = close * 1.05, close * 0.95, 400.0
+            else:
+                hi, lo, amt = close * 1.01, close * 0.99, 100.0
+            bar_cols["source_record_id"].append("src/code=" + srow[0] + "/" + d.isoformat())
+            bar_cols["observation_end"].append(datetime(d.year, d.month, d.day, 8, 0, tzinfo=UTC))
+            bar_cols["listing_id"].append(srow[2])
+            bar_cols["calendar_session_id"].append("cal-" + d.isoformat())
+            bar_cols["interval_size"].append("1d")
+            bar_cols["price_basis"].append("UNADJUSTED")
+            bar_cols["currency"].append("CNY")
+            bar_cols["open"].append(close)
+            bar_cols["high"].append(hi)
+            bar_cols["low"].append(lo)
+            bar_cols["close"].append(close)
+            bar_cols["volume"].append(100000.0)
+            bar_cols["turnover"].append(amt)
+            bar_cols["source_revision"].append("rev-1")
+            bar_cols["record_source"].append("primary")
+            bar_cols["knowledge_from"].append(datetime(d.year, d.month, d.day, 8, 0, tzinfo=UTC))
+            knowledge_to_vals.append(None)
     bars = pa.table({
-        "source_record_id": ["src/code=600000/" + d.isoformat() for d in days],
-        "observation_end": [datetime(d.year, d.month, d.day, 8, 0, tzinfo=UTC) for d in days],
-        "listing_id": ["listing-600000"] * n,
-        "calendar_session_id": ["cal-" + d.isoformat() for d in days],
-        "interval_size": ["1d"] * n,
-        "price_basis": ["UNADJUSTED"] * n,
-        "currency": ["CNY"] * n,
-        "open": list(closes),
-        "high": highs,
-        "low": lows,
-        "close": list(closes),
-        "volume": [100000.0] * n,
-        "turnover": amounts,
-        "source_revision": ["rev-1"] * n,
-        "record_source": ["primary"] * n,
-        "knowledge_from": [datetime(d.year, d.month, d.day, 8, 0, tzinfo=UTC) for d in days],
-        "knowledge_to": pa.array([None] * n, type=pa.timestamp("us", tz="UTC")),
+        **bar_cols,
+        "knowledge_to": pa.array(knowledge_to_vals, type=pa.timestamp("us", tz="UTC")),
     })
     bar_rel = (
         "payload/dwd_security_bar/interval_size=1d/"
@@ -202,20 +219,72 @@ def build_h1_fixture(root_dir: Path, market_date: date, *, trend: bool = False) 
         "effective_from": [datetime(2026, 1, 1, tzinfo=UTC)],
         "effective_to": pa.array([None], type=pa.timestamp("us", tz="UTC")),
     })))
-    uppers = [round(c * 1.1, 4) for c in closes]
-    lowers = [round(c * 0.9, 4) for c in closes]
-    _reg("dwd_tradability_state", "trad.parquet", lambda p: _write(p, pa.table({
-        "listing_id": ["listing-600000"] * n,
-        "calendar_session_id": ["cal-" + d.isoformat() for d in days],
-        "is_tradable": [True] * n,
-        "can_buy": [True] * n,
-        "can_sell": [True] * n,
-        "reason_code": [""] * n,
-        "upper_price": uppers,
-        "lower_price": lowers,
-        "observation_start": [datetime(d.year, d.month, d.day, 1, 30, tzinfo=UTC) for d in days],
-        "knowledge_from": [datetime(d.year, d.month, d.day, 8, 0, tzinfo=UTC) for d in days],
-    })))
+    trad_cols: dict[str, list] = {k: [] for k in (
+        "listing_id", "calendar_session_id", "is_tradable", "can_buy", "can_sell",
+        "reason_code", "upper_price", "lower_price", "observation_start", "knowledge_from",
+    )}
+    for sec_index, srow in enumerate(sec_rows):
+        series = _closes(sec_index)
+        for i, close in enumerate(series):
+            d = days[i]
+            trad_cols["listing_id"].append(srow[2])
+            trad_cols["calendar_session_id"].append("cal-" + d.isoformat())
+            trad_cols["is_tradable"].append(True)
+            trad_cols["can_buy"].append(True)
+            trad_cols["can_sell"].append(True)
+            trad_cols["reason_code"].append("")
+            trad_cols["upper_price"].append(round(close * 1.1, 4))
+            trad_cols["lower_price"].append(round(close * 0.9, 4))
+            trad_cols["observation_start"].append(datetime(d.year, d.month, d.day, 1, 30, tzinfo=UTC))
+            trad_cols["knowledge_from"].append(datetime(d.year, d.month, d.day, 8, 0, tzinfo=UTC))
+    _reg("dwd_tradability_state", "trad.parquet", lambda p: _write(p, pa.table(trad_cols)))
+    if corporate_action is not None:
+        # Boundary-exclusion fixture input (round coverage-admission-fix-dev1-succ6-r1):
+        # one effective corporate action row + its terms member, keyed to the
+        # owning security_id exactly as the production read_actions consumes.
+        act = dict(corporate_action)
+        act_sid = str(act.get("security_id") or sec_rows[0][1])
+        eff_date = act.get("effective_date")
+        # A real distribution is ANNOUNCED before it takes effect (the panel's
+        # normalized-action audit requires known_at strictly before
+        # effective_date).  The fixture's knowledge/announcement clock sits 10
+        # business days ahead of the effective date unless the caller supplies
+        # its own.
+        ann_date = act.get("announced_date")
+        if ann_date is None:
+            from datetime import timedelta as _td
+
+            ann_date = eff_date - _td(days=14)
+        ann_dt = datetime(ann_date.year, ann_date.month, ann_date.day, 8, 0, tzinfo=UTC)
+        eff_dt = datetime(eff_date.year, eff_date.month, eff_date.day, 8, 0, tzinfo=UTC)
+        _reg("dwd_corporate_action", "ca.parquet", lambda p: _write(p, pa.table({
+            "corporate_action_id": [str(act.get("corporate_action_id") or "ca-fixture-1")],
+            "security_id": [act_sid],
+            "action_type": [str(act.get("action_type") or "CASH_DIVIDEND")],
+            "action_status": [str(act.get("action_status") or "IMPLEMENTED")],
+            "record_date": pa.array([eff_date], type=pa.date32()),
+            "ex_date": pa.array([eff_date], type=pa.date32()),
+            "payment_date": pa.array([eff_date], type=pa.date32()),
+            "announced_at": pa.array([ann_dt], type=pa.timestamp("us", tz="UTC")),
+            "record_source": ["primary"],
+            "source_record_id": ["ca-src-1"],
+            "source_revision": ["rev-1"],
+            "knowledge_from": pa.array([ann_dt], type=pa.timestamp("us", tz="UTC")),
+            "knowledge_to": pa.array([None], type=pa.timestamp("us", tz="UTC")),
+        })))
+        _reg("dwd_corporate_action_term", "cat.parquet", lambda p: _write(p, pa.table({
+            "corporate_action_id": [str(act.get("corporate_action_id") or "ca-fixture-1")],
+            "term_type": [str(act.get("term_type") or "CASH_AMOUNT_PER_SHARE")],
+            "amount_per_share": [float(act.get("amount_per_share") or 0.5)],
+            "ratio_numerator": [float(act.get("ratio_numerator") or 0.0)],
+            "ratio_denominator": [float(act.get("ratio_denominator") or 0.0)],
+            "currency": ["CNY"],
+            "record_source": ["primary"],
+            "source_record_id": ["cat-src-1"],
+            "source_revision": ["rev-1"],
+            "knowledge_from": pa.array([ann_dt], type=pa.timestamp("us", tz="UTC")),
+            "knowledge_to": pa.array([None], type=pa.timestamp("us", tz="UTC")),
+        })))
 
     manifest = {"package_id": "test-base", "kind": "test-base-manifest"}
     manifest_bytes = json.dumps(manifest, sort_keys=True).encode()
@@ -274,8 +343,9 @@ def _pin_verification_clock(monkeypatch, market_date):
 
 
 def make_injection(tmp_path: Path, market_date: date, *, trend: bool,
-                   monkeypatch=None) -> dict:
-    fixture = build_h1_fixture(tmp_path / "fx", market_date, trend=trend)
+                   monkeypatch=None, fixture_kwargs: dict | None = None) -> dict:
+    fixture = build_h1_fixture(tmp_path / "fx", market_date, trend=trend,
+                               **(fixture_kwargs or {}))
     state = tmp_path / "state"
     if monkeypatch is not None:
         _pin_verification_clock(monkeypatch, market_date)
@@ -313,17 +383,43 @@ def make_injection(tmp_path: Path, market_date: date, *, trend: bool,
 
 
 def run_formal_day(tmp_path: Path, *, trend: bool, market_date: date = MD,
-                   account_mode: str = "simulation", publish_gate_config=None):
+                   account_mode: str = "simulation", publish_gate_config=None,
+                   coverage: str | None = "verified_none",
+                   corrupt_config_sha: bool = False,
+                   inject_action_on_t_minus_1: bool = False,
+                   securities=None, second_security: bool = False):
     """Drive the real injection + production adapter through run_daily."""
     from tests.unit.test_p12_daily_runtime import make_product
 
-    built = make_injection(tmp_path, market_date, trend=trend)
+    extra_fixture_kwargs = {}
+    if second_security:
+        extra_fixture_kwargs["second_security"] = True
+    if inject_action_on_t_minus_1:
+        from tests.unit.p12_coverage_fixtures import window_sessions as _ws
+        win = _ws(market_date)
+        t_minus_1 = date.fromisoformat(win["scan"][0].isoformat())
+        extra_fixture_kwargs["corporate_action"] = {
+            "effective_date": t_minus_1,
+            "security_id": "security-600000",
+            "action_type": "CASH_DIVIDEND",
+            "amount_per_share": 0.5,
+        }
+    built = make_injection(tmp_path, market_date, trend=trend,
+                           fixture_kwargs=extra_fixture_kwargs or None)
     injection = built["injection"]
     prod = tmp_path / "job"
     prod.mkdir(exist_ok=True)
-    make_product(prod, market_date.isoformat())
+    product = make_product(prod, market_date.isoformat())
     cutoff = datetime.combine(market_date, time(22, 30), TZ)
     cfg = load_formal_runner_config(CONFIG_PATH)
+    if coverage is not None:
+        cfg = write_coverage_config(
+            tmp_path, cfg, market_date=market_date, cutoff=cutoff,
+            core_sha256=product["core_sha"], mode=coverage,
+            securities=securities,
+        )
+        if corrupt_config_sha:
+            cfg["coverage_input"]["sha256"] = "sha256:" + "f" * 64
     runner = assemble_formal_runner(cfg, injection_evidence=injection, repo_root=Path(__file__).resolve().parents[2])
     evidence = _injection_input_evidence(injection)
     receipt = run_daily(
@@ -415,7 +511,17 @@ def test_no_action_zero_order_full_elements(tmp_path):
     # not replay tokens.)
     closure = receipt.get("source_closure") or {}
     assert "numeric_context" not in closure
-    assert "consumption_evidence" not in closure
+    # Round coverage-admission-fix-dev1-succ6-r1: consumption_evidence is now
+    # present with EXACTLY the formal coverage binding - the actual signed
+    # coverage input adopted this run plus per-security verdicts.  No other
+    # consumption evidence family reaches the production closure.
+    consumption = closure.get("consumption_evidence") or {}
+    assert set(consumption.keys()) == {"formal_action_coverage"}, json.dumps(consumption, default=str)[:300]
+    coverage_block = consumption["formal_action_coverage"]
+    assert coverage_block["schema_version"] == "p12.formal-coverage-input.v1"
+    assert coverage_block["verdict_counts"].get("admitted:none") == 1
+    assert (coverage_block["verdicts"].get("600000") or {}).get("verdict") == "admitted"
+    assert (coverage_block["verdicts"].get("600000") or {}).get("entered_scan") is True
     # strip the ambient code-provenance module inventory before scanning:
     # module FILE names (paper_replay_as_observed.py) are static identity,
     # never replay data tokens.
@@ -432,7 +538,10 @@ def test_no_action_zero_order_full_elements(tmp_path):
     assert "numeric_context" not in closure_text
     p11_closure = closure.get("p11_closure") or {}
     assert "numeric_context" not in p11_closure
-    assert "consumption_evidence" not in p11_closure
+    # Same shape requirement on the nested producer closure: coverage binding
+    # only, no other consumption evidence family.
+    p11_consumption = p11_closure.get("consumption_evidence") or {}
+    assert set(p11_consumption.keys()) <= {"formal_action_coverage"}
 
 
 def test_input_blocked_no_envelope_strictly_distinct(tmp_path):
@@ -699,9 +808,20 @@ def test_cli_positive_end_to_end(tmp_path, frozen_clock, monkeypatch):
 
     prod = tmp_path / "job"
     prod.mkdir()
-    make_product(prod, MD.isoformat())
+    product = make_product(prod, MD.isoformat())
     fixture = build_h1_fixture(tmp_path / "fx", MD, trend=False)
     state = tmp_path / "state"
+    # Coverage admission: the CLI consumes the same config with a bound
+    # coverage input artifact (round coverage-admission-fix-dev1-succ6-r1).
+    base_cfg = json.loads(CONFIG_PATH.read_text())
+    coverage_cfg = write_coverage_config(
+        tmp_path, base_cfg, market_date=MD, cutoff=CUTOFF,
+        core_sha256=product["core_sha"], mode="verified_none",
+    )
+    # _registration is the harness's internal carrier handle, never config content.
+    coverage_cfg.pop("_registration", None)
+    cfg_path = tmp_path / "cli-config.json"
+    cfg_path.write_text(json.dumps(coverage_cfg))
 
     real_injection = daily_job_mod.build_raw_history_injection
 
@@ -720,7 +840,7 @@ def test_cli_positive_end_to_end(tmp_path, frozen_clock, monkeypatch):
         "--decision-cutoff", CUTOFF.isoformat(),
         "--runner", "p11-formal-history",
         "--account-mode", "simulation",
-        "--formal-runner-config", str(CONFIG_PATH),
+        "--formal-runner-config", str(cfg_path),
         "--raw-history-root", str(fixture["root"]),
         "--raw-history-base-root", str(fixture["base"]),
     ])
@@ -893,7 +1013,11 @@ def test_harness_panel_proof_written(tmp_path):
     from tests.unit.test_p12_daily_runtime import make_product
     prod = tmp_path / "job"
     prod.mkdir()
-    make_product(prod, MD.isoformat())
+    product = make_product(prod, MD.isoformat())
+    cfg = write_coverage_config(
+        tmp_path, cfg, market_date=MD, cutoff=CUTOFF,
+        core_sha256=product["core_sha"], mode="verified_none",
+    )
     runner = assemble_formal_runner(cfg, injection_evidence=injection, repo_root=Path(__file__).resolve().parents[2])
     receipt = run_daily(
         state_dir=built["state"], job_root=prod, runner=runner,

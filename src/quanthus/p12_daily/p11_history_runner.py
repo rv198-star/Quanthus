@@ -114,6 +114,11 @@ class P11Bindings:
     # None means no formal-grade claim can be verified - the package keeps
     # its original synthetic tier with the honest qualification record.
     grade_evidence: Any = None
+    # Round coverage-admission-fix-dev1-succ6-r1 (ruling a4703401 + P11
+    # consumption convention v1): the verified signed coverage input's
+    # derivation product, forwarded into run_daily_advice_from_raw.  None
+    # keeps the legacy passthrough shape for replay/synthetic consumers.
+    coverage_admission: Any = None
 
 
 @dataclass(frozen=True)
@@ -194,10 +199,51 @@ class P11HistoryRunner:
                 clock=b.clock or _utc_now,
                 panel_report_factory=b.panel_report_factory,
                 grade_evidence=b.grade_evidence,
+                coverage_admission=b.coverage_admission,
             )
         except FactError:
             raise
         except Exception as exc:
+            # Consumption convention v1: a zero qualified scope (every supplied
+            # market input isolated - e.g. all coverage-unproven) is the original
+            # blocked day, NOT a crash.  NoQualifiedRawInputs carries the
+            # collected per-security exclusions verbatim; the runner reports the
+            # named blocked disposition and P12 lands the INPUT_BLOCKED receipt
+            # with them, exactly as the original input gate prescribes.  Any
+            # other error keeps the original escalation.
+            from quanthus.product_daily.recommendation.contracts import (
+                NoQualifiedRawInputs,
+            )
+            from .rule_runner import SecurityExclusion
+
+            if isinstance(exc, NoQualifiedRawInputs):
+                exclusions = tuple(
+                    SecurityExclusion(
+                        security_code=str(row.get("security_code") or ""),
+                        reason_code=str(row.get("reason") or "missing_raw_inputs"),
+                        detail=str(row.get("member_or_field") or row.get("reason") or ""),
+                    )
+                    for row in getattr(exc, "input_exclusions", ()) or ()
+                    if isinstance(row, dict)
+                )
+                return RunnerOutput(
+                    decision_set=None,
+                    exclusions=exclusions,
+                    publishable=False,
+                    disposition="missing_raw_inputs",
+                    diagnostics={
+                        "diagnostics": [
+                            "zero qualified evaluation scope: every supplied "
+                            "market input isolated - " + str(exc),
+                        ],
+                        "input_exclusions": [
+                            dict(row) for row in getattr(exc, "input_exclusions", ()) or ()
+                        ],
+                    },
+                    evaluation_receipt=None,
+                    source_closure=None,
+                    held_signals=(),
+                )
             raise FactError(
                 HISTORY_INPUTS_UNAVAILABLE,
                 "P11 history run failed: " + repr(exc),

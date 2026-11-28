@@ -751,9 +751,43 @@ def _bars_from(sec: Mapping[str, Any], security_index: int) -> tuple[DailyBar, .
     return tuple(out)
 
 
-def _actions_from(sec: Mapping[str, Any], security_index: int) -> tuple[CorporateAction, ...]:
+def _actions_from(
+    sec: Mapping[str, Any],
+    security_index: int,
+    *,
+    identity: IdentityFacts | None = None,
+) -> tuple[CorporateAction, ...]:
+    # Round coverage-admission-fix-dev1-succ6-r1: the H1 envelope transports
+    # the original dwd_corporate_action rows byte-verbatim (the consumption
+    # convention v1 internal view projects them for this panel only).  Rows
+    # already in the normalized feature shape pass through strict validation;
+    # raw warehouse rows first go through the shared original-clause
+    # projection - IMPLEMENTED-only, ex_date as the effective date, the row's
+    # own typed terms at source precision, announcement/knowledge as the
+    # day-level known date.  A raw row that cannot honestly project fails this
+    # security closed through the market-parse boundary, never a silent drop
+    # and never a zeroed phantom term.
+    raw_rows = _seq(sec.get("actions", ()), f"securities[{security_index}].actions")
+    if identity is not None and any(
+        isinstance(a, Mapping) and a.get("action_status") is not None for a in raw_rows
+    ):
+        from quanthus.p12_daily.coverage_admission import (
+            action_rows_projectable,
+            project_raw_action_rows,
+        )
+
+        ident_map = {
+            "security_id": identity.security_id,
+            "listing_id": identity.listing_id,
+            "stock_code": identity.stock_code,
+            "listing_code": identity.listing_code,
+        }
+        defect = action_rows_projectable(raw_rows, identity=ident_map)
+        if defect is not None:
+            _fail("invalid_raw_history", "actions[] raw rows unprojectable: " + defect)
+        raw_rows = list(project_raw_action_rows(raw_rows, identity=ident_map))
     out: list[CorporateAction] = []
-    for ai, a in enumerate(_seq(sec.get("actions", ()), f"securities[{security_index}].actions")):
+    for ai, a in enumerate(raw_rows):
         ao = _obj(a, f"actions[{ai}]")
         out.append(
             CorporateAction(
@@ -1388,7 +1422,7 @@ def raw_security_inputs_from_history(
                 continue
         try:
             bars = _bars_from(sec_o, si)
-            actions = _actions_from(sec_o, si)
+            actions = _actions_from(sec_o, si, identity=identity)
             exceptions = _exceptions_from(sec_o, si, october_replay=as_observed)
             limits = _limits_from(sec_o, si)
             close_map = _date_map(sec_o.get("close_at_by_date", {}), "close_at_by_date")

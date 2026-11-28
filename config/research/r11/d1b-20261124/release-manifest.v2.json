@@ -90,9 +90,9 @@
   "held_reduction_wire": {
     "wire_version": "p12.decision-set.v2",
     "reduce_denominator": "locked_cycle_budget",
-    "consumer_capability": "versioned p12-consumer-binding.v1 object at p12-consumer.daily-advice-package.formal.v2.json (binding_version 3.0.0-b1b5cebd, purpose=formal_daily) bound to P12 semantic commit b1b5cebd: consumer_schema=p12.decision-set.v2 + real source_commit/tree + per-file sha256 pin + capabilities.supports_held_reduction_v2 + single-call (MarketDecisionSet, wire_digest) with the seam account_digest carried out",
+    "consumer_capability": "versioned p12-consumer-binding.v1 object at p12-consumer.daily-advice-package.formal.v2.json (binding_version 4.0.0-93e27e81, purpose=formal_daily) bound to the adopted coverage-admission semantic anchor 93e27e81 (source revision of the formal pin): consumer_schema=p12.decision-set.v2 + real source_commit/tree + per-file sha256 pin + capabilities.supports_held_reduction_v2 + single-call (MarketDecisionSet, wire_digest) with the seam account_digest carried out",
     "missing_consumer_disposition": "refused or display_only",
-    "note": "executable reduce requires the pinned P12 v2 loader (quanthus.p12_daily.decision_loader.load_decision_set, bound at semantic commit b1b5cebd via the formal pin object); caller bools/dicts, unpinned bindings, stale-commit trees and old field-dropping loaders are all refused before write. mode=simulation with purpose=formal_daily; the frozen historical_replay artifact p12-consumer.daily-advice-package.v2.json (binding_version 2.0.0-a676de97) stays byte-frozen for the replay lineage per its own approved scope. the binding digest is p12_package_digests=digest(_package_content(validated)) - the account ConfigurationBinding identity - while the raw-byte wire digest is kept separately on p12_wire_digests."
+    "note": "executable reduce requires the pinned P12 v2 loader (quanthus.p12_daily.decision_loader.load_decision_set, bound at the adopted coverage-admission semantic anchor 93e27e81 via the formal pin object (binding_version 4.0.0-93e27e81)); caller bools/dicts, unpinned bindings, stale-commit trees and old field-dropping loaders are all refused before write. mode=simulation with purpose=formal_daily; the frozen historical_replay artifact p12-consumer.daily-advice-package.v2.json (binding_version 2.0.0-a676de97) stays byte-frozen for the replay lineage per its own approved scope. the binding digest is p12_package_digests=digest(_package_content(validated)) - the account ConfigurationBinding identity - while the raw-byte wire digest is kept separately on p12_wire_digests."
   },
   "release_bindings": {
     "machine_policy": {
@@ -105,7 +105,7 @@
     },
     "consumer": {
       "path": "config/research/r11/d1b-20261124/p12-consumer.daily-advice-package.formal.v2.json",
-      "sha256": "sha256:4b20481e452f29f846eb85ca33b1d874bf5d1171c8053ef2c0c6496dc9c3fa26"
+      "sha256": "sha256:999326d3987a25df3fa568f108acc70a0e206f67def2b11f64d29a931a9abdf2"
     }
   }
 }

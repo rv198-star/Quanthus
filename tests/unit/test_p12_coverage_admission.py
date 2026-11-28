@@ -380,6 +380,10 @@ def _run_with_doc_mutation(tmp_path: Path, mutate):
 
 
 def test_window_mismatch_refused_at_binding(tmp_path):
+    """Addendum-1 item 2: a single-security window mismatch ISOLATES that
+    security per the v1 contract (the rest of the binding is intact), not a
+    batch refusal - the lone security's isolation zero-scopes the day into
+    the blocked family carrying the unresolved reason and its three keys."""
     def mutate(doc):
         scan = doc["pool"][0]["windows"]["scan_two_session"]
         scan["sessions"] = [
@@ -388,8 +392,153 @@ def test_window_mismatch_refused_at_binding(tmp_path):
         ]
     result = _run_with_doc_mutation(tmp_path, mutate)
     receipt = result["receipt"]
-    assert receipt["status"] == "FAILED"
-    assert "scan window" in json.dumps(receipt.get("error") or {})
+    assert receipt["status"] == "INPUT_BLOCKED", json.dumps(receipt, default=str)[:800]
+    exclusions = _exclusions(receipt)
+    mismatch_rows = [
+        row for row in exclusions
+        if "window mismatch" in str(row.get("member_or_field") or row.get("detail") or "")
+        or "scan window" in str(row.get("member_or_field") or row.get("detail") or "")
+    ]
+    assert mismatch_rows, (
+        "the isolated security must carry the window-mismatch unresolved cause: "
+        + json.dumps(exclusions)[:500]
+    )
+    assert mismatch_rows[0].get("security_code") == "600000"
+    assert "unresolved" in str(mismatch_rows[0].get("reason") or "")
+
+
+def test_window_mismatch_neighbour_continues_on_original_path(tmp_path):
+    """Addendum-1 item 2 adversary positive: one security's verified scan
+    window mismatches the authoritative calendar while the neighbour's
+    binding is intact - the neighbour evaluates on the original path and the
+    day publishes; only the mismatching security isolates."""
+    from tests.unit.test_p12_daily_runtime import make_product
+    from tests.unit.p12_coverage_fixtures import (
+        registration_cfg_fragment,
+        write_coverage_registration,
+    )
+
+    built = make_injection(tmp_path, MD, trend=False, fixture_kwargs={"second_security": True})
+    prod = tmp_path / "job"
+    prod.mkdir(exist_ok=True)
+    product = make_product(prod, MD.isoformat())
+    second = {
+        "security_code": "600001",
+        "security_id": "security-600001",
+        "listing_id": "listing-600001",
+        "venue_id": "SSE",
+    }
+
+    def mutate(doc):
+        # Corrupt only 600000's scan window (pool[0]); 600001 stays clean.
+        scan = doc["pool"][0]["windows"]["scan_two_session"]
+        scan["sessions"] = [
+            {"session_id": "cal-wrong", "date": "2026-11-18"},
+            {"session_id": "cal-wrong2", "date": "2026-11-20"},
+        ]
+
+    reg = write_coverage_registration(
+        tmp_path, MD, cutoff=CUTOFF, core_sha256=product["core_sha"],
+        securities=[dict(DEFAULT_SECURITY), second],
+        doc_override=mutate,
+    )
+    cfg = load_formal_runner_config(CONFIG_PATH)
+    cfg["coverage_input"] = registration_cfg_fragment(reg)
+    runner = assemble_formal_runner(
+        cfg, injection_evidence=built["injection"],
+        repo_root=Path(__file__).resolve().parents[2],
+    )
+    receipt = run_daily(
+        state_dir=built["state"], job_root=prod, runner=runner,
+        market_date=MD, next_session=None,
+        account_id="SYN-PAPER-A",
+        now=RUN_MOMENT,
+        decision_cutoff=CUTOFF,
+        holdings=(),
+        raw_history=built["injection"]["raw_history"],
+        input_evidence=_injection_input_evidence(built["injection"]),
+        account_mode="simulation",
+    )
+    assert receipt["status"] == "PUBLISHED", json.dumps(receipt, default=str)[:900]
+    block = _coverage_block(receipt)
+    v0 = block["verdicts"]["600000"]
+    assert v0["verdict"] == "isolated"
+    assert v0["reason"] == "formal_action_coverage_unresolved"
+    assert "window mismatch" in str(v0["detail"])
+    assert v0["three_keys"]["security_id"] == "security-600000"
+    assert v0["entered_scan"] is False
+    assert block["verdicts"]["600001"]["verdict"] == "admitted"
+    assert block["verdicts"]["600001"]["entered_scan"] is True
+
+
+def test_unvenueable_window_anomaly_keeps_batch_refusal(tmp_path):
+    """Addendum-1 item 2 adversary negative: a pool security on a venue with
+    NO authoritative calendar authority in the same envelope - the honest
+    window comparison cannot be formed at all (a shared binding-level
+    defect, never an attributable per-security one), so the batch refusal
+    stands."""
+    from tests.unit.test_p12_daily_runtime import make_product
+    from tests.unit.p12_coverage_fixtures import (
+        registration_cfg_fragment,
+        write_coverage_registration,
+    )
+
+    built = make_injection(tmp_path, MD, trend=False, fixture_kwargs={"second_security": True})
+    prod = tmp_path / "job"
+    prod.mkdir(exist_ok=True)
+    product = make_product(prod, MD.isoformat())
+    szse = {
+        "security_code": "000001",
+        "security_id": "security-600001",  # identity keys resolve to a pool member
+        "listing_id": "listing-600001",
+        "venue_id": "SZSE",
+    }
+
+    def mutate(doc):
+        # Second pool member sits on SZSE - a venue the same H1 envelope
+        # calendar rows never cover.
+        doc["pool"][1].update(szse)
+
+    reg = write_coverage_registration(
+        tmp_path, MD, cutoff=CUTOFF, core_sha256=product["core_sha"],
+        securities=[dict(DEFAULT_SECURITY), dict(szse)],
+        doc_override=mutate,
+    )
+    cfg = load_formal_runner_config(CONFIG_PATH)
+    cfg["coverage_input"] = registration_cfg_fragment(reg)
+    runner = assemble_formal_runner(
+        cfg, injection_evidence=built["injection"],
+        repo_root=Path(__file__).resolve().parents[2],
+    )
+    receipt = run_daily(
+        state_dir=built["state"], job_root=prod, runner=runner,
+        market_date=MD, next_session=None,
+        account_id="SYN-PAPER-A",
+        now=RUN_MOMENT,
+        decision_cutoff=CUTOFF,
+        holdings=(),
+        raw_history=built["injection"]["raw_history"],
+        input_evidence=_injection_input_evidence(built["injection"]),
+        account_mode="simulation",
+    )
+    assert receipt["status"] == "FAILED", json.dumps(receipt, default=str)[:600]
+    err = json.dumps(receipt.get("error") or {})
+    assert "authoritative open session" in err or "SZSE" in err
+
+
+def test_parsed_bytes_digest_recorded_and_equal(tmp_path):
+    """Addendum-1 item 1 positive: the receipt records the ACTUAL parsed
+    digest inside the registration evidence and it equals both the
+    registration pin and the coverage input digest - the verified byte
+    object was parsed directly, never a second read."""
+    result = run_formal_day(tmp_path, trend=False, coverage="verified_none")
+    receipt = result["receipt"]
+    assert receipt["status"] == "PUBLISHED"
+    block = _coverage_block(receipt)
+    reg = block.get("registration") or {}
+    assert reg.get("parsed_sha256"), "the receipt must record the actual parsed digest"
+    assert reg["parsed_sha256"] == reg["original_sha256"]
+    assert reg["parsed_sha256"] == block["input_sha256"]
 
 
 def test_three_key_mismatch_isolates_security(tmp_path):

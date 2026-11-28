@@ -538,13 +538,26 @@ def verify_binding(
     decision_cutoff: datetime,
     core_manifest_sha256: str,
     venue_open_sessions: Mapping[str, tuple[date, ...]],
-) -> None:
-    """Bind the input to THIS run context; any mismatch refuses fail-closed.
+) -> dict[str, list[str]]:
+    """Bind the input to THIS run context; shared defects refuse fail-closed.
 
     venue_open_sessions maps venue_id -> the authoritative open-session tuple
     the same H1 calendar rows carry.  The scan window must be exactly [T-1, T]
     and the returns window exactly the contiguous 61 open sessions ending at T
     for each security's own venue.
+
+    Addendum-1 item 2 (P11 disposition 098b9888 item 5, consumption
+    convention v1): SHARED binding defects (batch identity, cutoff, Core
+    manifest, venue calendar authority absent or T not an open session for a
+    covered venue) keep the whole-batch refusal unchanged.  A window content
+    mismatch that IS attributable to one pool security (the mismatching
+    verified record's three keys resolve to a determined pool member and the
+    rest of the binding is intact) is NOT a batch defect - it is returned
+    here as a per-security window defect list, and derive_admission isolates
+    that security as formal_action_coverage_unresolved while qualified
+    neighbours and independent qualified holdings keep the original path.
+    An unattributable window anomaly (defects that cannot be ascribed to one
+    security or a structural calendar inconsistency) stays a batch refusal.
     """
     if cov.market_date != market_date:
         _fail(
@@ -562,6 +575,7 @@ def verify_binding(
             "coverage input h1 core_manifest_sha256 mismatch: "
             + declared[:26] + "… != run snapshot " + str(core_manifest_sha256)[:26] + "…"
         )
+    window_defects: dict[str, list[str]] = {}
     for code, sec in cov.pool.items():
         opens = tuple(venue_open_sessions.get(sec.venue_id) or ())
         if market_date not in opens:
@@ -574,10 +588,17 @@ def verify_binding(
         scan = sec.windows.get(WINDOW_SCAN)
         if scan is not None and scan.event_state in VERIFIED_STATES:
             if idx < 1:
+                # No T-1 session exists at all for this venue: a structural
+                # calendar anomaly the window cannot honestly compare
+                # against - unattributable ambiguity, batch refusal.
                 _fail("no T-1 open session exists for " + code)
             expected = (opens[idx - 1].isoformat(), market_date.isoformat())
             if _sessions_iso(scan) != expected:
-                _fail(
+                # Attributable per-security window mismatch: the verified
+                # scan window for THIS pool security disagrees with the
+                # authoritative calendar - degrade to a per-security
+                # unresolved isolation downstream, never a batch block.
+                window_defects.setdefault(code, []).append(
                     code + " scan window " + repr(_sessions_iso(scan))
                     + " != authoritative " + repr(expected)
                 )
@@ -586,10 +607,11 @@ def verify_binding(
             start = max(0, idx - 60)
             expected_r = tuple(d.isoformat() for d in opens[start : idx + 1])
             if _sessions_iso(returns) != expected_r:
-                _fail(
+                window_defects.setdefault(code, []).append(
                     code + " returns window does not match the authoritative "
                     "contiguous 61 open sessions ending at T"
                 )
+    return window_defects
 
 
 def derive_admission(
@@ -597,6 +619,7 @@ def derive_admission(
     *,
     envelope_securities,
     market_date: date,
+    window_defects: Mapping[str, list[str]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Per-security consumption verdicts: admitted or isolated(reason, detail).
 
@@ -656,6 +679,18 @@ def derive_admission(
         ]
         window_reports: dict[str, dict[str, Any]] = {}
         isolation = None
+        # Addendum-1 item 2: an attributable verified-window mismatch found
+        # at binding isolates THIS security (its three keys already recorded
+        # on the verdict for the receipt trace) - the qualified neighbours
+        # keep the original path; only unattributable anomalies stayed batch.
+        # The binding-layer defect is the more precise cause, so it takes
+        # precedence over per-window state-level isolation reasons.
+        if window_defects and code in window_defects:
+            isolation = (
+                REASON_UNRESOLVED,
+                "verified window mismatch against the authoritative calendar: "
+                + " | ".join(window_defects[code]),
+            )
         for wname in VALID_WINDOWS:
             win = entry.windows.get(wname)
             if win is None:

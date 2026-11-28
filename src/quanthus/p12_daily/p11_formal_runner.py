@@ -601,17 +601,34 @@ class P11FormalProductionRunner:
                 receipt_path=receipt_path,
             )
             try:
-                resolved_bytes = resolution.original_path.read_bytes()
+                # Addendum-1 item 1 (P11 disposition 098b9888 item 3): the
+                # ACTUAL parsed bytes are the same verified byte object the
+                # registration resolution already digested - no second disk
+                # read, so byte substitution after verification cannot
+                # re-enter silently.  The digest is recomputed here over the
+                # exact bytes being parsed and compared against the
+                # registration pin: equality closure by original evidence,
+                # mismatch refuses at the shared input gate.
+                resolved_bytes = resolution.original_bytes
                 doc = json.loads(resolved_bytes.decode("utf-8"))
             except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise FactError(
                     HISTORY_INPUTS_UNAVAILABLE,
                     "registered coverage original is not parseable JSON: " + str(exc),
                 ) from exc
+            parsed_sha = "sha256:" + hashlib.sha256(resolved_bytes).hexdigest()
+            if parsed_sha != resolution.original_bytes_sha256:
+                raise FactError(
+                    HISTORY_INPUTS_UNAVAILABLE,
+                    "the actual parsed coverage bytes digest " + parsed_sha[:26]
+                    + "... != the registration-verified digest "
+                    + resolution.original_bytes_sha256[:26] + "..."
+                    + "; the verified byte identity chain is broken",
+                )
             cov_input = _parse_cov(
                 doc,
                 path=resolution.original_path,
-                input_sha256=resolution.original_bytes_sha256,
+                input_sha256=parsed_sha,
             )
             # Cross-consistency: the artifact's own declared identity must
             # agree with the registration selection - a registered artifact
@@ -674,7 +691,7 @@ class P11FormalProductionRunner:
         venue_open_sessions = {
             venue: tuple(sorted(days)) for venue, days in venue_open.items()
         }
-        verify_binding(
+        window_defects = verify_binding(
             cov_input,
             market_date=request.snapshot.market_date,
             decision_cutoff=request.decision_cutoff,
@@ -685,6 +702,7 @@ class P11FormalProductionRunner:
             cov_input,
             envelope_securities=tuple(raw_history.get("securities") or ()),
             market_date=request.snapshot.market_date,
+            window_defects=window_defects,
         )
         envelope_sha256 = sha256_digest(_wire_norm(raw_history))
 
@@ -713,6 +731,10 @@ class P11FormalProductionRunner:
                 "coverage_id": resolution.index.coverage_id,
                 "selection": resolution.selection,
                 "original_sha256": resolution.original_sha256,
+                # parsed_sha256: the digest recomputed over the ACTUAL parsed
+                # byte object (same object the registration resolution
+                # verified - no second disk read), per addendum-1 item 1.
+                "parsed_sha256": parsed_sha,
                 "clocks": dict(resolution.clocks),
                 "receipt": (
                     {k: resolution.receipt.get(k) for k in ("batch_id", "authoritative_version", "index_head_sha256", "cutoff")}

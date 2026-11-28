@@ -462,6 +462,7 @@ class ResolvedCoverage:
     original_path: Path
     original_sha256: str
     original_bytes_sha256: str
+    original_bytes: bytes
     signed_version: str
     clocks: Mapping
     receipt: Mapping | None
@@ -684,6 +685,7 @@ def resolve_registered_coverage(
         original_path=resolved_original,
         original_sha256=pinned_sha,
         original_bytes_sha256=byte_sha,
+        original_bytes=original_bytes,
         signed_version=str(entry.signed_version or ""),
         clocks=clocks,
         receipt=receipt,

@@ -27,8 +27,12 @@ from quanthus.product_daily.recommendation.runtime_identity import (
 ROOT = find_project_root()
 FORMAL_PATH = "config/research/r11/d1b-20261124/p12-consumer.daily-advice-package.formal.v2.json"
 REPLAY_PATH = "config/research/r11/d1b-20261124/p12-consumer.daily-advice-package.v2.json"
-FORMAL_SOURCE_COMMIT = "b1b5cebdae69337d275121be2d492ac0507ef84d"
-FORMAL_SOURCE_TREE = "d1f774e69de13797f3038b0f48f3147a75e36aeb"
+# Round coverage-repin-dev1-succ6-r1: the formal pin repins to the adopted
+# coverage-admission semantic anchor (binding_version 4.0.0-93e27e81); the
+# eight closure files are byte-identical against the prior pin so only the
+# source revision references move.
+FORMAL_SOURCE_COMMIT = "93e27e811bfc10d62b6c864d35f3ca814583b763"
+FORMAL_SOURCE_TREE = "539577d94683bf71d21ab50b744c0a33dd3168b0"
 
 
 def _sha256_file(path: Path) -> str:

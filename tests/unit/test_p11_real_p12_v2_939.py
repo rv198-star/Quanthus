@@ -2,7 +2,7 @@
 
 These are the real-wiring cases for the bound consumer pin
 (config/research/r11/d1b-20261124/p12-consumer.daily-advice-package.formal.v2.json,
-binding_version 3.0.0-b1b5cebd, purpose=formal_daily - the frozen historical_replay
+binding_version 4.0.0-93e27e81, purpose=formal_daily - the frozen historical_replay
 artifact at p12-consumer.daily-advice-package.v2.json stays byte-frozen outside this
 resolution chain).
 They are NOT synthetic doubles: every case resolves the actual
@@ -115,8 +115,11 @@ def _bound_binding() -> dict:
 
 def test_binding_is_bound_to_real_commit_and_files():
     binding = _bound_binding()
-    assert binding["source_commit"] == "b1b5cebdae69337d275121be2d492ac0507ef84d"
-    assert binding["source_tree"] == "d1f774e69de13797f3038b0f48f3147a75e36aeb"
+    # Round coverage-repin-dev1-succ6-r1: the formal pin repins to the
+    # adopted coverage-admission semantic anchor (binding_version
+    # 4.0.0-93e27e81); the closure file bytes themselves are unchanged.
+    assert binding["source_commit"] == "93e27e811bfc10d62b6c864d35f3ca814583b763"
+    assert binding["source_tree"] == "539577d94683bf71d21ab50b744c0a33dd3168b0"
     assert binding["mode"] == PINNED_V2_MODE == "simulation"
     assert binding["purpose"] == "formal_daily"
     assert binding["consumer_schema"] == "p12.decision-set.v2"

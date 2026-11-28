@@ -21,7 +21,8 @@ PINNED_V2_LOADER = "quanthus.p12_daily.decision_loader.load_decision_set"
 # declared purpose.  The mode is passed explicitly to load_decision_set; the
 # purpose is recorded on the binding and never inferred from wire bytes.
 # Round enablement-finalization-dev1-succ6-r1: the release chain now binds the
-# formal_daily pin object (binding_version 3.0.0-b1b5cebd); the frozen
+# formal_daily pin object (repinned to binding_version 4.0.0-93e27e81 in round
+# coverage-repin-dev1-succ6-r1); the frozen
 # historical_replay artifact keeps its original file byte-frozen outside this
 # resolution chain.
 PINNED_V2_MODE = "simulation"

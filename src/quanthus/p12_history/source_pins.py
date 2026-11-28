@@ -58,6 +58,34 @@ P1_EXCEPTION_MEMBER = Path(
 DATES_INDEX_KIND = "cn02_base24_daily_cycle_v1"
 CORE_MANIFEST_KIND = "cn01_daily_core_dwd_increment"
 STANDARD_MANIFEST_KIND = "quanthus_daily_1d5m_v1"
+
+# Round f1-read-compat-dev1-succ6-r1 (ruling aaf507ec): the byte-verified
+# Base 2.5.1 manifest carries NO top-level package_id - its native identity
+# is the kind + version + content_digest + business_through contract.  The
+# probe admits exactly this proven contract (kind literal exact, version
+# scoped to the proven 2.5.1, content_digest in the versioned sha256:hex
+# 71-character shape, business_through non-blank) as the alternative
+# satisfaction of the base-manifest identity requirement.  Everything else
+# keeps the original package_id semantics byte-identically - the compat is
+# strictly additive and narrower-is-safer (宁严勿宽).
+NATIVE_BASE_BUNDLE_KIND = "quanthus_dwd_base_bundle_v1"
+NATIVE_BASE_BUNDLE_VERSION = "2.5.1"
+# P10 identity-association confirmation (owner-return sha256 41740bc0,
+# same round absorbed at the replay-side safe point): the proven release's
+# exact pin values.  content_digest and materialization_sha256 are bound
+# EXACTLY (宁严勿宽: a newer or foreign native bundle is refused pending
+# re-verification - the correct behavior); scan_identity is digest-shape
+# validated only because it is verifiable only against the DWD native
+# pair-audit proof chain, not independently from the manifest (P10 BM-G2:
+# helper-via-audit binding, not a defect).  business_through pins the
+# proven range exactly.
+NATIVE_BASE_BUNDLE_CONTENT_DIGEST = (
+    "sha256:1d0e4bd5fbf40bf2876883faf82b98fd81e95a93a82b9d23d248759a38b3f692"
+)
+NATIVE_BASE_BUNDLE_MATERIALIZATION_SHA256 = (
+    "sha256:f93e001c666367113d6e0e6aa1150e247b4d477edc2284e908fd092f57bd1514"
+)
+NATIVE_BASE_BUNDLE_BUSINESS_THROUGH = "2026-10-31"
 STANDARD_SOURCE_CONTRACT = "p10-standard-calendar-day-delivery-v1"
 
 P1_EXCEPTION_SHA256 = (
@@ -463,7 +491,8 @@ class SourceMap:
         def _probe(artifact, path, declared, content_shape=None,
                    content_identity=None, declared_identity=None,
                    required_identity_key=None,
-                   chain_relation=None, required_value=None):
+                   chain_relation=None, required_value=None,
+                   native_base_bundle=False):
             """One frozen-chain link: declaration, hash, content shape and
             the associated identity all verified before members open.
 
@@ -532,7 +561,122 @@ class SourceMap:
             # A hash-verified object that lacks the link's versioned
             # identity field is a named structural fault - it must be
             # refused before members open, never silently matched.
-            if (required_identity_key is not None
+            # Round f1-read-compat-dev1-succ6-r1: when this link declares the
+            # native-base-bundle compat (base_manifest only) and the verified
+            # body carries the EXACT native kind literal, the identity
+            # requirement is satisfied by the native contract instead of
+            # package_id - and the native contract is checked STRICTLY
+            # (version scoped to the proven 2.5.1, content_digest in the
+            # sha256:hex 71-character shape, business_through non-blank).
+            # A body with a wrong/missing kind, or any other link, falls
+            # through to the original package_id requirement unchanged.
+            _native_bundle = (
+                native_base_bundle
+                and isinstance(doc, dict)
+                and doc.get("kind") == NATIVE_BASE_BUNDLE_KIND
+            )
+            if _native_bundle:
+                for _field, _vkind in (
+                        ("version", "identity"),
+                        ("content_digest", "digest"),
+                        ("materialization_sha256", "digest"),
+                        ("business_through", "identity")):
+                    if _field not in doc:
+                        out.append({
+                            "artifact": artifact, "path": str(path),
+                            "declared_sha256": declared, "actual_sha256": actual,
+                            "status": "CONTENT_MISSING_IDENTITY_FIELD",
+                            "missing_field": _field,
+                            "identity_contract": NATIVE_BASE_BUNDLE_KIND,
+                            "verified_at": verified_at})
+                        return
+                    _node = doc.get(_field)
+                    if _vkind == "digest":
+                        _good = (isinstance(_node, str)
+                                 and _node.strip() == _node
+                                 and _node.startswith("sha256:")
+                                 and len(_node) == 71
+                                 and all(c in "0123456789abcdef"
+                                         for c in _node[7:]))
+                    else:
+                        _good = (isinstance(_node, str)
+                                 and _node.strip() == _node
+                                 and _node != "")
+                    if not _good:
+                        out.append({
+                            "artifact": artifact, "path": str(path),
+                            "declared_sha256": declared, "actual_sha256": actual,
+                            "status": "CONTENT_IDENTITY_VALUE_INVALID",
+                            "invalid_field": _field,
+                            "field_kind": _vkind,
+                            "identity_contract": NATIVE_BASE_BUNDLE_KIND,
+                            "actual_value": (_node if isinstance(_node, str)
+                                             else type(_node).__name__),
+                            "verified_at": verified_at})
+                        return
+                # Version scoping: the compat is limited to the PROVEN base
+                # version family (2.5.1) - a native-kind manifest of any other
+                # version is refused rather than silently widened.
+                if doc.get("version") != NATIVE_BASE_BUNDLE_VERSION:
+                    out.append({
+                        "artifact": artifact, "path": str(path),
+                        "declared_sha256": declared, "actual_sha256": actual,
+                        "status": "CONTENT_IDENTITY_VALUE_INVALID",
+                        "invalid_field": "version",
+                        "field_kind": "identity",
+                        "identity_contract": NATIVE_BASE_BUNDLE_KIND,
+                        "actual_value": doc.get("version")
+                        if isinstance(doc.get("version"), str)
+                        else type(doc.get("version")).__name__,
+                        "verified_at": verified_at})
+                    return
+                # Exact pin binding (P10 owner-return 41740bc0, 宁严勿宽):
+                # content_digest and materialization_sha256 must equal the
+                # proven release's exact values - a well-formed but foreign
+                # or newer native bundle is refused pending re-verification.
+                # business_through pins the proven range exactly.  Equality
+                # subsumes the shape check for these fields.
+                for _field, _expected in (
+                        ("content_digest", NATIVE_BASE_BUNDLE_CONTENT_DIGEST),
+                        ("materialization_sha256",
+                         NATIVE_BASE_BUNDLE_MATERIALIZATION_SHA256),
+                        ("business_through", NATIVE_BASE_BUNDLE_BUSINESS_THROUGH)):
+                    _node = doc.get(_field)
+                    if _node != _expected:
+                        out.append({
+                            "artifact": artifact, "path": str(path),
+                            "declared_sha256": declared, "actual_sha256": actual,
+                            "status": "CONTENT_IDENTITY_VALUE_INVALID",
+                            "invalid_field": _field,
+                            "field_kind": "identity",
+                            "identity_contract": NATIVE_BASE_BUNDLE_KIND,
+                            "actual_value": (_node if isinstance(_node, str)
+                                             else type(_node).__name__),
+                            "verified_at": verified_at})
+                        return
+                # scan_identity: digest-SHAPE validation only (P10 BM-G2 -
+                # it is verifiable only against the DWD native pair-audit
+                # proof chain, never independently from the manifest).
+                _scan = doc.get("scan_identity")
+                if _scan is not None:
+                    _scan_ok = (isinstance(_scan, str)
+                                and _scan.strip() == _scan
+                                and _scan.startswith("sha256:")
+                                and len(_scan) == 71
+                                and all(c in "0123456789abcdef" for c in _scan[7:]))
+                    if not _scan_ok:
+                        out.append({
+                            "artifact": artifact, "path": str(path),
+                            "declared_sha256": declared, "actual_sha256": actual,
+                            "status": "CONTENT_IDENTITY_VALUE_INVALID",
+                            "invalid_field": "scan_identity",
+                            "field_kind": "digest",
+                            "identity_contract": NATIVE_BASE_BUNDLE_KIND,
+                            "actual_value": (_scan if isinstance(_scan, str)
+                                             else type(_scan).__name__),
+                            "verified_at": verified_at})
+                        return
+            if (required_identity_key is not None and not _native_bundle
                     and isinstance(doc, dict)
                     and required_identity_key not in doc):
                 out.append({"artifact": artifact, "path": str(path),
@@ -549,7 +693,10 @@ class SourceMap:
             # the producer's nested content object) plus the expected kind
             # of value: "identity" (non-blank string) or "digest" (the
             # versioned sha256:hex form).
-            if required_value is not None and isinstance(doc, dict):
+            # A verified native-base bundle already passed its own stricter
+            # contract above - the legacy package_id value requirement does
+            # not apply to it.
+            if required_value is not None and isinstance(doc, dict) and not _native_bundle:
                 for vpath, vkind in required_value:
                     node = doc
                     ok = True
@@ -630,7 +777,8 @@ class SourceMap:
                self._base_doc.get("manifest_sha256"),
                content_shape="json_object",
                required_identity_key="package_id",
-               required_value=(("package_id", "identity"),))
+               required_value=(("package_id", "identity"),),
+               native_base_bundle=True)
         for day in self.daily_open_days():
             e = self._daily_entries.get(day) or {}
             # Four external frozen links, each verified for its declared

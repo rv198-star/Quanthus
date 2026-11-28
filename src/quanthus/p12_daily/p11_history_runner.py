@@ -119,6 +119,13 @@ class P11Bindings:
     # derivation product, forwarded into run_daily_advice_from_raw.  None
     # keeps the legacy passthrough shape for replay/synthetic consumers.
     coverage_admission: Any = None
+    # Round smoke-clock-wiring-dev1-succ6-r1 (ruling a18b1269): the minted
+    # HistoricalReplayContext token plus the trusted entry's constructed
+    # consumption evidence (carrying the p11.historical-replay-package-clock.v1
+    # proof).  Both are None outside the declared historical isolated entry -
+    # strict/daily callers reproduce the byte-identical legacy call shape.
+    replay_context_token: Any = None
+    consumption_evidence: Any = None
 
 
 @dataclass(frozen=True)
@@ -200,6 +207,8 @@ class P11HistoryRunner:
                 panel_report_factory=b.panel_report_factory,
                 grade_evidence=b.grade_evidence,
                 coverage_admission=b.coverage_admission,
+                replay_context_token=b.replay_context_token,
+                consumption_evidence=b.consumption_evidence,
             )
         except FactError:
             raise

@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -176,6 +176,55 @@ def load_formal_runner_config(path: Path) -> dict:
         if not isinstance(cov_decl, dict):
             _fail_config("coverage_input must be an object when declared")
         normalized["coverage_input"] = dict(cov_decl)
+    if raw.get("historical_replay_input") is not None:
+        # Round smoke-clock-wiring-dev1-succ6-r1 (ruling a18b1269): the
+        # versioned historical isolated-replay declaration.  Shape validation
+        # happens here (missing schema/context/purpose/authority keys refuse
+        # at assembly); the deep validation - recomputed authority digests,
+        # run-context binding - happens inside run() BEFORE the context token
+        # is minted.  An absent declaration reproduces the byte-identical
+        # strict/daily call shape: zero behavior change without declaration.
+        hist_decl = raw["historical_replay_input"]
+        if not isinstance(hist_decl, dict):
+            _fail_config("historical_replay_input must be an object when declared")
+        if hist_decl.get("schema_version") != "quanthus.p12.historical-replay-input.v1":
+            _fail_config(
+                "historical_replay_input.schema_version must be "
+                "quanthus.p12.historical-replay-input.v1, got "
+                + repr(hist_decl.get("schema_version"))
+            )
+        if hist_decl.get("context_id") != "historical_replay_as_observed":
+            _fail_config(
+                "historical_replay_input.context_id must be "
+                "historical_replay_as_observed, got "
+                + repr(hist_decl.get("context_id"))
+            )
+        purpose = hist_decl.get("upstream_data_purpose")
+        if not isinstance(purpose, str) or not purpose.strip():
+            _fail_config(
+                "historical_replay_input.upstream_data_purpose must be the "
+                "P11-ratified historical purpose string"
+            )
+        authority = hist_decl.get("authority")
+        if not isinstance(authority, dict):
+            _fail_config("historical_replay_input.authority must be an object")
+        for key in (
+            "p11_use_authorization",
+            "run_sheet",
+            "batch_originals_verification",
+        ):
+            entry = authority.get(key)
+            if not isinstance(entry, dict):
+                _fail_config(
+                    "historical_replay_input.authority." + key + " must be an object"
+                )
+            for sub in ("path", "sha256"):
+                if not isinstance(entry.get(sub), str) or not entry[sub].strip():
+                    _fail_config(
+                        "historical_replay_input.authority." + key + "." + sub
+                        + " must be a non-empty string"
+                    )
+        normalized["historical_replay_input"] = dict(hist_decl)
     return normalized
 
 
@@ -748,6 +797,118 @@ class P11FormalProductionRunner:
         snapshot_manifest_digest = envelope_digest
         report_holder: dict[str, Any] = {}
 
+        # Round smoke-clock-wiring-dev1-succ6-r1 (ruling a18b1269): the
+        # versioned historical isolated-replay admission wiring.  Everything
+        # in this block exists ONLY when the config declares
+        # historical_replay_input; an undeclared run never mints the token,
+        # never carries consumption evidence and keeps the cutoff-pinned
+        # completion clock - the byte-identical strict/daily call shape.
+        #
+        # Deep validation precedes minting (trusted entry duty): each
+        # authority artifact digest is recomputed from disk and required to
+        # equal the declared pin - a missing file, unreadable bytes or a
+        # digest mismatch is a typed fail-closed FactError, never a raw
+        # exception and never a minted token.  Mutual binding per ruling:
+        # market_date/logical_cutoff are cross-verified by the consumer
+        # machinery against facts/policy at the seam; account/rule-version/
+        # purpose are asserted here against the run-bound objects; the
+        # authority chain itself (P11 use authorization + approved run sheet
+        # + P10 batch-originals verification) is bound by recomputed digest
+        # exactly as the ruling prescribes - no October signing-chain
+        # replication.
+        replay_token = None
+        consumption_evidence = None
+        evaluation_observed_at = None
+        hist_decl = self._config.get("historical_replay_input")
+        if hist_decl is not None:
+            from quanthus.product_daily.recommendation.contracts import (
+                _new_historical_replay_context,
+            )
+
+            authority_digests: dict[str, str] = {}
+            authority_paths: dict[str, str] = {}
+            for key in (
+                "p11_use_authorization",
+                "run_sheet",
+                "batch_originals_verification",
+            ):
+                entry = hist_decl["authority"][key]
+                artifact_path = Path(entry["path"]).expanduser()
+                declared_sha = entry["sha256"]
+                if declared_sha.startswith("sha256:"):
+                    declared_sha = declared_sha[len("sha256:"):]
+                try:
+                    artifact_bytes = artifact_path.read_bytes()
+                except OSError as exc:
+                    raise FactError(
+                        HISTORY_INPUTS_UNAVAILABLE,
+                        "historical_replay_input authority." + key
+                        + " unreadable: " + str(exc)
+                        + "; the replay admission context cannot be evidenced "
+                        "- the run refuses rather than minting an unproven "
+                        "context",
+                    ) from exc
+                actual_sha = hashlib.sha256(artifact_bytes).hexdigest()
+                if actual_sha != declared_sha:
+                    raise FactError(
+                        HISTORY_INPUTS_UNAVAILABLE,
+                        "historical_replay_input authority." + key
+                        + " digest mismatch: declared sha256:" + declared_sha[:16]
+                        + "... recomputed sha256:" + actual_sha[:16]
+                        + "...; the authority chain binding is broken - the "
+                        "run refuses rather than minting an unproven context",
+                    )
+                authority_digests[key + "_sha256"] = "sha256:" + actual_sha
+                authority_paths[key + "_path"] = str(entry["path"])
+            # Run-context binding assertions: the declaration must agree with
+            # THIS run's decision coordinates and binding identities.  A
+            # declaration pinned to another day/account/version is a typed
+            # refusal, never a silently-minted context.
+            if hist_decl.get("market_date") is not None and (
+                str(hist_decl["market_date"]) != objects["facts"].market_date.isoformat()
+            ):
+                raise FactError(
+                    HISTORY_INPUTS_UNAVAILABLE,
+                    "historical_replay_input.market_date "
+                    + repr(hist_decl.get("market_date"))
+                    + " != this run's market_date "
+                    + objects["facts"].market_date.isoformat(),
+                )
+            if hist_decl.get("account_id") is not None and (
+                str(hist_decl["account_id"]) != self._account_id
+            ):
+                raise FactError(
+                    HISTORY_INPUTS_UNAVAILABLE,
+                    "historical_replay_input.account_id "
+                    + repr(hist_decl.get("account_id"))
+                    + " != this run's isolation account " + repr(self._account_id),
+                )
+            # The evaluation-reference instant: this run's REAL physical
+            # clock, captured exactly once here and shared by the proof and
+            # the completion-clock binding (the October shared_observed_clock
+            # precedent - evaluation is as-of this verified physical
+            # observation, so the receipt's completed_at is this instant by
+            # construction and never exceeds the admission bound).
+            evaluation_observed_at = datetime.now(timezone.utc)
+            source_read_at = objects["facts"].intake_first_read_at
+            replay_token = _new_historical_replay_context("historical_replay_as_observed")
+            consumption_evidence = {
+                "schema_version": "p11.historical-replay-consumption-evidence.v1",
+                "package_clock": {
+                    "schema_version": "p11.historical-replay-package-clock.v1",
+                    "context_id": "historical_replay_as_observed",
+                    "market_date": objects["facts"].market_date.isoformat(),
+                    "logical_cutoff": cutoff.isoformat(),
+                    "account_id": self._account_id,
+                    "rule_version": POLICY_ID + "/" + POLICY_VERSION,
+                    "upstream_data_purpose": hist_decl["upstream_data_purpose"],
+                    "source_read_at": source_read_at.isoformat(),
+                    "evaluation_observed_at": evaluation_observed_at.isoformat(),
+                    "envelope_sha256": envelope_digest,
+                    "authority": {**authority_digests, **authority_paths},
+                },
+            }
+
         def _factory(features_by_security):
             report = _panel_report_for(
                 assets=assets,
@@ -783,6 +944,11 @@ class P11FormalProductionRunner:
             account=objects["account"],
             ledger_namespace="local-paper:v1",
             run_id=request.run_id or "",
+            upstream_data_purpose=(
+                hist_decl["upstream_data_purpose"]
+                if hist_decl is not None
+                else "production_daily"
+            ),
         )
         bindings = P11Bindings(
             runner=assets.runner,
@@ -796,10 +962,25 @@ class P11FormalProductionRunner:
             source_policy=objects["source_policy"],
             snapshot_id=objects["snapshot_id"],
             snapshot_manifest_digest=snapshot_manifest_digest,
-            clock=lambda: cutoff,
+            # Completion clock (ruling a18b1269 point 5): inside the verified
+            # historical admission context the clock pins to the same real
+            # evaluation-reference instant minted into the package_clock proof
+            # - the October shared_observed_clock precedent, so the receipt's
+            # completed_at is honestly that instant by construction.  Without
+            # the admission context the cutoff-pinned clock stands byte-
+            # unchanged and candidate_evaluation_after_cutoff keeps its exact
+            # existing force (a free-running clock there would reject every
+            # completion instantly).
+            clock=(
+                (lambda: evaluation_observed_at)
+                if replay_token is not None
+                else (lambda: cutoff)
+            ),
             anchor_mode=self._config["anchor_mode"],
             panel_report_factory=_factory,
             coverage_admission=coverage_admission,
+            replay_context_token=replay_token,
+            consumption_evidence=consumption_evidence,
         )
         inner = P11HistoryRunner(
             runner_ref_id=self._inner.runner_ref.ref_id,

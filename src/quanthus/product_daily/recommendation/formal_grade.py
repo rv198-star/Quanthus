@@ -114,6 +114,7 @@ def build_grade_evidence(
     account: Any,
     ledger_namespace: str,
     run_id: str,
+    upstream_data_purpose: str = "production_daily",
 ) -> dict[str, Any]:
     """Assemble the versioned evidence object from THIS run's own facts.
 
@@ -122,10 +123,17 @@ def build_grade_evidence(
     facet (source_closure_digest) is verified against the minted receipt at
     the write point, so it cannot be pre-truth here: the write-level check
     compares the evidence value against the receipt's own minted digest.
+
+    upstream_data_purpose defaults to production_daily - the strict/daily
+    truth.  The versioned historical isolated entry passes the P11-ratified
+    historical purpose value verbatim (round smoke-clock-wiring-dev1-succ6-r1):
+    the evidence then truthfully records the replay purpose, and the F1 facet
+    correctly refuses the FORMAL grade for it (the refusal consequence is the
+    correct outcome and is never bypassed).
     """
     return {
         "schema_version": GRADE_EVIDENCE_SCHEMA,
-        "upstream_data_purpose": "production_daily",
+        "upstream_data_purpose": upstream_data_purpose,
         "batch_id": facts.batch_id,
         "source_version": facts.source_version,
         "intake_receipt_id": facts.intake_receipt_id,

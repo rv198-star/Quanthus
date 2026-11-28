@@ -74,6 +74,47 @@ def _new_october_context(context_id: str) -> OctoberReplayContext:
     return OctoberReplayContext(context_id, _key=_OCTOBER_CONTEXT_KEY)
 
 
+# Private historical-replay context token (round smoke-clock-wiring-dev1-succ6-r1,
+# ruling a18b1269).  Versioned additive family sibling of the October token: the
+# "historical_replay_as_observed" admission context is established only inside the
+# trusted isolated entry (the versioned formal-runner declaration
+# historical_replay_input), never by a caller-supplied string, anchor or boolean.
+# The constructor is gated behind its own internal key so the public raw entry
+# cannot be tricked into admitting a null-clock or late-clock batch.  The token
+# unlocks ONLY the physical admission-clock seam in the rule seam; it never
+# unlocks the October-only date-context rows, scan calendar or as_observed
+# envelope mode (daily_runner keeps the October literal for those).
+_HISTORICAL_CONTEXT_KEY = object()
+
+
+@dataclass(frozen=True)
+class HistoricalReplayContext:
+    """Verified historical-replay admission context minted by the trusted entry.
+
+    Carries the named context id and nothing else; instances are created only
+    inside the versioned formal-runner entry after its authority validation
+    passes.  A caller passing the bare string (or any object of another type)
+    is a contract breach, not an admission.
+    """
+
+    context_id: str
+
+    def __init__(self, context_id: str, *, _key: object) -> None:
+        if _key is not _HISTORICAL_CONTEXT_KEY:
+            raise ProductDailyError(
+                "replay_context_not_constructible",
+                "HistoricalReplayContext is created only by the versioned isolated entry",
+            )
+        require_text(context_id, "context_id")
+        object.__setattr__(self, "context_id", context_id)
+
+
+def _new_historical_replay_context(context_id: str) -> HistoricalReplayContext:
+    """Internal factory - the only path that can mint the historical token."""
+
+    return HistoricalReplayContext(context_id, _key=_HISTORICAL_CONTEXT_KEY)
+
+
 # The versioned replay package-clock proof.  Under the as-observed replay the
 # producer's ACTUAL intake/evaluation instants legitimately postdate the
 # logical T decision_cutoff; the physical upper bound they are admitted
@@ -103,6 +144,13 @@ class OctoberReplayAdmissionClock:
 
     Strict/forward callers never see one - they keep the logical
     decision_cutoff on every instant.
+
+    Family-neutral since round smoke-clock-wiring-dev1-succ6-r1: the same two
+    instants carry no October-specific semantics, so the class name is retained
+    as the shared replay-admission-clock type and the historical replay family
+    (HistoricalReplayContext) mints through the same private key.  The class
+    was NOT renamed so the October lineage's proof/text surface stays
+    byte-identical; each family still requires its own exact context literal.
     """
 
     source_read_at: datetime
@@ -129,19 +177,25 @@ class OctoberReplayAdmissionClock:
 def _new_replay_admission_clock(
     source_read_at: datetime,
     evaluation_observed_at: datetime,
-    replay_context: OctoberReplayContext,
+    replay_context: "OctoberReplayContext | HistoricalReplayContext",
 ) -> OctoberReplayAdmissionClock:
     """Mint the physical admission bounds for a verified replay context.
 
-    Only a real OctoberReplayContext token - itself minted by the versioned
-    replay entry - may carry an admission clock.  Any other context type or
-    id fails loudly rather than silently granting a late bound.
+    Only a real OctoberReplayContext or HistoricalReplayContext token - itself
+    minted by the versioned replay/isolated entry - may carry an admission
+    clock.  Any other context type or id fails loudly rather than silently
+    granting a late bound.
     """
 
-    if (
-        type(replay_context) is not OctoberReplayContext
-        or replay_context.context_id != "october_replay_as_observed"
-    ):
+    _october_ok = (
+        type(replay_context) is OctoberReplayContext
+        and replay_context.context_id == "october_replay_as_observed"
+    )
+    _historical_ok = (
+        type(replay_context) is HistoricalReplayContext
+        and replay_context.context_id == "historical_replay_as_observed"
+    )
+    if not (_october_ok or _historical_ok):
         raise ProductDailyError(
             "replay_admission_clock_requires_context",
             "a replay admission clock requires the versioned replay context",

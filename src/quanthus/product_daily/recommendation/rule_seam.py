@@ -77,6 +77,7 @@ from quanthus.product_daily.recommendation.contracts import (
     USE_ACTION,
     USE_EXPLANATION,
     DailyFactsView,
+    HistoricalReplayContext,
     OctoberReplayAdmissionClock,
     OctoberReplayContext,
     _new_replay_admission_clock,
@@ -1255,7 +1256,7 @@ def run_daily_advice(
     # logical-cutoff semantics on every instant.  A bare instant can never be
     # passed - the physical bound is taken from the signed
     # consumption_evidence.package_clock, not from the caller.
-    replay_context: OctoberReplayContext | None = None,
+    replay_context: OctoberReplayContext | HistoricalReplayContext | None = None,
     # Round evidence-grade-wiring-dev1-succ6-r1: versioned same-batch grade
     # evidence object (schema quanthus.p12.formal-grade-evidence.v1) assembled
     # upstream by the formal runner.  Absent or unverifiable evidence never
@@ -1293,28 +1294,42 @@ def run_daily_advice(
     library_root = find_project_root(Path(__file__))
     started_at = clock()
     require_aware(started_at, "evaluation_started_at")
-    # The private OctoberReplayContext token is the ONLY thing that can admit a
-    # replay admission clock.  It is the same unforgeable token the public raw
-    # entry already requires; a strict/daily caller passing nothing (or any
-    # non-token value) can never reach the late-clock branch.
-    if replay_context is not None and (
-        type(replay_context) is not OctoberReplayContext
-        or replay_context.context_id != "october_replay_as_observed"
-    ):
+    # The private replay-context tokens are the ONLY thing that can admit a
+    # replay admission clock.  Each family requires its exact literal: the
+    # October as-observed token the public raw entry already requires, and the
+    # historical-replay token minted only inside the versioned isolated entry
+    # (round smoke-clock-wiring-dev1-succ6-r1).  A strict/daily caller passing
+    # nothing (or any non-token value) can never reach the late-clock branch.
+    _october_context_ok = (
+        type(replay_context) is OctoberReplayContext
+        and replay_context.context_id == "october_replay_as_observed"
+    )
+    _historical_context_ok = (
+        type(replay_context) is HistoricalReplayContext
+        and replay_context.context_id == "historical_replay_as_observed"
+    )
+    if replay_context is not None and not (_october_context_ok or _historical_context_ok):
         raise ProductDailyError("unknown_replay_context", f"replay_context {replay_context!r}")
-    # Derive the physical admission bounds from the signed package_clock proof
-    # the versioned e1_runtime entry projected into consumption_evidence.  The
-    # proof supplies two distinct instants: source_read_at (the members'
-    # original source-acquire read) and evaluation_observed_at (THIS run's
-    # real evaluation).  A bare caller-chosen wall clock can never be passed;
-    # a replay context without a complete, matching package_clock mints NO
-    # admission clock, so every actual instant stays judged against the
-    # logical decision_cutoff (the strict outcome).
+    # Derive the physical admission bounds from the signed package_clock proof.
+    # The October proof is projected by the versioned e1_runtime entry; the
+    # historical proof is constructed by the trusted isolated entry (schema
+    # p11.historical-replay-package-clock.v1, keyed on the context literal).
+    # Both supply two distinct instants: source_read_at (the read instant the
+    # input visibility was judged against) and evaluation_observed_at (THIS
+    # run's real evaluation-reference instant).  A bare caller-chosen wall
+    # clock can never be passed; a replay context without a complete, matching
+    # package_clock mints NO admission clock, so every actual instant stays
+    # judged against the logical decision_cutoff (the strict outcome).
     replay_admission_clock: OctoberReplayAdmissionClock | None = None
     if replay_context is not None:
         package_clock = consumption_evidence.get("package_clock") if consumption_evidence else None
         if isinstance(package_clock, Mapping):
-            schema_ok = package_clock.get("schema_version") == "p11.october-replay-package-clock.v1"
+            _expected_schema = (
+                "p11.october-replay-package-clock.v1"
+                if _october_context_ok
+                else "p11.historical-replay-package-clock.v1"
+            )
+            schema_ok = package_clock.get("schema_version") == _expected_schema
             market_ok = package_clock.get("market_date") == facts.market_date.isoformat()
             cutoff_ok = package_clock.get("logical_cutoff") == policy.decision_cutoff.isoformat()
 

@@ -1808,6 +1808,21 @@ def run_daily_advice_from_history(
             "invalid_raw_history",
             "numeric_context requires the versioned as-observed replay mode",
         )
+    # Round smoke-clock-wiring-dev1-succ6-r1: a minted replay-context token
+    # object may arrive from the trusted isolated entry (the versioned
+    # formal-runner declaration historical_replay_input).  It is forwarded
+    # verbatim into the raw runner's numeric_context slot - never re-minted,
+    # never downgraded to a string.  The type/literal gates downstream
+    # (daily_runner + rule_seam) fail loudly on anything but the exact token,
+    # and the October-companion machinery (scan calendar / warm-up rows /
+    # as_observed mode) stays unlocked only by the October literal string path
+    # above.  The two context channels are mutually exclusive.
+    replay_context_token = kwargs.pop("replay_context_token", None)
+    if numeric_context is not None and replay_context_token is not None:
+        _fail(
+            "invalid_raw_history",
+            "numeric_context and replay_context_token cannot both be supplied",
+        )
     replay_token = None
     scan_trading_dates = None
     if numeric_context is not None:
@@ -1832,6 +1847,8 @@ def run_daily_advice_from_history(
         )
         window = bar_context_window(open_sessions, history.market_date)
         scan_trading_dates = tuple(sorted({*window, facts.next_session}))
+    elif replay_context_token is not None:
+        replay_token = replay_context_token
     # The as-observed replay's actual-read instant is bound into the signed
     # closure so each row's source clock can be re-read against THIS run's
     # real read.  It is forwarded to the raw runner ONLY alongside the private

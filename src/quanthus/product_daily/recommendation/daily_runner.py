@@ -43,6 +43,7 @@ from quanthus.product_daily.contracts import (
 )
 from quanthus.product_daily.recommendation.contracts import (
     DailyFactsView,
+    HistoricalReplayContext,
     NoQualifiedRawInputs,
     OctoberReplayContext,
 )
@@ -501,7 +502,11 @@ def run_daily_advice_from_raw(
     # preserved, never a borrowed T clock or a fabricated 15:00/midnight.  Each
     # admitted row is named inside the signed closure.  None keeps the original
     # per-bar instant requirement on every caller.
-    numeric_context: OctoberReplayContext | None = None,
+    # Round smoke-clock-wiring-dev1-succ6-r1: a HistoricalReplayContext token
+    # is also accepted here - it rides to the rule seam for the admission-clock
+    # seam, but never unlocks date-context rows, scan calendars or the
+    # as_observed clock (those keep the exact October literal below).
+    numeric_context: OctoberReplayContext | HistoricalReplayContext | None = None,
     # Versioned as-observed scan calendar: the bounded open-session set the scan
     # window actually runs over - the named bar_context_window(<=61 contiguous
     # open sessions ending at T) plus facts.next_session, projected by the
@@ -584,11 +589,24 @@ def run_daily_advice_from_raw(
     # /forward/H1/M2 caller cannot substitute a label for the versioned entry's
     # projection; an unrecognized context id fails loudly.
     if numeric_context is not None and (
-        type(numeric_context) is not OctoberReplayContext
-        or numeric_context.context_id != "october_replay_as_observed"
+        (
+            type(numeric_context) is not OctoberReplayContext
+            or numeric_context.context_id != "october_replay_as_observed"
+        )
+        and (
+            type(numeric_context) is not HistoricalReplayContext
+            or numeric_context.context_id != "historical_replay_as_observed"
+        )
     ):
         raise ProductDailyError("unknown_numeric_context", f"numeric_context {numeric_context!r}")
-    _date_context_ok = numeric_context is not None
+    # Only the October as-observed literal unlocks the date-context machinery
+    # (warm-up rows, scan calendar, as_observed clock).  The historical token
+    # rides through to the rule seam for its admission clock but keeps every
+    # October-companion gate closed (round smoke-clock-wiring-dev1-succ6-r1).
+    _date_context_ok = (
+        type(numeric_context) is OctoberReplayContext
+        and numeric_context.context_id == "october_replay_as_observed"
+    )
     if scan_trading_dates is not None and not _date_context_ok:
         # A bounded scan calendar is an as-observed projection: only the
         # versioned replay entry (which mints the private token) may supply it.

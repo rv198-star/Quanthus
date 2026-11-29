@@ -23,6 +23,7 @@ from .contracts import (
     WatchRow,
     aware,
     digest,
+    latest_published_revision,
     nonblank,
 )
 from .decisions import DecisionLane, DecisionResult, Opinion, PublicCase
@@ -396,14 +397,53 @@ def _select_disclosure_version(
     return min(best, key=lambda row: (row.clock.received_at, digest(row)), default=None)
 
 
+def _select_news_revision(
+    rows: list[NewsItem], previous: EventFinding | None
+) -> tuple[str | None, NewsItem | None]:
+    clocks: dict[str, SourceClock] = {}
+    copies: dict[str, NewsItem] = {}
+    orders: dict[str, int] = {}
+    if previous is not None:
+        clocks[previous.clock.revision] = previous.clock
+        if previous.clock.revision_order is not None:
+            orders[previous.clock.revision] = previous.clock.revision_order
+    for row in sorted(rows, key=lambda item: (item.clock.received_at, digest(item))):
+        clock = row.clock
+        revision = clock.revision
+        prior_clock = clocks.setdefault(revision, clock)
+        first = copies.setdefault(revision, row)
+        if (
+            clock.published_at != prior_clock.published_at
+            or clock.precision != prior_clock.precision
+            or clock.first_eligible_at != prior_clock.first_eligible_at
+            or (first.title, first.public_text) != (row.title, row.public_text)
+        ):
+            return None, None
+        if previous and revision == previous.clock.revision and row.title != previous.title:
+            return None, None
+        order = clock.revision_order
+        if order is not None and orders.setdefault(revision, order) != order:
+            return None, None
+    latest_revision = latest_published_revision(
+        {key: (clock.published_at, orders.get(key)) for key, clock in clocks.items()}
+    )
+    selected = copies.get(latest_revision) if latest_revision is not None else None
+    if selected is not None:
+        selected = replace(
+            selected,
+            clock=replace(selected.clock, revision_order=orders.get(selected.clock.revision)),
+        )
+    return latest_revision, selected
+
+
 def _news_cases(
     inp: TriggerInput,
     policy: Policy,
     fingerprints: list[Fingerprint],
     issues: set[tuple[str, str]],
     known: dict[tuple[str, str], EventFinding],
-) -> tuple[_NewsCase, ...]:
-    qualified = []
+) -> tuple[tuple[_NewsCase, ...], set[tuple[str, str]]]:
+    groups: dict[tuple[str, str], list[NewsItem]] = {}
     for row in inp.news:
         if not nonblank(row.item_id):
             issues.add(("NEWS", "NEWS_MALFORMED"))
@@ -414,22 +454,27 @@ def _news_cases(
             continue
         if clock_issue or not isinstance(row.title, str) or not isinstance(row.public_text, str):
             issues.add((row.item_id, clock_issue or "NEWS_MALFORMED"))
-        elif key not in known or (
-            row.clock.received_at > known[key].clock.received_at
-            or inp.trigger is Trigger.OVERNIGHT
-            and _retryable(known[key].status)
-            and known[key].clock == row.clock
-        ):
-            qualified.append(row)
+        else:
+            groups.setdefault(key, []).append(row)
+    qualified = []
+    conflicts: set[tuple[str, str]] = set()
+    for key, rows in groups.items():
+        previous = known.get(key)
+        revision, selected = _select_news_revision(rows, previous)
+        if revision is None:
+            issues.add((key[1], "NEWS_VERSION_CONFLICT"))
+            conflicts.add(key)
+            continue
+        if selected is None:
+            continue
+        if previous is not None and revision == previous.clock.revision:
+            if inp.trigger is not Trigger.OVERNIGHT or not _retryable(previous.status):
+                continue
+            selected = replace(selected, clock=previous.clock)
+        qualified.append(selected)
     cases = []
-    latest = {}
     for row in sorted(
-        qualified, key=lambda item: (item.clock.received_at, item.clock.revision, digest(item))
-    ):
-        latest[(row.clock.source_id, row.item_id)] = row
-    for row in sorted(
-        latest.values(),
-        key=lambda item: (item.clock.published_at, item.clock.source_id, item.item_id),
+        qualified, key=lambda item: (item.clock.published_at, item.clock.source_id, item.item_id)
     ):
         clean = _texts(row.title, row.public_text, policy)
         clusters = _cluster_ids(clean, policy)
@@ -449,7 +494,7 @@ def _news_cases(
         else:
             cases.append(_NewsCase(row, PublicCase("news", clean, clusters)))
             fingerprints.append(fp)
-    return tuple(cases)
+    return tuple(cases), conflicts
 
 
 def _known_disclosure_clocks(finding: DisclosureFinding) -> tuple[SourceClock, ...]:
@@ -856,7 +901,9 @@ def run_trigger(
     interior = prior.internal if prior else internal_gauge(inp.metrics, cutoff, policy)
     pulse = preopen_gauge(inp.metrics, cutoff, policy) if preopen else None
     sectors = prior.sectors if preopen and prior else ()
-    news_cases = () if preopen else _news_cases(inp, policy, fingerprints, issues, events)
+    news_cases, news_conflicts = (
+        ((), set()) if preopen else _news_cases(inp, policy, fingerprints, issues, events)
+    )
     version_conflicts: list[DisclosureVersionConflict] = []
     order_evidence = _carry_disclosure_order_evidence(prior, disclosures)
     individual_cases = _disclosure_cases(
@@ -886,8 +933,8 @@ def run_trigger(
                     policy,
                     sessions=inp.anchor_sessions,
                 )
-                for _, event in sorted(events.items())
-                if event.status == "ACCEPTED"
+                for key, event in sorted(events.items())
+                if event.status == "ACCEPTED" and key not in news_conflicts
                 for cluster in event.clusters
                 if policy.clusters[cluster][0]
             )

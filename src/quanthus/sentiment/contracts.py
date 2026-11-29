@@ -45,6 +45,26 @@ def aware(value: datetime) -> bool:
     return isinstance(value, datetime) and value.utcoffset() is not None
 
 
+def latest_published_revision(
+    versions: dict[str, tuple[datetime, int | None]],
+) -> str | None:
+    """Return the single provably newest revision. Arrival time only gates visibility."""
+
+    def newer(incoming: tuple[datetime, int | None], observed: tuple[datetime, int | None]) -> bool:
+        incoming_time, incoming_order = incoming
+        observed_time, observed_order = observed
+        if incoming_order is not None and observed_order is not None:
+            return incoming_order > observed_order
+        return incoming_time > observed_time
+
+    winners = [
+        revision
+        for revision, clock in versions.items()
+        if all(newer(clock, other) for key, other in versions.items() if key != revision)
+    ]
+    return winners[0] if len(winners) == 1 else None
+
+
 def fixed(value: Decimal) -> Decimal:
     """Quantize to DECIMAL(10,6), rejecting floats and out-of-range inputs."""
     if not isinstance(value, Decimal) or not value.is_finite() or abs(value) >= 10000:
@@ -278,7 +298,7 @@ class SourceClock:
     received_at: datetime
     precision: str = "EXACT"
     first_eligible_at: datetime | None = None
-    # Monotonic ordinal supplied by the source for this disclosure identity.
+    # Monotonic ordinal supplied by the source within the item's revision history.
     revision_order: int | None = None
 
     def check(self, cutoff: datetime) -> str | None:

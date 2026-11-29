@@ -454,3 +454,139 @@ def test_n3_first_scheduled_session_required_even_when_only_later_bar_received(b
     )
     assert after_full_session.status == "GENUINE_OVERNIGHT_BID"
     assert after_full_session.anchor == later
+
+
+@pytest.mark.parametrize(
+    "topic,anchor,direction,prices,expected",
+    [
+        ("半导体", "SOX", "TAILWIND", ("102", "105", "101", "104", "100"), "GENUINE_OVERNIGHT_BID"),
+        ("原油", "CL", "HEADWIND", ("99", "101", "90", "91", "100"), "CONFIRMED_HEADWIND"),
+    ],
+)
+@pytest.mark.parametrize("older_version", [False, True])
+def test_overnight_replayed_news_keeps_effective_event_and_price_check(
+    batch, envelope, policy, topic, anchor, direction, prices, expected, older_version
+):
+    warm_cutoff = cutoff(batch, Trigger.WARMUP)
+    night_cutoff = cutoff(batch, Trigger.OVERNIGHT)
+    published = warm_cutoff - timedelta(hours=2)
+    original = NewsItem(
+        "flash",
+        f"{topic}供应变化",
+        f"官方公布{topic}供应政策调整。",
+        replace(clock(published, "feed"), revision="r2"),
+    )
+    model_answer = DecisionResult(
+        Opinion(Decimal(".95"), "OFFICIAL_CONFIRMED", direction, Decimal(".95"), 2, "initial"),
+        "MODEL_OK",
+    )
+    prior = run_trigger(
+        trigger_input(batch, envelope, Trigger.WARMUP, news=(original,)),
+        policy,
+        lane=OfflineLane(model_answer),
+    )
+    assert prior.events[0].status == "ACCEPTED"
+
+    delayed = replace(
+        original,
+        clock=replace(
+            original.clock,
+            revision="r1" if older_version else "r2",
+            published_at=published - timedelta(hours=1) if older_version else published,
+            received_at=night_cutoff - timedelta(hours=1),
+        ),
+    )
+    closed = night_cutoff - timedelta(hours=1, minutes=30)
+    session = AnchorSession(anchor, warm_cutoff, closed, published)
+    bar = AnchorBar(
+        anchor,
+        warm_cutoff,
+        closed,
+        closed + timedelta(minutes=5),
+        *map(Decimal, prices),
+        "bars",
+        Decimal("1.4"),
+    )
+    overnight = run_trigger(
+        trigger_input(
+            batch,
+            envelope,
+            Trigger.OVERNIGHT,
+            news=(delayed,),
+            anchors=(bar,),
+            anchor_sessions=(session,),
+        ),
+        policy,
+        prior=prior,
+    )
+    assert overnight.events == prior.events
+    assert [item.status for item in overnight.sectors] == [expected]
+    assert overnight.sectors[0].event.decision_digests == ("initial",)
+
+
+@pytest.mark.parametrize("mode", ["new_source_order", "ambiguous", "retry"])
+def test_overnight_news_revision_distinguishes_new_conflict_and_retry(
+    batch, envelope, policy, mode
+):
+    warm_cutoff = cutoff(batch, Trigger.WARMUP)
+    night_cutoff = cutoff(batch, Trigger.OVERNIGHT)
+    published = warm_cutoff - timedelta(hours=2)
+    row = NewsItem("item", "半导体供应调整", "官方公布半导体供应政策。", clock(published, "feed"))
+    if mode == "new_source_order":
+        row = replace(row, clock=replace(row.clock, revision_order=10))
+    initial = DecisionResult(
+        Opinion(Decimal(".95"), "OFFICIAL_CONFIRMED", "TAILWIND", Decimal(".95"), 2, "previous"),
+        "MODEL_OK",
+    )
+    followup = DecisionResult(
+        Opinion(Decimal(".96"), "OFFICIAL_CONFIRMED", "HEADWIND", Decimal(".95"), 2, "followup"),
+        "MODEL_OK",
+    )
+    previous = run_trigger(
+        trigger_input(batch, envelope, Trigger.WARMUP, news=(row,)),
+        policy,
+        lane=None if mode == "retry" else OfflineLane(initial),
+    )
+    late = replace(row, clock=replace(row.clock, received_at=night_cutoff - timedelta(hours=1)))
+    if mode != "retry":
+        late = replace(
+            late,
+            public_text="官方公布修订后的半导体供应限制。",
+            clock=replace(
+                late.clock, revision="r2", revision_order=11 if mode == "new_source_order" else None
+            ),
+        )
+    closed = night_cutoff - timedelta(hours=1, minutes=30)
+    session = AnchorSession("SOX", warm_cutoff, closed, published)
+    bar = AnchorBar(
+        "SOX",
+        warm_cutoff,
+        closed,
+        closed + timedelta(minutes=5),
+        *map(Decimal, ("99", "101", "90", "91", "100")),
+        "bars",
+        Decimal("1.4"),
+    )
+    receipt = run_trigger(
+        trigger_input(
+            batch,
+            envelope,
+            Trigger.OVERNIGHT,
+            news=(late,),
+            anchor_sessions=(session,),
+            anchors=(bar,),
+        ),
+        policy,
+        prior=previous,
+        lane=OfflineLane() if mode == "ambiguous" else OfflineLane(followup),
+    )
+    if mode == "ambiguous":
+        assert receipt.events == previous.events
+        assert ("item", "NEWS_VERSION_CONFLICT") in receipt.issues
+        assert receipt.coverage == "PARTIAL_COVERAGE"
+        assert receipt.sectors == ()
+    else:
+        event = receipt.events[0]
+        assert event.status == "ACCEPTED" and event.decision_digests == ("followup",)
+        assert event.clock == (row.clock if mode == "retry" else late.clock)
+        assert [sector.status for sector in receipt.sectors] == ["CONFIRMED_HEADWIND"]

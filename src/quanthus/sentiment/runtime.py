@@ -24,6 +24,7 @@ from .contracts import (
     TimedMetric,
     canonical,
     digest,
+    latest_published_revision,
 )
 from .dag import _cluster_ids, _event, _NewsCase, _wants_review
 from .decisions import DecisionLane, PublicCase, _opinion, batch_request
@@ -374,16 +375,6 @@ def _run_news_batch(
     return events
 
 
-def _revision_rank(incoming: JsonRow, current: JsonRow, orders: dict[str, int]) -> int | None:
-    # Explicit source order wins. A late receipt alone does not turn old public
-    # content into a newer revision in this read-only projection.
-    new, old = (orders.get(row["revision"]) for row in (incoming, current))
-    if new is not None and old is not None:
-        return None if new == old else (1 if new > old else -1)
-    newer, older = _public_time(incoming), _public_time(current)
-    return None if newer == older else (1 if newer > older else -1)
-
-
 def _window_sources(
     rows: list[VisibleRow],
     cutoff: datetime,
@@ -415,22 +406,16 @@ def _window_sources(
                 conflicts.add(key)
         if key in conflicts:
             continue
-        if len(seen) == 1:
-            qualified.extend(seen.values())
-            continue
-        selected = [
-            candidate
-            for revision, candidate in seen.items()
-            if all(
-                _revision_rank(candidate[1], other[1], orders) == 1
-                for other_revision, other in seen.items()
-                if other_revision != revision
-            )
-        ]
-        if len(selected) != 1:
+        selected = latest_published_revision(
+            {
+                revision: (_public_time(row), orders.get(revision))
+                for revision, (_, row, _) in seen.items()
+            }
+        )
+        if selected is None:
             conflicts.add(key)
         else:
-            qualified.extend(selected)
+            qualified.append(seen[selected])
     return sorted(
         qualified, key=lambda item: (item[0], item[1]["id"], item[1].get("track") or "")
     ), conflicts

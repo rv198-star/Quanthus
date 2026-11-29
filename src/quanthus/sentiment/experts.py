@@ -22,7 +22,7 @@ from quanthus.expert_protocols import (
 
 from .contracts import WatchEnvelope, digest
 from .dag import Receipt
-from .trees import SectorFinding
+from .trees import MARKET_HEAT, SECTOR_ENTRY_RISKS, SectorFinding
 
 _APPLY = ExpertApplicability.APPLICABLE
 _ABSTAIN = ExpertApplicability.ABSTAINED
@@ -67,17 +67,15 @@ def project_facts(
     projected = []
     for row in envelope.rows:
         states = sectors.get(row.cluster.cluster_id, []) if row.cluster else []
+        reasons = [item.entry_risk for item in states]
         risk = next(
-            (
-                item.status
-                for item in states
-                if item.status in {"CONFIRMED_HEADWIND", "GAP_AND_FADE_TRAP"}
-            ),
-            None,
+            (reason for reason in reasons if reason is not None and reason != MARKET_HEAT),
+            MARKET_HEAT if MARKET_HEAT in reasons else None,
         )
         catalyst = None
         if states and all(
-            item.status == "GENUINE_OVERNIGHT_BID"
+            item.regime == "TAILWIND"
+            and item.status == "GENUINE_OVERNIGHT_BID"
             and item.event.certainty == "OFFICIAL_CONFIRMED"
             and item.event.horizon is not None
             and item.event.horizon >= 2
@@ -204,11 +202,7 @@ class SectorRegimeConstraintExpert:
         reason = "no_qualified_sector_constraint"
         if context.position_state != "empty":
             reason = "position_protected"
-        elif (
-            self.opinion
-            and evidence
-            and self.opinion.regime_status in {"CONFIRMED_HEADWIND", "GAP_AND_FADE_TRAP"}
-        ):
+        elif self.opinion and evidence and self.opinion.regime_status in SECTOR_ENTRY_RISKS:
             if (
                 bounds is None
                 or not bounds.usable(context)

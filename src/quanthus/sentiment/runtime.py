@@ -684,12 +684,13 @@ def run(
                     if not anchor:
                         continue
                     status = "ANCHOR_UNAVAILABLE"
-                    reason = "完整会话、同码前收或合格事件方向须齐备"
+                    reason: str | None = "完整会话、同码前收或合格事件方向须齐备"
+                    price_details: JsonRow = {}
                     if event is not None:
                         if event.status != "ACCEPTED":
                             status, reason = "EVENT_NOT_QUALIFIED", event.status
                         elif event.clock.precision in {"EXACT", "MINUTE", "HOUR"}:
-                            status = price_tree(
+                            finding = price_tree(
                                 event,
                                 cluster,
                                 anchor_bars,
@@ -697,13 +698,23 @@ def run(
                                 internal,
                                 policy,
                                 sessions=anchor_sessions,
-                            ).status
+                            )
+                            status = finding.status
+                            close_return = finding.close_return
+                            if close_return is not None:
+                                reason = None
+                                price_details = {
+                                    "close_return": str(close_return),
+                                    "risk_reason": finding.entry_risk,
+                                    "regime": finding.regime,
+                                }
                     stage["price"].append(
                         {
                             **_evidence(row, grade, mode, visible),
                             "anchor": anchor,
                             "status": status,
                             "reason": reason,
+                            **price_details,
                         }
                     )
         stage["sha256"] = digest((policy.policy_digest, mode, package["case"], stage))

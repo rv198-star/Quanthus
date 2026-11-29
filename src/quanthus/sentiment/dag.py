@@ -28,6 +28,7 @@ from .contracts import (
 )
 from .decisions import DecisionLane, DecisionResult, Opinion, PublicCase
 from .trees import (
+    MARKET_HEAT,
     EventFinding,
     Fingerprint,
     Gauge,
@@ -109,6 +110,7 @@ class DisclosureFinding:
             "NON_BINDING_AGREEMENT",
             "RUNUP_WARNING",
             "GAP_AND_FADE_WARNING",
+            "MARKET_HEAT_WARNING",
             "SUSPENSION",
         }
 
@@ -800,7 +802,7 @@ def _evaluate_disclosure(
     main: DecisionResult,
     review: DecisionResult | None,
     policy: Policy,
-    sector_status: str | None,
+    sector_warning: str | None,
     previous: DisclosureFinding | None,
 ) -> DisclosureFinding:
     one, t = main.opinion, policy.t
@@ -837,8 +839,8 @@ def _evaluate_disclosure(
             status = "NON_BINDING_AGREEMENT"
         elif case.runup == "RUNUP_OVER_15PCT" and one.choice == "BINDING" and one.level >= 2:
             status = "RUNUP_WARNING"
-        elif sector_status == "GAP_AND_FADE_TRAP" and one.choice == "BINDING":
-            status = "GAP_AND_FADE_WARNING"
+        elif sector_warning is not None and one.choice == "BINDING":
+            status = sector_warning
         else:
             status = "NO_DISCLOSURE_ALERT"
         if previous and not _retryable(status) and status not in _UNRESOLVED_DISCLOSURES:
@@ -940,7 +942,16 @@ def run_trigger(
                 for cluster in event.clusters
                 if policy.clusters[cluster][0]
             )
-        traps = {sector.cluster_id for sector in sectors if sector.status == "GAP_AND_FADE_TRAP"}
+        sector_warnings = {
+            sector.cluster_id: "MARKET_HEAT_WARNING"
+            for sector in sectors
+            if sector.entry_risk == MARKET_HEAT
+        }
+        sector_warnings.update(
+            (sector.cluster_id, "GAP_AND_FADE_WARNING")
+            for sector in sectors
+            if sector.entry_risk == "GAP_AND_FADE_TRAP"
+        )
         for case, (main, review) in zip(individual_cases, outcomes[len(news_cases) :], strict=True):
             cluster = case.watch.cluster
             row = case.row
@@ -950,21 +961,21 @@ def run_trigger(
                 main,
                 review,
                 policy,
-                "GAP_AND_FADE_TRAP" if cluster and cluster.cluster_id in traps else None,
+                sector_warnings.get(cluster.cluster_id) if cluster else None,
                 disclosures.get(key),
             )
             _record_disclosure(disclosures, issues, candidate, cutoff)
-        if traps:
+        if sector_warnings:
             watch_clusters = {row.security: row.cluster for row in inp.envelope.rows}
             for key, item in disclosures.items():
                 cluster = watch_clusters.get(item.security)
+                warning = sector_warnings.get(cluster.cluster_id) if cluster else None
                 if (
                     item.status == "NO_DISCLOSURE_ALERT"
                     and item.binding_force == "BINDING"
-                    and cluster
-                    and cluster.cluster_id in traps
+                    and warning is not None
                 ):
-                    disclosures[key] = replace(item, status="GAP_AND_FADE_WARNING")
+                    disclosures[key] = replace(item, status=warning)
         for main, review in outcomes:
             for result in (main, review):
                 if result is not None:

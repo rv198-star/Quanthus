@@ -194,7 +194,7 @@ def internal_gauge(samples: tuple[TimedMetric, ...], cutoff: datetime, policy: P
     ):
         state = "INT_ICE_OR_PANIC"
     elif len(turnover) == 2 and min(turnover) > t("turnover_hot") and fade >= t("fade_hot"):
-        state = "INT_OVERHEATED_DAMPING"
+        state = MARKET_HEAT
     elif v.get("etf_late_volume_ratio", Decimal(0)) >= t("etf_volume_ratio") or v.get(
         "margin_buy_percentile", Decimal(0)
     ) >= t("margin_high"):
@@ -239,6 +239,11 @@ class EventFinding:
     decision_digests: tuple[str, ...] = ()
 
 
+MARKET_HEAT = "INT_OVERHEATED_DAMPING"
+_PRICE_ENTRY_RISKS = frozenset({"CONFIRMED_HEADWIND", "GAP_AND_FADE_TRAP"})
+SECTOR_ENTRY_RISKS = _PRICE_ENTRY_RISKS | {MARKET_HEAT}
+
+
 @dataclass(frozen=True)
 class SectorFinding:
     cluster_id: str
@@ -246,6 +251,21 @@ class SectorFinding:
     status: str
     regime: str
     anchor: AnchorBar | None
+    heat_damped: bool = False
+
+    @property
+    def entry_risk(self) -> str | None:
+        if self.status in _PRICE_ENTRY_RISKS:
+            return self.status
+        return MARKET_HEAT if self.heat_damped else None
+
+    @property
+    def close_return(self) -> Decimal | None:
+        if self.anchor is None:
+            return None
+        with localcontext() as context:
+            context.prec = 40
+            return (self.anchor.close - self.anchor.previous_close) / self.anchor.previous_close
 
 
 def _qualified_bar(row: AnchorBar, published: datetime, cutoff: datetime) -> bool:
@@ -326,10 +346,8 @@ def price_tree(
     if close_location is None:
         status, regime = "NEUTRAL_DRIFT", "NEUTRAL"
     elif event.direction == "TAILWIND":
-        if (
-            gap > t("anchor_gap")
-            and (close_location < t("anchor_low_close") or row.close < row.open)
-            or internal.state == "INT_OVERHEATED_DAMPING"
+        if gap > t("anchor_gap") and (
+            close_location < t("anchor_low_close") or row.close < row.open
         ):
             status, regime = "GAP_AND_FADE_TRAP", "CONTESTED"
         elif row.close > max(row.open, row.previous_close) and close_location >= t(
@@ -354,7 +372,14 @@ def price_tree(
         status, regime = "SHOCK_ABSORBED", "CONTESTED"
     else:
         status, regime = "NEUTRAL_DRIFT", "NEUTRAL"
-    return SectorFinding(cluster_id, event, status, regime, row)
+    heat_damped = (
+        internal.state == MARKET_HEAT
+        and event.direction == "TAILWIND"
+        and close_location is not None
+    )
+    return SectorFinding(
+        cluster_id, event, status, "CONTESTED" if heat_damped else regime, row, heat_damped
+    )
 
 
 _HARD = re.compile(

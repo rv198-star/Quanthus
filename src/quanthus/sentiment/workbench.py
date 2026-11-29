@@ -77,11 +77,13 @@ def _gauge(item: Gauge) -> dict[str, Any]:
 
 
 def _sector(item: SectorFinding) -> dict[str, Any]:
-    bar = item.anchor
+    bar, close_return = item.anchor, item.close_return
     return {
         "cluster_id": item.cluster_id,
         "reason": item.status,
         "regime": item.regime,
+        "risk_reason": item.entry_risk,
+        "close_return": str(close_return) if close_return is not None else None,
         "anchor": bar.anchor_id if bar else None,
         "anchor_source": bar.source_id if bar else None,
         "anchor_session_close": bar.session_close.isoformat() if bar else None,
@@ -161,16 +163,16 @@ def workbench_view(
     items = sorted(
         receipt.sectors,
         key=lambda item: (
-            item.status not in {"GAP_AND_FADE_TRAP", "CONFIRMED_HEADWIND"},
+            item.entry_risk is None,
             -item.event.clock.published_at.timestamp(),
             item.cluster_id,
             item.event.item_id,
         ),
     )
     for item in items:
-        if item.cluster_id not in related or item.status not in {
-            "GAP_AND_FADE_TRAP",
-            "CONFIRMED_HEADWIND",
+        if item.cluster_id not in related:
+            continue
+        if item.entry_risk is None and item.status not in {
             "GENUINE_OVERNIGHT_BID",
             "ANCHOR_UNAVAILABLE",
         }:

@@ -70,8 +70,9 @@ def test_wire_pre_expert_exclusion_layer_with_coexisting_qualified(tmp_path):
     scan-qualified candidate unconditionally.  AFTER: the cap derives from the
     same-batch T close, so the pre-expert exclusion layer reproduces only when
     the T close cannot honestly derive - here the fixture scales all closes to
-    a sub-tick level (close_scale=0.0005 floors the T close below the 0.01
-    tick), the documented missing-value family.  The wire still distinguishes
+    a sub-tick level (close_scale=0.00005 floors the T close below the 0.01
+    tick - 0.0005 only reaches 0.05 which still derives a valid bound),
+    the documented missing-value family.  The wire still distinguishes
     candidates_excluded_pre_expert from a clean empty day, carries the
     per-security originals verbatim, and the qualified evaluation scope
     still includes the excluded security.
@@ -79,7 +80,7 @@ def test_wire_pre_expert_exclusion_layer_with_coexisting_qualified(tmp_path):
     import sys
     sys.path.insert(0, "tests/unit")
     from tests.unit import test_p12_formal_runner_smoke as T
-    result = T.run_formal_day(tmp_path / "trend", trend=True, close_scale=0.0005)
+    result = T.run_formal_day(tmp_path / "trend", trend=True, close_scale=0.00005)
     receipt = result["receipt"]
     assert receipt["status"] == "PUBLISHED"
     wire = _run_receipt(receipt)

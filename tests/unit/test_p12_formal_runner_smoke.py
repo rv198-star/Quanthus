@@ -83,7 +83,8 @@ def weekday_sessions(n: int, end: date) -> list[date]:
 
 def build_h1_fixture(root_dir: Path, market_date: date, *, trend: bool = False,
                      second_security: bool = False,
-                     corporate_action: dict | None = None) -> dict:
+                     corporate_action: dict | None = None,
+                     close_scale: float | None = None) -> dict:
     """H1 mapping package + member payloads with honest SSE intraday clocks.
 
     open 09:30 +08 == 01:30 UTC, close 15:00 +08 == 07:00 UTC; member
@@ -158,6 +159,7 @@ def build_h1_fixture(root_dir: Path, market_date: date, *, trend: bool = False,
     n = len(days)
 
     def _closes(sec_index: int) -> list:
+        scale = close_scale if close_scale is not None else 1.0
         if trend:
             closes = []
             close = 100.0 + sec_index * 3.0
@@ -167,8 +169,8 @@ def build_h1_fixture(root_dir: Path, market_date: date, *, trend: bool = False,
                 elif closes:
                     close = closes[-1]
                 closes.append(close)
-            return closes
-        return [10.5 + sec_index + i * 0.01 for i in range(n)]
+            return [c * scale for c in closes]
+        return [(10.5 + sec_index + i * 0.01) * scale for i in range(n)]
 
     bar_cols: dict[str, list] = {k: [] for k in (
         "source_record_id", "observation_end", "listing_id", "calendar_session_id",
@@ -387,7 +389,8 @@ def run_formal_day(tmp_path: Path, *, trend: bool, market_date: date = MD,
                    coverage: str | None = "verified_none",
                    corrupt_config_sha: bool = False,
                    inject_action_on_t_minus_1: bool = False,
-                   securities=None, second_security: bool = False):
+                   securities=None, second_security: bool = False,
+                   close_scale: float | None = None):
     """Drive the real injection + production adapter through run_daily."""
     from tests.unit.test_p12_daily_runtime import make_product
 
@@ -404,6 +407,8 @@ def run_formal_day(tmp_path: Path, *, trend: bool, market_date: date = MD,
             "action_type": "CASH_DIVIDEND",
             "amount_per_share": 0.5,
         }
+    if close_scale is not None:
+        extra_fixture_kwargs["close_scale"] = close_scale
     built = make_injection(tmp_path, market_date, trend=trend,
                            fixture_kwargs=extra_fixture_kwargs or None)
     injection = built["injection"]

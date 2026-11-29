@@ -398,6 +398,163 @@ def raw_row_terms(row: Mapping[str, Any]) -> tuple[Any, Any]:
     return cash, bonus
 
 
+def _signed_event_publication(event: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """(iso-day, source key) of one signed coverage event's day-level publication.
+
+    Round oct09-r4-pubdate-wiring-dev1-succ6-r1 (product ruling 66490ea4): the
+    admitted publication carriers are the member's ``source_publication_date``
+    or an original-artifact-bound ``disclosure_date_label`` - day precision
+    only, normalized verbatim to the ISO day.  Anything else (minute-bearing
+    content, a malformed day, an absent key) is NOT a signed publication date
+    and yields (None, None) so the caller treats the event as unsigned for
+    this purpose.  Minute-precision clocks are never synthesized.
+    """
+    if not isinstance(event, Mapping):
+        return None, None
+    for key in ("source_publication_date", "disclosure_date_label"):
+        value = event.get(key)
+        if not isinstance(value, str):
+            continue
+        text = value.strip()
+        day = text[:10]
+        if len(day) != 10 or day[4] != "-" or day[7] != "-":
+            continue
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            continue
+        tail = text[10:].strip()
+        if tail and tail not in ("00:00:00", "T00:00:00", "T00:00:00Z", "00:00:00Z"):
+            continue
+        return day, key
+    return None, None
+
+
+def _signed_event_effective(event: Mapping[str, Any]) -> str | None:
+    """Effective day of one signed coverage event (effective_date first, then ex_date)."""
+    if not isinstance(event, Mapping):
+        return None
+    for key in ("effective_date", "ex_date"):
+        value = event.get(key)
+        if isinstance(value, datetime):
+            return value.date().isoformat()
+        if isinstance(value, date):
+            return value.isoformat()
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:10]
+    return None
+
+
+def _event_terms_match(event: Mapping[str, Any], cash, bonus) -> bool:
+    """Same implementation terms: signed gross-cash/bonus/transfer vs the row's
+    original typed terms.  An event declaring no comparable term keys is not a
+    terms contradiction - binding uniqueness then rides on the effective date
+    (already matched one-to-one by derive_admission)."""
+    if not isinstance(event, Mapping):
+        return False
+    from decimal import Decimal, InvalidOperation
+
+    signed_cash = None
+    for key in ("cash_gross_per_share", "cash_dividend_per_share_gross", "cash_dividend_per_share"):
+        if event.get(key) is not None:
+            try:
+                signed_cash = Decimal(str(event.get(key)))
+            except (InvalidOperation, ValueError):
+                signed_cash = None
+            break
+    signed_bonus_total = None
+    for key in ("bonus_share_ratio", "transfer_share_ratio"):
+        if event.get(key) is not None:
+            try:
+                part = Decimal(str(event.get(key)))
+            except (InvalidOperation, ValueError):
+                continue
+            signed_bonus_total = part if signed_bonus_total is None else signed_bonus_total + part
+    checked = False
+    if signed_cash is not None and cash is not None:
+        checked = True
+        if signed_cash != Decimal(str(cash)):
+            return False
+    if signed_bonus_total is not None and bonus is not None:
+        checked = True
+        if signed_bonus_total != Decimal(str(bonus)):
+            return False
+    return checked or (signed_cash is None and signed_bonus_total is None)
+
+
+def signed_publication_override_map(
+    cov_input,
+    verdicts: Mapping[str, Any],
+) -> dict[tuple[str, str], dict]:
+    """(security_code, effective_date) -> signed day-level publication evidence.
+
+    Round oct09-r4-pubdate-wiring-dev1-succ6-r1 (ruling 66490ea4 verbatim
+    constraints): the override exists ONLY for a security whose coverage
+    derivation ADMITTED it under the unchanged original gates, and only where
+    exactly one verified event independently corresponds to the same
+    implemented row - matched on the (security, effective_date) binding seam
+    derive_admission already verifies.  A candidate event without a signed
+    day-level publication date, several distinct candidates for one effective
+    date, or a publication not strictly before the effective day all yield NO
+    override for that date - the row then keeps the original projection and
+    its own honest downstream failure (the ruling's refusal families are
+    discharged here as absent overrides: the projection layer must never
+    downgrade an admitted security into a wrong adjustment).
+    """
+    out: dict[tuple[str, str], dict] = {}
+    if cov_input is None or not isinstance(verdicts, Mapping):
+        return out
+    for code, verdict in verdicts.items():
+        if not isinstance(verdict, Mapping) or verdict.get("verdict") != VERDICT_ADMITTED:
+            continue
+        entry = cov_input.pool.get(str(code))
+        if entry is None:
+            continue
+        candidates: dict[str, list] = {}
+        for wname in VALID_WINDOWS:
+            win = entry.windows.get(wname)
+            if win is None or win.event_state != STATE_VERIFIED_EVENT:
+                continue
+            for event in win.events:
+                eff = _signed_event_effective(event)
+                if not eff:
+                    continue
+                pub, source_key = _signed_event_publication(event)
+                candidates.setdefault(eff, []).append(
+                    {
+                        "publication_date": pub,
+                        "source_key": source_key,
+                        "event": event,
+                        "window": wname,
+                    }
+                )
+        for eff, items in candidates.items():
+            usable = []
+            seen_pub: set[str] = set()
+            invalid = False
+            for item in items:
+                if item["publication_date"] is None:
+                    continue
+                if item["publication_date"] >= eff:
+                    invalid = True
+                    continue
+                if item["publication_date"] in seen_pub:
+                    continue
+                seen_pub.add(item["publication_date"])
+                usable.append(item)
+            if invalid or len(usable) != 1:
+                continue
+            chosen = usable[0]
+            out[(str(code), eff)] = {
+                "publication_date": chosen["publication_date"],
+                "source_key": chosen["source_key"],
+                "window": chosen["window"],
+                "event": chosen["event"],
+                "provenance": "signed_coverage_publication",
+            }
+    return out
+
+
 def raw_row_known_date(row: Mapping[str, Any]) -> str | None:
     """The day-level source knowledge date of one raw row (announcement first,
     else the row's own knowledge_from); never a back-filled instant."""
@@ -476,6 +633,7 @@ def project_raw_action_rows(
     rows,
     *,
     identity: Mapping[str, Any],
+    signed_publication: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Panel-only projection of one security's H1 raw action rows.
 
@@ -511,23 +669,53 @@ def project_raw_action_rows(
     implemented.sort(
         key=lambda r: (row_effective_date(r) or "", str(r.get("corporate_action_id") or ""))
     )
+    code = str(identity.get("stock_code") or identity.get("listing_code") or "")
     for row in implemented:
         eff = row_effective_date(row)
         cash, bonus = raw_row_terms(row)
-        out.append(
-            {
-                "security_code": str(
-                    identity.get("stock_code") or identity.get("listing_code") or ""
-                ),
-                "effective_date": eff,
-                "cash_dividend_per_share": str(cash) if cash is not None else "0",
-                "bonus_share_ratio": str(bonus) if bonus is not None else "0",
-                "known_at": raw_row_known_date(row),
-                "projection_provenance": "h1_original_terms",
-                "corporate_action_id": str(row.get("corporate_action_id") or ""),
-                "action_status": "IMPLEMENTED",
+        known_at = raw_row_known_date(row)
+        provenance = "h1_original_terms"
+        signed_evidence = None
+        # Round oct09-r4-pubdate-wiring-dev1-succ6-r1 (ruling 66490ea4): inside
+        # the admitted historical context only, an IMPLEMENTED row whose own
+        # announced_at is absent takes the signed day-level publication date
+        # of the uniquely-corresponding verified event as its projection
+        # known_at - the evidence was pre-verified against the coverage gates
+        # (admission, unique binding and the strictly-before rule discharged
+        # in signed_publication_override_map), and the implementation terms
+        # are checked here when the event declares them.  A row carrying its
+        # own announced_at is never overridden; a row without signed evidence
+        # keeps the original extraction unchanged.
+        if (
+            signed_publication
+            and not row.get("announced_at")
+            and eff is not None
+        ):
+            candidate = signed_publication.get((code, eff))
+            if (
+                candidate is not None
+                and _event_terms_match(candidate.get("event") or {}, cash, bonus)
+            ):
+                known_at = candidate["publication_date"]
+                provenance = "signed_coverage_publication"
+                signed_evidence = candidate
+        projected = {
+            "security_code": code,
+            "effective_date": eff,
+            "cash_dividend_per_share": str(cash) if cash is not None else "0",
+            "bonus_share_ratio": str(bonus) if bonus is not None else "0",
+            "known_at": known_at,
+            "projection_provenance": provenance,
+            "corporate_action_id": str(row.get("corporate_action_id") or ""),
+            "action_status": "IMPLEMENTED",
+        }
+        if signed_evidence is not None:
+            projected["signed_publication_evidence"] = {
+                "publication_date": signed_evidence["publication_date"],
+                "source_key": signed_evidence["source_key"],
+                "window": signed_evidence["window"],
             }
-        )
+        out.append(projected)
     return tuple(out)
 
 

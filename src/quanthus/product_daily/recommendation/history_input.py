@@ -756,6 +756,7 @@ def _actions_from(
     security_index: int,
     *,
     identity: IdentityFacts | None = None,
+    signed_publication: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
 ) -> tuple[CorporateAction, ...]:
     # Round coverage-admission-fix-dev1-succ6-r1: the H1 envelope transports
     # the original dwd_corporate_action rows byte-verbatim (the consumption
@@ -785,7 +786,11 @@ def _actions_from(
         defect = action_rows_projectable(raw_rows, identity=ident_map)
         if defect is not None:
             _fail("invalid_raw_history", "actions[] raw rows unprojectable: " + defect)
-        raw_rows = list(project_raw_action_rows(raw_rows, identity=ident_map))
+        raw_rows = list(
+            project_raw_action_rows(
+                raw_rows, identity=ident_map, signed_publication=signed_publication
+            )
+        )
     out: list[CorporateAction] = []
     for ai, a in enumerate(raw_rows):
         ao = _obj(a, f"actions[{ai}]")
@@ -1113,6 +1118,7 @@ def raw_security_inputs_from_history(
     anchor_mode: str = "strict",
     proof_sinks: dict[str, dict[str, str]] | None = None,
     as_observed: bool = False,
+    signed_publication: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
 ) -> tuple[list[RawSecurityInput], list[dict[str, Any]]]:
     """Project raw_history.securities[] into RawSecurityInput[] + receipts.
 
@@ -1422,7 +1428,9 @@ def raw_security_inputs_from_history(
                 continue
         try:
             bars = _bars_from(sec_o, si)
-            actions = _actions_from(sec_o, si, identity=identity)
+            actions = _actions_from(
+                sec_o, si, identity=identity, signed_publication=signed_publication
+            )
             exceptions = _exceptions_from(sec_o, si, october_replay=as_observed)
             limits = _limits_from(sec_o, si)
             close_map = _date_map(sec_o.get("close_at_by_date", {}), "close_at_by_date")
@@ -1736,11 +1744,31 @@ def run_daily_advice_from_history(
     # each resolved session is named on the receipt's membership_proof.
     anchor_mode = kwargs.pop("anchor_mode", "strict")
     proof_sinks: dict[str, dict[str, str]] = {}
+    # Round oct09-r4-pubdate-wiring-dev1-succ6-r1 (ruling 66490ea4): the signed
+    # day-level publication override exists ONLY inside the admitted R4
+    # historical context - the private replay-context token object is the sole
+    # gate, so strict/forward/daily callers (no token) project byte-identically
+    # to the pre-round behavior.  The evidence rides the versioned coverage
+    # input already bound to this run (the existing historical context's
+    # verified coverage records); securities without signed coverage keep the
+    # original extraction unchanged.
+    replay_context_token = kwargs.get("replay_context_token")
+    signed_publication = None
+    if replay_context_token is not None:
+        coverage = kwargs.get("coverage_admission")
+        cov_input = coverage.get("input") if isinstance(coverage, Mapping) else None
+        cov_verdicts = coverage.get("verdicts") if isinstance(coverage, Mapping) else None
+        if cov_input is not None and cov_verdicts:
+            from quanthus.p12_daily.coverage_admission import (
+                signed_publication_override_map,
+            )
+            signed_publication = signed_publication_override_map(cov_input, cov_verdicts)
     inputs, receipts = raw_security_inputs_from_history(
         history,
         anchor_mode=anchor_mode,
         proof_sinks=proof_sinks,
         as_observed=as_observed,
+        signed_publication=signed_publication,
     )
     envelope_identity = raw_history_digest(history)
     bound_receipts = [{**receipt, "raw_history_digest": envelope_identity} for receipt in receipts]

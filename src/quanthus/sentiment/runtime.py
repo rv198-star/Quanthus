@@ -13,7 +13,8 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from quanthus.decision_api import DecisionError, ReplayBackend, dialect_parser, request_digest
+from quanthus.decision_api import DecisionError, ReplayBackend, request_digest
+from quanthus.decision_api import replay as replay_api
 
 from .contracts import (
     AnchorBar,
@@ -305,10 +306,18 @@ def _run_news_batch(
     reviews = dict(zip(review_slots, review, strict=True))
     for index, ((case, card), result) in enumerate(zip(pending, primary, strict=True)):
         card.pop("request_sha256", None)
+        checked = reviews.get(index)
+        receipts = [
+            hit.batch_receipt_id
+            for hit in (result, checked)
+            if hit is not None and hit.batch_receipt_id is not None
+        ]
+        if receipts:
+            card["batch_receipt_ids"] = receipts
         if result.opinion is None:
             card["status"] = result.reason
             continue
-        event = _event(case, result, reviews.get(index), policy, exterior)
+        event = _event(case, result, checked, policy, exterior)
         card.update(
             status="REPLAYED_EXACT_REQUEST" if lane.replay is not None else event.status,
             opinion=json.loads(canonical(result.opinion)),
@@ -484,6 +493,8 @@ def run(
     lane: DecisionLane | None = None,
     window_deadline: float | None = None,
 ) -> JsonRow:
+    if lane is not None and lane.online is not None and window_deadline is not None:
+        window_deadline = lane.online.deadline(window_deadline)
     if (
         package["schema"] != SCHEMA
         or not package.get("input_version")
@@ -687,6 +698,12 @@ def run(
     }
 
 
+def _replay_backend(path: Path, dialect: str) -> ReplayBackend:
+    # R2 supplied a parser callback. The fixed R6 adapter binds the dialect itself.
+    legacy_parser = getattr(replay_api, "dialect_parser", None)
+    return ReplayBackend(path, legacy_parser(dialect) if legacy_parser else dialect)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -710,7 +727,7 @@ def main() -> None:
         package = load_shadow(args.p10_return, args.p10_return_sha256, args.target_date)
     else:
         package = json.loads(args.input.read_bytes())
-    replay = ReplayBackend(args.replay, dialect_parser(args.dialect)) if args.replay else None
+    replay = _replay_backend(args.replay, args.dialect) if args.replay else None
     result = run(package, Policy.load(args.policy), args.mode, model=args.model, replay=replay)
     print(json.dumps(json.loads(canonical(result)), ensure_ascii=False, indent=2))
 

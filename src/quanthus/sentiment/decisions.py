@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import json
+import math
 import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock, Thread
+from typing import Any
+from uuid import uuid4
 
 from quanthus.decision_api import (
     ChoiceAnswer,
@@ -26,6 +30,7 @@ from quanthus.decision_api import (
     ScoreAnswer,
     ScoreLevel,
     ScoreQuestion,
+    TokenUsage,
     request_digest,
 )
 from quanthus.decision_api.types import DecisionQuestion
@@ -117,6 +122,7 @@ class Opinion:
 class DecisionResult:
     opinion: Opinion | None
     reason: str
+    batch_receipt_id: str | None = None
 
 
 def batch_request(model: str, cases: tuple[PublicCase, ...]) -> DecisionRequest:
@@ -217,6 +223,31 @@ class _DayUse:
     reviews: int = 0
 
 
+@dataclass(frozen=True)
+class Invocation:
+    response: DecisionResponse | None
+    reason: str
+    batch_receipt_id: str | None = None
+
+
+def _attempts(value: DecisionResponse | Exception) -> list[dict[str, Any]]:
+    records = getattr(value, "attempts", ())
+    if records:
+        return [dict(record) for record in records]
+    never_sent = getattr(value, "wire_dispatched", None) is False
+    usage = getattr(value, "usage", None)
+    return [
+        {
+            "outcome": "not_dispatched" if never_sent else "adapter_receipt_unavailable",
+            "usage": {
+                "status": "zero" if never_sent else "unknown",
+                "detail": "never_dispatched" if never_sent else "per_attempt_evidence_unavailable",
+                "reported": asdict(usage) if isinstance(usage, TokenUsage) else None,
+            },
+        }
+    ]
+
+
 class OnlineBudget:
     """Shared signal-day reservation before any chargeable request is started."""
 
@@ -235,6 +266,15 @@ class OnlineBudget:
         self._clock = clock
         self._ledger_path = ledger_path
 
+    def deadline(self, window_deadline: float | None) -> float:
+        maximum = self._clock() + min(60, self._policy.online_seconds)
+        if window_deadline is not None and not math.isfinite(window_deadline):
+            return self._clock()
+        return maximum if window_deadline is None else min(maximum, window_deadline)
+
+    def expired(self, deadline: float) -> bool:
+        return self._clock() >= deadline
+
     def _reserve(
         self,
         day: date,
@@ -242,6 +282,8 @@ class OnlineBudget:
         review: bool,
         quote: Reservation,
         deadline: float,
+        receipt_id: str,
+        request_sha256: str,
     ) -> str:
         key = day.isoformat()
         try:
@@ -266,12 +308,33 @@ class OnlineBudget:
                     use.usd + quote.worst_case_usd > min(Decimal("0.30"), self._policy.online_usd)
                     or use.seconds + quote.max_seconds > min(60, self._policy.online_seconds)
                     or (review and use.reviews >= 1)
-                    or (not review and use.primaries >= min(2, self._policy.online_batch_limit))
+                    or use.primaries + use.reviews >= min(2, self._policy.online_batch_limit)
                     or (night and not review and use.night_primaries >= 1)
                 ):
                     return "BUDGET_SKIPPED"
                 if self._clock() >= deadline:
                     return "ONLINE_DECISION_TIMEOUT"
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS decision_batch_receipts ("
+                    "id TEXT PRIMARY KEY, day TEXT, request_sha256 TEXT, deadline REAL, "
+                    "reserved_usd TEXT, review INTEGER, outcome TEXT, attempts TEXT, "
+                    "finished_at REAL, reserved_seconds REAL)"
+                )
+                connection.execute(
+                    "INSERT INTO decision_batch_receipts VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        receipt_id,
+                        key,
+                        request_sha256,
+                        deadline,
+                        str(quote.worst_case_usd),
+                        int(review),
+                        "PENDING",
+                        "[]",
+                        None,
+                        quote.max_seconds,
+                    ),
+                )
                 connection.execute(
                     "INSERT OR REPLACE INTO use_by_day VALUES (?,?,?,?,?,?)",
                     (
@@ -295,11 +358,24 @@ class OnlineBudget:
         request: DecisionRequest,
         window_deadline: float | None,
     ) -> tuple[DecisionResponse | None, str]:
-        start = self._clock()
+        result = self.invoke_recorded(day, night, review, request, window_deadline)
+        return result.response, result.reason
+
+    def invoke_recorded(
+        self,
+        day: date,
+        night: bool,
+        review: bool,
+        request: DecisionRequest,
+        window_deadline: float | None,
+    ) -> Invocation:
+        display_deadline = self.deadline(window_deadline)
+        if self._clock() >= display_deadline:
+            return Invocation(None, "ONLINE_DECISION_TIMEOUT")
         try:
             quote = self._quote(request)
         except Exception:
-            return None, "BUDGET_SKIPPED"
+            return Invocation(None, "BUDGET_SKIPPED")
         if (
             not isinstance(quote, Reservation)
             or not isinstance(quote.worst_case_usd, Decimal)
@@ -309,27 +385,127 @@ class OnlineBudget:
             or isinstance(quote.max_seconds, bool)
             or not 0 < quote.max_seconds <= self._policy.online_seconds
         ):
-            return None, "BUDGET_SKIPPED"
-        deadline = start + quote.max_seconds
-        if window_deadline is not None:
-            deadline = min(deadline, window_deadline)
-        state = self._reserve(day, night, review, quote, deadline)
+            return Invocation(None, "BUDGET_SKIPPED")
+        # The provider's per-attempt timeout is independent of the shared window.
+        # The quote reserves the configured maximum spend and time before dispatch.
+        deadline = display_deadline
+        receipt_id = uuid4().hex
+        state = self._reserve(
+            day, night, review, quote, deadline, receipt_id, request_digest(request)
+        )
         if state != "RESERVED":
-            return None, state
-        if self._clock() >= deadline:
-            return None, "ONLINE_DECISION_TIMEOUT"
+            return Invocation(None, state)
+        finished = Event()
+        results: list[Invocation] = []
+
+        def execute() -> None:
+            response, reason, records = self._call_and_account(request, deadline)
+            try:
+                self._finish(receipt_id, reason, records)
+            except (sqlite3.Error, TypeError, ValueError):
+                # The pending record and full reservation survive accounting failure.
+                response, reason = None, "BUDGET_LEDGER_UNAVAILABLE"
+            results.append(Invocation(response, reason, receipt_id))
+            finished.set()
+
         try:
-            # The caller owns an absolute-deadline transport, including cancellation.
-            response = self._call(request, deadline)
-        except (DecisionTimeoutError, TimeoutError):
-            return None, "ONLINE_DECISION_TIMEOUT"
-        except Exception:
-            return None, "MODEL_REQUEST_FAILED"
+            Thread(target=execute, daemon=True).start()
+        except RuntimeError:
+            try:
+                self._finish(
+                    receipt_id,
+                    "MODEL_REQUEST_FAILED",
+                    [
+                        {
+                            "outcome": "not_dispatched",
+                            "usage": {"status": "zero", "detail": "worker_start_failed"},
+                        }
+                    ],
+                )
+            except sqlite3.Error:
+                return Invocation(None, "BUDGET_LEDGER_UNAVAILABLE", receipt_id)
+            return Invocation(None, "MODEL_REQUEST_FAILED", receipt_id)
+        if not finished.wait(max(0.0, deadline - self._clock())) or self._clock() >= deadline:
+            return Invocation(None, "ONLINE_DECISION_TIMEOUT", receipt_id)
+        return results[0]
+
+    def _call_and_account(
+        self, request: DecisionRequest, deadline: float
+    ) -> tuple[DecisionResponse | None, str, list[dict[str, Any]]]:
         if self._clock() >= deadline:
-            return None, "ONLINE_DECISION_TIMEOUT"
+            return (
+                None,
+                "ONLINE_DECISION_TIMEOUT",
+                [{"outcome": "not_dispatched", "usage": {"status": "zero", "detail": "deadline"}}],
+            )
+        try:
+            response = self._call(request, deadline)
+        except Exception as error:
+            attempts = _attempts(error)
+            timed_out = isinstance(error, (DecisionTimeoutError, TimeoutError)) or any(
+                item.get("outcome") in {"timeout", "late_answer"}
+                or (
+                    item.get("outcome") == "not_dispatched"
+                    and item.get("skip_reason") == "deadline"
+                )
+                for item in attempts
+            )
+            reason = "ONLINE_DECISION_TIMEOUT" if timed_out else "MODEL_REQUEST_FAILED"
+            return None, reason, attempts
         if not isinstance(response, DecisionResponse):
-            return None, "MODEL_REQUEST_FAILED"
-        return response, "MODEL_OK"
+            return (
+                None,
+                "MODEL_REQUEST_FAILED",
+                [{"outcome": "invalid_response", "usage": {"status": "unknown"}}],
+            )
+        attempts = _attempts(response)
+        if self._clock() >= deadline:
+            return (
+                None,
+                "ONLINE_DECISION_TIMEOUT",
+                [
+                    {**item, "outcome": "late_answer"} if item["outcome"] == "answer" else item
+                    for item in attempts
+                ],
+            )
+        return response, "MODEL_OK", attempts
+
+    def _finish(self, receipt_id: str, outcome: str, attempts: list[dict[str, Any]]) -> None:
+        # Late completion may update only this ledger. No published result is shared with it.
+        with closing(sqlite3.connect(self._ledger_path, timeout=1)) as connection, connection:
+            connection.execute(
+                "UPDATE decision_batch_receipts SET outcome=?, attempts=?, finished_at=? "
+                "WHERE id=?",
+                (
+                    outcome,
+                    json.dumps(attempts, ensure_ascii=False, sort_keys=True),
+                    self._clock(),
+                    receipt_id,
+                ),
+            )
+
+    def receipt(self, receipt_id: str) -> dict[str, Any] | None:
+        if not self._ledger_path.is_file():
+            return None
+        with closing(
+            sqlite3.connect(f"{self._ledger_path.resolve().as_uri()}?mode=ro", uri=True)
+        ) as connection:
+            connection.row_factory = sqlite3.Row
+            if (
+                connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='decision_batch_receipts'"
+                ).fetchone()
+                is None
+            ):
+                return None
+            record = connection.execute(
+                "SELECT * FROM decision_batch_receipts WHERE id=?", (receipt_id,)
+            ).fetchone()
+        if record is None:
+            return None
+        result = dict(record)
+        result["attempts"] = json.loads(result["attempts"])
+        return result
 
 
 class DecisionLane:
@@ -366,6 +542,7 @@ class DecisionLane:
     ) -> tuple[DecisionResult, ...]:
         if not cases:
             return ()
+        online_deadline = self.online.deadline(window_deadline) if self.online is not None else None
         model = self.secondary if review else self.primary
         keys = tuple((policy.policy_digest, model, digest(case)) for case in cases)
         with self._lock:
@@ -374,51 +551,69 @@ class DecisionLane:
                 for key in keys
                 if key in self._cache
             }
-            missing: dict[tuple[str, str, str], PublicCase] = {}
-            for key, case in zip(keys, cases, strict=True):
-                if key not in output:
-                    missing.setdefault(key, case)
+        missing: dict[tuple[str, str, str], PublicCase] = {}
+        for key, case in zip(keys, cases, strict=True):
+            if key not in output:
+                missing.setdefault(key, case)
 
-            pending = {}
-            atoms = 0
-            for key, case in missing.items():
-                count = len(_NEWS if case.tree == "news" else _DISCLOSURE)
-                if atoms + count > 400:
-                    output[key] = DecisionResult(None, "BUDGET_SKIPPED")
+        pending = {}
+        atoms = 0
+        for key, case in missing.items():
+            count = len(_NEWS if case.tree == "news" else _DISCLOSURE)
+            if atoms + count > 400:
+                output[key] = DecisionResult(None, "BUDGET_SKIPPED")
+            else:
+                pending[key] = case
+                atoms += count
+        if pending:
+            request = batch_request(model, tuple(pending.values()))
+            response = None
+            receipt_id = None
+            status = "MODEL_NOT_EVALUATED"
+            if self.replay is not None:
+                try:
+                    response = self.replay.decide(request)
+                except Exception:
+                    status = "MODEL_REPLAY_UNAVAILABLE"
+                if not isinstance(response, DecisionResponse):
+                    response, status = None, "MODEL_REPLAY_UNAVAILABLE"
+            elif self.online is not None:
+                invocation = self.online.invoke_recorded(
+                    day, night, review, request, online_deadline
+                )
+                response, status, receipt_id = (
+                    invocation.response,
+                    invocation.reason,
+                    invocation.batch_receipt_id,
+                )
+            parsed = {}
+            for index, (key, case) in enumerate(pending.items()):
+                if response is None:
+                    output[key] = DecisionResult(None, status, receipt_id)
+                    continue
+                try:
+                    opinion = _opinion(response, request, index, case.tree)
+                except (
+                    DecisionError,
+                    ValueError,
+                    TypeError,
+                    LookupError,
+                    AttributeError,
+                    ArithmeticError,
+                ):
+                    output[key] = DecisionResult(None, "MODEL_ANSWER_UNAVAILABLE", receipt_id)
                 else:
-                    pending[key] = case
-                    atoms += count
-            if pending:
-                request = batch_request(model, tuple(pending.values()))
-                response = None
-                status = "MODEL_NOT_EVALUATED"
-                if self.replay is not None:
-                    try:
-                        response = self.replay.decide(request)
-                    except Exception:
-                        status = "MODEL_REPLAY_UNAVAILABLE"
-                    if not isinstance(response, DecisionResponse):
-                        response, status = None, "MODEL_REPLAY_UNAVAILABLE"
-                elif self.online is not None:
-                    response, status = self.online.invoke(
-                        day, night, review, request, window_deadline
-                    )
-                for index, (key, case) in enumerate(pending.items()):
-                    if response is None:
-                        output[key] = DecisionResult(None, status)
-                        continue
-                    try:
-                        opinion = _opinion(response, request, index, case.tree)
-                    except (
-                        DecisionError,
-                        ValueError,
-                        TypeError,
-                        LookupError,
-                        AttributeError,
-                        ArithmeticError,
-                    ):
-                        output[key] = DecisionResult(None, "MODEL_ANSWER_UNAVAILABLE")
-                    else:
-                        self._cache[key] = opinion
-                        output[key] = DecisionResult(opinion, "MODEL_OK")
+                    parsed[key] = opinion
+            if (
+                self.online is not None
+                and online_deadline is not None
+                and self.online.expired(online_deadline)
+            ):
+                for key in parsed:
+                    output[key] = DecisionResult(None, "ONLINE_DECISION_TIMEOUT", receipt_id)
+            else:
+                with self._lock:
+                    self._cache.update(parsed)
+                for key, opinion in parsed.items():
+                    output[key] = DecisionResult(opinion, "MODEL_OK", receipt_id)
         return tuple(output[key] for key in keys)

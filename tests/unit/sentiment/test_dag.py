@@ -391,8 +391,11 @@ def test_online_budget_reserves_failure_mainline_independent(
     lane = DecisionLane("first", "second", online=ledger)
     trigger = trigger_input(batch, envelope, Trigger.WARMUP, news=(news,), disclosures=(hard,))
     receipt = run_trigger(trigger, policy, lane=lane)
-    assert trace == [(4, 60)]
-    assert set(receipt.issues) == {
+    assert trace == [(4, 61)]
+    refs = [ref for kind, ref in receipt.issues if kind == "DECISION_BATCH_RECEIPT"]
+    assert len(refs) == 1
+    assert ledger.receipt(refs[0])["outcome"] == "ONLINE_DECISION_TIMEOUT"
+    assert {issue for issue in receipt.issues if issue[0] != "DECISION_BATCH_RECEIPT"} == {
         ("TRG-1", "WARMUP_PARTIAL"),
         ("DECISION", "ONLINE_DECISION_TIMEOUT"),
     }

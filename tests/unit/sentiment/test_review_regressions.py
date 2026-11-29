@@ -267,7 +267,7 @@ def test_d09_transport_failure_keeps_reservation_and_local_outputs(
     assert (receipt.external, receipt.internal) == (control.external, control.internal)
     assert receipt.internal.metrics and receipt.disclosures[0].proposed_entry_veto
     assert ("DECISION", reason) in receipt.issues and receipt.coverage == "PARTIAL_COVERAGE"
-    assert invoked == [("p", 11.0)]
+    assert invoked == [("p", 61.0)]
     with closing(sqlite3.connect(ledger)) as db:
         assert db.execute("SELECT usd, seconds, primaries FROM use_by_day").fetchone() == (
             "0.20",

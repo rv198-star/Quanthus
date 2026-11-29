@@ -830,10 +830,12 @@ def run_trigger(
     history: tuple[Fingerprint, ...] = (),
 ) -> Receipt:
     """Run one sidecar trigger. PREOPEN cannot reach the decision lane."""
+    preopen = inp.trigger is Trigger.PREOPEN
+    if not preopen and isinstance(lane, DecisionLane) and lane.online is not None:
+        inp = replace(inp, window_deadline=lane.online.deadline(inp.window_deadline))
     _validate(inp, prior, policy)
     cutoff = inp.cutoff
     parent = prior.sha256 if prior else None
-    preopen = inp.trigger is Trigger.PREOPEN
     events = {(item.clock.source_id, item.item_id): item for item in prior.events} if prior else {}
     disclosures = (
         {(item.security, item.clock.source_id, item.item_id): item for item in prior.disclosures}
@@ -867,6 +869,7 @@ def run_trigger(
         version_conflicts,
         order_evidence,
     )
+    decision_refs = set()
     if not preopen:
         outcomes = _model_outcomes((*news_cases, *individual_cases), inp, lane, policy, exterior)
         for news_case, (main, review) in zip(news_cases, outcomes[: len(news_cases)], strict=True):
@@ -915,8 +918,11 @@ def run_trigger(
                     disclosures[key] = replace(item, status="GAP_AND_FADE_WARNING")
         for main, review in outcomes:
             for result in (main, review):
-                if result is not None and result.opinion is None:
-                    issues.add(("DECISION", result.reason))
+                if result is not None:
+                    if result.opinion is None:
+                        issues.add(("DECISION", result.reason))
+                    if result.batch_receipt_id is not None:
+                        decision_refs.add(("DECISION_BATCH_RECEIPT", result.batch_receipt_id))
         if inp.trigger is Trigger.WARMUP and ("DECISION", "ONLINE_DECISION_TIMEOUT") in issues:
             issues.add(("TRG-1", "WARMUP_PARTIAL"))
     coverage = inp.coverage
@@ -942,7 +948,7 @@ def run_trigger(
         tuple(value for _, value in sorted(events.items())),
         sectors,
         tuple(value for _, value in sorted(disclosures.items())),
-        tuple(sorted(issues)),
+        tuple(sorted(issues | decision_refs)),
         tuple(
             sorted(
                 fingerprints,

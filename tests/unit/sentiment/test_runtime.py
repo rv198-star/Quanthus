@@ -61,6 +61,41 @@ def test_public_and_actual_clocks_keep_late_input_out_of_0800():
     assert actual["rejected"] == [{"id": "unknown", "reason": "ACTUAL_RECEIPT_UNAVAILABLE"}]
 
 
+def test_unclassified_news_delegated_for_single_security_observation_is_retained():
+    at = "2026-03-23T07:30:00+08:00"
+    target = {"security_code": "300207", "venue": "XSHE"}
+    text = "控股股东补充质押部分股份。"
+    valid = {
+        **row("watch", at, received=at, kind="news", grade="attributed"),
+        "title": text,
+        "content": text,
+        "content_sha256": sha256_text(text),
+        "observation_target": target,
+    }
+
+    def first_card(payload, mode=ACTUAL):
+        return run(payload, v26(), mode)["stages"][1]["cards"][0]
+
+    shadow = {**package(valid), "use": "RAW_TRIAL_ONLY"}
+    card = first_card(shadow)
+    assert card["status"] == "OBSERVATION_NEWS"
+    assert card["observation_target"] == target
+    assert card["action"] == "READ_ONLY"
+    assert not {"request_sha256", "public_excerpt", "event_direction"} & card.keys()
+
+    assert first_card(package(valid))["status"] == "NO_EVENT_SHORT_CIRCUIT"
+    assert first_card(shadow, PUBLIC)["status"] == "NO_EVENT_SHORT_CIRCUIT"
+    invalid = {**valid, "observation_target": {**target, "security_code": "bad"}}
+    assert first_card({**package(invalid), "use": "RAW_TRIAL_ONLY"})["status"] == (
+        "NO_EVENT_SHORT_CIRCUIT"
+    )
+    low = {**valid, "grade": "unconfirmed"}
+    assert first_card({**package(low), "use": "RAW_TRIAL_ONLY"})["status"] == "UNCONFIRMED_LEAD"
+    price = "公司股价上涨2%，分析师看涨后市。"
+    market = {**valid, "title": price, "content": price, "content_sha256": sha256_text(price)}
+    assert first_card({**package(market), "use": "RAW_TRIAL_ONLY"})["status"] == "MARKET_BACKGROUND"
+
+
 def test_public_date_and_revision_late_window_and_low_confidence():
     target = package(
         row("date-bound", "2026-03-23", precision="DATE"),

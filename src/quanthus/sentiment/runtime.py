@@ -245,6 +245,18 @@ def _news_text(row: JsonRow) -> tuple[str, str]:
     return clean, title
 
 
+def _observation_target(row: JsonRow) -> dict[str, str] | None:
+    target = row.get("observation_target")
+    if not isinstance(target, dict):
+        return None
+    code, venue = target.get("security_code"), target.get("venue")
+    if not isinstance(code, str) or re.fullmatch(r"[0-9]{6}", code) is None:
+        return None
+    if not isinstance(venue, str) or venue not in ("XSHG", "XSHE", "BJSE"):
+        return None
+    return {"security_code": code, "venue": venue}
+
+
 def _news(
     row: JsonRow,
     known: tuple[str, ...],
@@ -550,6 +562,7 @@ def run(
     if lane is not None:
         model = lane.primary
     rows, rejected = _load_sources(package, mode)
+    observe_security_news = mode == ACTUAL and package.get("use") == "RAW_TRIAL_ONLY"
     stages: list[JsonRow] = []
     processed: set[tuple[str, str, str, str | None]] = set()
     fingerprints: list[Fingerprint] = []
@@ -593,6 +606,10 @@ def run(
                 )
                 result, candidate = _news(row, known, policy, replay, model, fingerprints, visible)
                 card.update(result, branch="Tree-2")
+                if observe_security_news and result["status"] == "NO_EVENT_SHORT_CIRCUIT":
+                    observed = _observation_target(row)
+                    if observed is not None:
+                        card.update(status="OBSERVATION_NEWS", observation_target=observed)
                 news.append((visible, row, grade, card))
                 if candidate is not None and lane is not None:
                     if lane.online is not None and (

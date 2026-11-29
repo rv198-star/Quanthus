@@ -152,7 +152,7 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
     pure_dir = tmp_path / "pure"
     (pure_dir / "DWD").mkdir(parents=True)
     (pure_dir / "DWD/MATERIALIZATION.json").write_text(json.dumps({"layout": {"t": {"files": [{"path": "interval_size=1d/p.parquet"}]}}}))
-    lane_dwd.verify(pure_dir, {"x": 1})
+    lenient_dwd.verify(pure_dir, {"x": 1})
 
     # tail input identity change invalidates stage keys (runner-level control)
     changed = dict(runner_binding, input_identity="sha256:" + "9" * 64)

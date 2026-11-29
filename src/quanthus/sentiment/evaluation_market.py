@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, localcontext
@@ -118,12 +118,21 @@ def _fact_fields(
     instrument: str,
     history: tuple[date, ...],
     result: date,
+    history_returns: Mapping[tuple[str, date], Decimal],
 ) -> dict[str, Any]:
     current = _excess(observed, instrument, history[-1], result)
-    recent = [
-        _excess(observed, instrument, left, right)
-        for left, right in zip(history[:-1], history[1:], strict=True)
-    ]
+    recent = []
+    for left, right in zip(history[:-1], history[1:], strict=True):
+        own = _return(observed, instrument, left, right)
+        if own is not None:
+            own = history_returns.get((instrument, right), own)
+        if instrument == BENCHMARK or own is None:
+            recent.append(own)
+            continue
+        broad = _return(observed, BENCHMARK, left, right)
+        recent.append(
+            None if broad is None else own - history_returns.get((BENCHMARK, right), broad)
+        )
     values = [number for number in recent if number is not None]
     score = None
     if current is not None and len(values) == 20:
@@ -151,8 +160,14 @@ def freeze_fact_cards(
     as_of: datetime,
     *,
     diagnostic: bool = True,
+    history_returns: Mapping[tuple[str, date], Decimal] | None = None,
 ) -> str:
-    """Build all nine cards from daily closes and an independent trading calendar."""
+    """Build fact cards using closes and optional qualified historical return fractions."""
+    if history_returns and (
+        not diagnostic or any(not value.is_finite() for value in history_returns.values())
+    ):
+        raise ValueError("EVALUATION_DIAGNOSTIC_HISTORY_RETURNS_INVALID")
+    supplied_history = history_returns or {}
     calendar = _calendar(sessions)
     days = sorted(set(signal_days))
     # An early 11-24 receipt belongs to that result session and uses 11-23 close.
@@ -177,7 +192,10 @@ def freeze_fact_cards(
             result = calendar[pos + 1]
             bounded = _visible(snapshot, as_of, result)
             history = calendar[max(0, pos - 20) : pos + 1]
-            cards = [_fact_fields(bounded, instrument, history, result) for instrument in OBJECTS]
+            cards = [
+                _fact_fields(bounded, instrument, history, result, supplied_history)
+                for instrument in OBJECTS
+            ]
             scores = [
                 abs(Decimal(card["volatility_score"]))
                 for card in cards
@@ -186,7 +204,7 @@ def freeze_fact_cards(
             for card in cards:
                 value = card["volatility_score"]
                 card["rank"] = None
-                if value is not None:
+                if value is not None and len(scores) >= 2:
                     score = abs(Decimal(value))
                     # Midranks keep the expected rank (n+1)/2 in tied groups.
                     card["rank"] = (

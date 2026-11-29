@@ -146,3 +146,33 @@ def test_late_t1_remains_unevaluated(tmp_path):
     assert all(c["direction"] is c["rank"] is None for c in data["days"][0]["cards"])
     with pytest.raises(ValueError, match="EVALUATION_SIGNAL_DAY_OUTSIDE_PARTITION"):
         freeze_fact_cards(path, (signal, result), [], (result,), datetime.now(timezone.utc))
+
+
+def test_diagnostic_history_override_and_single_object_rank(tmp_path):
+    signal, result = date(2026, 11, 25), date(2026, 11, 26)
+    history = tuple(signal - timedelta(days=i) for i in range(20, -1, -1))
+    calendar = (*history, result)
+    values = [
+        DailyClose(BENCHMARK, day, Decimal(100 + index), close_time(day))
+        for index, day in enumerate(calendar)
+    ]
+    regular, diagnostic = tmp_path / "regular.json", tmp_path / "diagnostic.json"
+    freeze_fact_cards(regular, calendar, values, (signal,), close_time(result))
+    freeze_fact_cards(
+        diagnostic,
+        calendar,
+        values,
+        (signal,),
+        close_time(result),
+        history_returns={
+            (BENCHMARK, history[2]): Decimal("0.2"),
+            (BENCHMARK, result): Decimal("-0.9"),
+        },
+    )
+    standard = json.loads(regular.read_bytes())["days"][0]["cards"][0]
+    alternative = json.loads(diagnostic.read_bytes())["days"][0]["cards"][0]
+    assert standard["return"] == alternative["return"]
+    assert standard["volatility_score"] != alternative["volatility_score"]
+    assert alternative["history_returns"] == 20
+    assert alternative["rank_candidate_count"] == 1
+    assert alternative["rank"] is None

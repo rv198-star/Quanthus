@@ -216,7 +216,18 @@ def merge_union_table(
         + "  (SELECT * FROM " + scan_h + " EXCEPT ALL SELECT * FROM " + scan_b + ")"
         + ") ORDER BY " + order_sql
     )
-    merged = connection.execute(union_sql).arrow().read_all()
+    raw = connection.execute(union_sql).arrow().read_all()
+    # duckdb renders timezone-aware timestamps in the session timezone on
+    # Arrow export (the production connection pins Asia/Shanghai).  The
+    # instant values are unchanged; only the tz metadata differs.  Casting
+    # the result back onto the physical input schema restores the warehouse
+    # canonical UTC spelling exactly - the native image schema gate compares
+    # types, and a session-rendered timezone is a semantic rewrite.
+    input_schema = pqmod.ParquetFile(sorted(predecessor_files)[0]).schema_arrow
+    try:
+        merged = raw.cast(input_schema)
+    except Exception as exc:
+        raise BoundedError("BASE26_REFERENCE_UNION_SCHEMA_CHANGED") from exc
     expected_rows = base_rows + hist_only
     if merged.num_rows != expected_rows:
         raise BoundedError("BASE26_REFERENCE_UNION_CENSUS_CHANGED")

@@ -229,3 +229,114 @@ def test_derived_limit_provider_rule_resolution_in_engine():
     # absent security-day stays fail-closed in strict mode
     missing = engine._limit_rule("600999", date(2026, 11, 19))
     assert missing["unavailable"] is True
+
+
+# ---------------------------------------------------------------------------
+# v3 real-ledger binding fixture matrix (synthetic parquet, v3 schema shape)
+# ---------------------------------------------------------------------------
+
+
+def _v3_row(code, exec_day, *, signal="2026-11-18", upper="3.87", lower="3.17",
+            reference="3.52", source="derived", limit_type="percent_board",
+            st="NORMAL_UNVERIFIED", board="SZ_main", mic="XSHE",
+            open_price="3.53", open_status="present"):
+    return {
+        "signal_date": signal,
+        "execution_date": exec_day,
+        "security_id": "security-" + code,
+        "listing_id": "listing-" + code,
+        "venue_id": "venue-x",
+        "listing_code": code,
+        "board_code": board,
+        "mic": mic,
+        "limit_source": source,
+        "limit_type": limit_type,
+        "upper_limit": upper,
+        "lower_limit": lower,
+        "reference_price": reference,
+        "reference_kind": "previous_close",
+        "reference_day": signal,
+        "st_status": st,
+        "ipo_window": False,
+        "ex_date": False,
+        "suspended": False,
+        "exec_open": open_price,
+        "open_price_status": open_status,
+        "native_upper": None,
+        "native_lower": None,
+        "native_present": False,
+        "reasons": None,
+        "bar_source": "market-daily-provider-syn",
+    }
+
+
+def _write_v3_parquet(tmp_path: Path, rows, *, drop_cols=()) -> Path:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    cols = [k for k in _v3_row("x", "2026-01-01") if k not in drop_cols]
+    data = {k: [r.get(k) for r in rows] for k in cols}
+    table = pa.table(data)
+    path = tmp_path / ("ledger-" + str(len(list(tmp_path.iterdir()))) + ".parquet")
+    pq.write_table(table, str(path))
+    return path
+
+
+def test_v3_ledger_loader_ratio_recovery_and_labels(tmp_path):
+    from quanthus.p12_replay.derived_limit_rules import load_v3_limit_ledger
+    rows = [
+        _v3_row("002671", "2026-11-19"),
+        _v3_row("600547", "2026-11-19", upper="11.55", lower="9.45",
+                reference="10.50", st="ST_VERIFIED", limit_type="percent_st",
+                board="SH_main", mic="XSHG"),
+    ]
+    path = _write_v3_parquet(tmp_path, rows)
+    art = load_v3_limit_ledger(path)
+    assert art["stats"]["priced"] == 2
+    assert art["stats"]["unpriced_skipped"] == 0
+    main = art["rows"][("002671", "2026-11-19")]
+    # (3.87-3.17)/(2*3.52) = 0.0994.. quantizes to the artifact's own 10% board ratio
+    assert main["limit_ratio"] == Decimal("0.10")
+    assert main["upper_limit_price"] == Decimal("3.87")
+    assert main["source"] == "derived"
+    assert main["derivation"]["limit_type"] == "percent_board"
+    assert main["derivation"]["open_price_status"] == "present"
+    assert main["derivation"]["ratio_recovery"].startswith("artifact")
+    st = art["rows"][("600547", "2026-11-19")]
+    # (11.55-9.45)/(2*10.5) = 0.10 base - quantized recovery is mechanical,
+    # the verbatim limit_type/st_status carry the actual rule identity
+    assert st["derivation"]["limit_type"] == "percent_st"
+    assert st["derivation"]["st_status"] == "ST_VERIFIED"
+    # provider interface identical across artifact families
+    provider = limit_rule_provider_from_artifact(art)
+    rule = provider("002671", date(2026, 11, 19))
+    assert rule["source"] == "derived"
+    assert "regime_version" not in rule  # absent labels never stringified
+    assert provider("002671", date(2026, 11, 20)) is None
+
+
+def test_v3_ledger_loader_fail_closed_matrix(tmp_path):
+    from quanthus.p12_replay.derived_limit_rules import load_v3_limit_ledger
+    # missing required column refuses at load
+    bad = _write_v3_parquet(tmp_path, [_v3_row("002671", "2026-11-19")], drop_cols=("limit_source",))
+    with pytest.raises(ValueError, match="lacks required columns"):
+        load_v3_limit_ledger(bad)
+    # duplicate key refuses
+    dup = _write_v3_parquet(tmp_path, [
+        _v3_row("002671", "2026-11-19"),
+        _v3_row("002671", "2026-11-19"),
+    ])
+    with pytest.raises(ValueError, match="duplicates"):
+        load_v3_limit_ledger(dup)
+    # unknown source literal refuses
+    badsrc = _write_v3_parquet(tmp_path, [_v3_row("002671", "2026-11-19", source="guessed")])
+    with pytest.raises(ValueError, match="native"):
+        load_v3_limit_ledger(badsrc)
+    # unpriced rows skip counted, never recomputed
+    unpriced = _write_v3_parquet(tmp_path, [
+        _v3_row("002671", "2026-11-19"),
+        _v3_row("600001", "2026-11-19", upper=None, lower=None, reference=None),
+    ])
+    art = load_v3_limit_ledger(unpriced)
+    assert art["stats"]["priced"] == 1
+    assert art["stats"]["unpriced_skipped"] == 1
+    assert ("600001", "2026-11-19") not in art["rows"]

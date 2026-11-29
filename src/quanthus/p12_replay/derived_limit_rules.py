@@ -120,16 +120,19 @@ def limit_rule_provider_from_artifact(artifact: Mapping[str, Any]):
         row = rows.get((str(code), day))
         if row is None:
             return None
-        return {
+        out = {
             "limit_ratio": row["limit_ratio"],
             "reference_price": row["reference_price"],
             "upper_limit_price": row["upper_limit_price"],
             "lower_limit_price": row["lower_limit_price"],
             "source": row["source"],
             "derivation": row.get("derivation") or {},
-            "regime_version": row.get("regime_version"),
-            "st_state": row.get("st_state"),
         }
+        # absent optional labels stay absent - never the string 'None'
+        for opt in ("regime_version", "st_state"):
+            if row.get(opt) is not None:
+                out[opt] = row.get(opt)
+        return out
 
     return provide
 
@@ -159,3 +162,126 @@ def derive_limit_row_fallback(
     upper = (close * (1 + ratio)).quantize(tick)
     lower = (close * (1 - ratio)).quantize(tick)
     return {"upper": upper, "lower": lower, "ratio": ratio}
+
+
+# --- P10 v3 real-ledger binding (round launch-wiring-dev1-r1, supplemental
+# input: the accepted v3 parquet artifact limits-ledger-v3.parquet sha256
+# c96e0ab9 / key-days 0ebf13e2).  The v3 ledger is the REAL carrier for the
+# same rows the JSON draft describes; this loader binds it through the same
+# provider interface with named mechanical mappings:
+#
+#   limit_ratio      <- recovered from (upper - lower) / (2 * reference),
+#                       quantized to 0.01 half-up.  The ledger carries rounded
+#                       final prices and no explicit ratio; the recovery is
+#                       arithmetic re-expression of the artifact's own values,
+#                       NEVER a new derivation of prices.  Rows whose inputs
+#                       cannot honestly recover (missing prices/reference) are
+#                       skipped with the count recorded - never recomputed.
+#   source           <- limit_source verbatim (native|derived).
+#   reference_price  <- reference_price verbatim; reference_kind/reference_day/
+#                       st_status/ipo_window/board/mic/bar_source and the
+#                       native flags ride the derivation evidence verbatim.
+#   exec_open / open_price_status are PROVENANCE ONLY - the engine consumes
+#   the execution open from the same-version warehouse bar rows, never from
+#   this ledger.
+#
+# Keys are (listing_code, execution_date) - the fill session.  Unknown
+# (unpriced) rows are absent from the artifact v3 by construction and absent
+# rows here resolve None, so the engine strict path refuses fail-closed.
+
+V3_LEDGER_FAMILY = "p10.724.simulated-limits-ledger.v3"
+
+
+def load_v3_limit_ledger(path) -> dict:
+    """Strict-load the P10 v3 parquet limit ledger into the provider interface.
+
+    Returns {"schema_version", "rows": {(code, execution_day): row},
+    "artifact_sha256", "stats"}.  Structural defects fail closed at load
+    time; rows that cannot honestly compose a numeric rule are skipped and
+    counted, never silently reinterpreted.
+    """
+    import hashlib
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError("v3 limit ledger file does not exist: " + str(path))
+    try:
+        import pyarrow.parquet as pq
+    except ModuleNotFoundError as exc:
+        raise ValueError("pyarrow is required to read the v3 parquet ledger") from exc
+    table = pq.read_table(str(path))
+    required = {
+        "signal_date", "execution_date", "listing_code", "board_code", "mic",
+        "limit_source", "limit_type", "upper_limit", "lower_limit",
+        "reference_price", "reference_kind", "reference_day", "st_status",
+        "ipo_window", "suspended", "exec_open", "open_price_status",
+        "native_present", "bar_source", "security_id", "listing_id", "venue_id",
+    }
+    missing_cols = sorted(required - set(table.column_names))
+    if missing_cols:
+        raise ValueError(
+            "v3 limit ledger lacks required columns: " + ",".join(missing_cols)
+        )
+    columns = {name: table.column(name).to_pylist() for name in table.column_names}
+    rows: dict = {}
+    stats = {"ledger_rows": table.num_rows, "unpriced_skipped": 0,
+             "duplicate_rejected": 0, "priced": 0}
+    for i in range(table.num_rows):
+        label = "v3.rows[%d]" % i
+        rec = {name: columns[name][i] for name in columns}
+        code = str(rec.get("listing_code") or "")
+        day = _day(rec.get("execution_date"))
+        if not code or day is None:
+            raise ValueError(label + " lacks listing_code/execution_date")
+        upper = _money(rec.get("upper_limit"))
+        lower = _money(rec.get("lower_limit"))
+        reference = _money(rec.get("reference_price"))
+        if upper is None or lower is None or reference is None or reference == 0:
+            stats["unpriced_skipped"] += 1
+            continue
+        ratio = (upper - lower) / (2 * reference)
+        ratio = ratio.quantize(Decimal("0.01"))
+        source = str(rec.get("limit_source") or "")
+        if source not in ("native", "derived"):
+            raise ValueError(label + " limit_source " + repr(source) + " is not native|derived")
+        key = (code, day)
+        if key in rows:
+            raise ValueError(label + " duplicates " + str(key))
+        derivation = {
+            "limit_type": str(rec.get("limit_type") or ""),
+            "reference_kind": str(rec.get("reference_kind") or ""),
+            "reference_day": str(rec.get("reference_day") or ""),
+            "st_status": str(rec.get("st_status") or ""),
+            "ipo_window": bool(rec.get("ipo_window")),
+            "ex_date": bool(rec.get("ex_date")),
+            "suspended": bool(rec.get("suspended")),
+            "board_code": str(rec.get("board_code") or ""),
+            "mic": str(rec.get("mic") or ""),
+            "bar_source": str(rec.get("bar_source") or ""),
+            "native_present": bool(rec.get("native_present")),
+            "ratio_recovery": "artifact (upper-lower)/(2*reference) quantized 0.01",
+            "exec_open": (
+                str(rec.get("exec_open")) if rec.get("exec_open") is not None else None
+            ),
+            "open_price_status": str(rec.get("open_price_status") or ""),
+        }
+        rows[key] = {
+            "security_code": code,
+            "security_id": str(rec.get("security_id") or ""),
+            "listing_id": str(rec.get("listing_id") or ""),
+            "venue_id": str(rec.get("venue_id") or ""),
+            "signal_date": _day(rec.get("signal_date")),
+            "session_date": day,
+            "upper_limit_price": upper,
+            "lower_limit_price": lower,
+            "reference_price": reference,
+            "limit_ratio": ratio,
+            "source": source,
+            "derivation": derivation,
+        }
+        stats["priced"] += 1
+    return {
+        "schema_version": V3_LEDGER_FAMILY,
+        "rows": rows,
+        "artifact_sha256": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
+        "stats": stats,
+    }

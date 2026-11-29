@@ -1416,6 +1416,16 @@ class ReplayEngine:
                     "fill_price": str(fill_price),
                     "session_open": str(bar.open),
                     "fill_basis": match.basis,
+                    "limit_rule_source": rule["source"],
+                    "limit_rule_reference": (
+                        str(rule["reference"]) if rule["reference"] is not None else None
+                    ),
+                    "limit_rule_upper": (
+                        str(rule["upper_limit_price"]) if rule.get("upper_limit_price") is not None else None
+                    ),
+                    "limit_rule_derivation": (
+                        rule.get("derivation") if isinstance(rule.get("derivation"), dict) else None
+                    ),
                     # The written day-touch assumption: a limit_touch fill
                     # rests on the daily-bar touch; the compressed step
                     # stamps the fill at the session-open clock and flags
@@ -1680,6 +1690,16 @@ class ReplayEngine:
             "fill_price": str(fill_price),
             "session_open": str(bar.open),
             "fill_basis": match.basis,
+            "limit_rule_source": rule["source"],
+            "limit_rule_reference": (
+                str(rule["reference"]) if rule["reference"] is not None else None
+            ),
+            "limit_rule_upper": (
+                str(rule["upper_limit_price"]) if rule.get("upper_limit_price") is not None else None
+            ),
+            "limit_rule_derivation": (
+                rule.get("derivation") if isinstance(rule.get("derivation"), dict) else None
+            ),
             # Written day-touch assumption fields (see the settle path).
             "touch_assumption": match.touch_assumption,
             "intraday_timing_unknowable": match.touch_assumption,

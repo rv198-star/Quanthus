@@ -1288,6 +1288,27 @@ def compose_v2_coverage_input(
                         day = ""
                     if day and "source_publication_date" not in mapped:
                         mapped["source_publication_date"] = day
+                # v3 terms-fixed shape: the event's consumption terms ride a
+                # JSON-encoded string labeled 'b10 fields verbatim'.  The
+                # consumption layer reads typed keys at the event level
+                # (_event_terms_match), so the string is unpacked verbatim
+                # onto event-level keys it does not already carry - never
+                # recomputed.  An unparseable terms string on a verified
+                # event is a corrupt input and fails closed.
+                raw_terms = event.get("terms")
+                if isinstance(raw_terms, str) and raw_terms.strip():
+                    try:
+                        unpacked = json.loads(raw_terms)
+                    except json.JSONDecodeError as exc:
+                        _fail(
+                            label + " event terms string is not parseable JSON: "
+                            + str(exc) + " - the verbatim consumption terms "
+                            "cannot be unpacked honestly",
+                        )
+                    if isinstance(unpacked, Mapping):
+                        for tkey, tvalue in unpacked.items():
+                            if tkey not in mapped:
+                                mapped[tkey] = tvalue
                 events_out.append(mapped)
             win_doc: dict = {
                 "event_state": state,

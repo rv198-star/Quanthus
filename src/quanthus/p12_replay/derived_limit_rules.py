@@ -74,6 +74,11 @@ def load_derived_limit_rules(path) -> dict:
             raise ValueError(label + " lacks final limit prices")
         if ratio is None:
             raise ValueError(label + " lacks the effective limit_ratio")
+        if reference is None:
+            # The reference IS the amplitude contract the matcher consumes;
+            # an absent or unparseable one would silently fall back to the
+            # bar-derived close - fail closed instead.
+            raise ValueError(label + " lacks the reference_price the ratio applied to")
         source = str(item.get("source") or "")
         if source not in ("native", "derived"):
             raise ValueError(label + " source must be native|derived")

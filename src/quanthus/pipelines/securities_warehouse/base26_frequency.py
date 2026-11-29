@@ -793,6 +793,160 @@ def materialize_lane_ods(
     return record
 
 
+# --- release-set assembly over real lane products --------------------------------
+
+
+def lane_product_manifest(
+    record: dict[str, Any],
+    *,
+    frequency: str,
+    layer: str,
+    through_date: str,
+    lineage: dict[str, str],
+    member_root: Path,
+) -> dict[str, Any]:
+    """Derive the product manifest for one real lane output.
+
+    Members are taken from the lane output's own materialization record: DWD
+    lane payload files, ODS lane physical members.  Every member must exist on
+    disk with matching bytes before the manifest is admitted - a product
+    manifest is never signed over absent or changed content.  Lineage keys are
+    the shared build receipt identity (build_identity), the period admission
+    identity (period_identity) and the VerifiedInputs frozen identity; the
+    cross-frequency equality contract then honestly states that the four
+    products came out of one shared job closure.
+    """
+    if frequency not in FREQUENCY_VALUES or layer not in LAYER_VALUES:
+        raise BoundedError("BASE26_PRODUCT_SCOPE_INVALID")
+    if not isinstance(lineage, dict) or set(lineage) != {"build_identity", "period_identity", "frozen_input_identity"}:
+        raise BoundedError("BASE26_PRODUCT_LINEAGE_INVALID")
+    members = []
+    if layer == "DWD":
+        for table, entry in sorted((record.get("layout") or {}).items()):
+            for item in entry.get("files", []):
+                members.append({"path": item["path"], "sha256": item["sha256"], "size_bytes": item["size_bytes"]})
+    else:
+        for item in record.get("physical_members", []):
+            members.append({"path": item["path"], "sha256": item["sha256"], "size_bytes": item["size_bytes"]})
+    if not members:
+        raise BoundedError("BASE26_PRODUCT_MEMBERS_REQUIRED")
+    root = Path(member_root)
+    for row in members:
+        path = member(root, row["path"])
+        if not path.is_file():
+            raise BoundedError("BASE26_MEMBER_MISSING")
+        if file_sha(path) != row["sha256"] or path.stat().st_size != row["size_bytes"]:
+            raise BoundedError("BASE26_MEMBER_BYTES_CHANGED")
+    descriptor = {
+        "product_id": "base-2.6/" + frequency + "/" + layer,
+        "frequency": frequency,
+        "layer": layer,
+        "through_date": through_date,
+        "members": sorted(members, key=lambda r: r["path"]),
+        "lineage": lineage,
+    }
+    descriptor["content_digest"] = identity({k: v for k, v in descriptor.items()})
+    validate_product_manifest(descriptor)
+    return descriptor
+
+
+def closure_manifest_from_dependencies(
+    *,
+    closure_id: str,
+    selections: list[dict[str, Any]],
+    declared_dependents: list[str],
+) -> dict[str, Any]:
+    """Assemble one shared closure manifest from lane reference dependencies.
+
+    The two lane projections must agree exactly on every shared member -
+    shared bytes exist once per release-set, and a disagreement between lanes
+    about a shared member's identity is a contradiction, never a merge.
+    """
+    # Classification classes are member-level; closure ids are the phase-A
+    # release-set object names.  The mapping is fixed and total.
+    class_for_closure = {
+        "common_reference_closure": "shared_reference",
+        "shared_companion_closure": "other_domain_companion",
+    }
+    if closure_id not in CLOSURE_KINDS:
+        raise BoundedError("BASE26_CLOSURE_INVALID")
+    member_class = class_for_closure[closure_id]
+    merged: dict[str, dict[str, Any]] = {}
+    for selection in selections:
+        if selection.get("kind") != ODS_PROJECTION_KIND:
+            raise BoundedError("BASE26_ODS_PROJECTION_INVALID")
+        for row in selection["reference_dependencies"]:
+            if row["classification"] != member_class:
+                continue
+            existing = merged.get(row["path"])
+            if existing is not None and (existing["sha256"] != row["sha256"] or existing["size_bytes"] != row["size_bytes"]):
+                raise BoundedError("BASE26_CLOSURE_MEMBER_CONFLICT_BETWEEN_LANES")
+            merged[row["path"]] = {
+                "path": row["path"],
+                "sha256": row["sha256"],
+                "size_bytes": row["size_bytes"],
+            }
+    if not merged:
+        raise BoundedError("BASE26_CLOSURE_MEMBERS_REQUIRED")
+    manifest = {
+        "closure_id": closure_id,
+        "members": [merged[p] for p in sorted(merged)],
+        "declared_dependents": sorted(declared_dependents),
+    }
+    manifest["content_digest"] = identity(dict(manifest))
+    validate_closure_manifest(manifest)
+    return manifest
+
+
+def materialize_closure_tree(
+    *,
+    closure: dict[str, Any],
+    member_sources: dict[str, Path],
+    output: Path,
+) -> dict[str, Any]:
+    """Copy shared closure members once into the release-set closure tree.
+
+    member_sources maps member path -> authoritative source file (frozen input
+    or lane archive).  Output layout uses the shared member path verbatim, so
+    a lane recovery manifest path resolves identically inside the closure tree.
+    """
+    validate_closure_manifest(closure)
+    output = Path(output)
+    if output.exists():
+        raise BoundedError("BASE26_CLOSURE_OUTPUT_EXISTS_PRESERVED")
+    output.mkdir(parents=True)
+    import shutil
+    copied = []
+    for row in closure["members"]:
+        source = member_sources.get(row["path"])
+        if source is None or not Path(source).is_file():
+            raise BoundedError("BASE26_CLOSURE_SOURCE_MEMBER_MISSING")
+        source = Path(source)
+        if file_sha(source) != row["sha256"] or source.stat().st_size != row["size_bytes"]:
+            raise BoundedError("BASE26_CLOSURE_SOURCE_BYTES_CHANGED")
+        target = member(output, row["path"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        if file_sha(target) != row["sha256"]:
+            raise BoundedError("BASE26_MEMBER_BYTES_CHANGED")
+        copied.append(row["path"])
+    descriptor = dict(closure)
+    descriptor["materialized_members"] = len(copied)
+    return descriptor
+
+
+def release_product_lineage(job_execution_identity: str, period_admission_identity: str, frozen_input_identity: str) -> dict[str, str]:
+    """The honest shared lineage for products of one job closure."""
+    _sha256_literal(job_execution_identity, "PRODUCT_BUILD_IDENTITY_INVALID")
+    _sha256_literal(period_admission_identity, "PRODUCT_PERIOD_IDENTITY_INVALID")
+    _sha256_literal(frozen_input_identity, "PRODUCT_FROZEN_IDENTITY_INVALID")
+    return {
+        "build_identity": job_execution_identity,
+        "period_identity": period_admission_identity,
+        "frozen_input_identity": frozen_input_identity,
+    }
+
+
 # --- lane materialization wiring -------------------------------------------------
 
 

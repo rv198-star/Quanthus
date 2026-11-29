@@ -599,3 +599,113 @@ def test_lane_ods_selection_recovery_and_negatives(tmp_path):
     assert "evidence/frozen-inputs.json" not in paths_physical
     assert "members/intra/native5m/payload/minute/part.parquet" not in paths_physical
 
+
+
+def test_release_set_assembly_from_real_lane_products(tmp_path):
+    """R4: product manifests derive from real lane outputs; closures assemble
+    from lane reference dependencies with cross-lane agreement enforced; the
+    release document passes declaration validation and physical byte admission."""
+    import json as _json
+    import shutil
+    from quanthus.pipelines.securities_warehouse.base26_frequency import (
+        assemble_release_set,
+        closure_manifest_from_dependencies,
+        lane_ods_member_selection,
+        lane_product_manifest,
+        materialize_closure_tree,
+        release_product_lineage,
+        validate_release_set,
+        verify_release_set_members,
+    )
+    from quanthus.pipelines.securities_warehouse.base_build_inputs import identity
+    rows, doc = _ods_members(tmp_path)
+    members = [{"path": r["path"], "sha256": r["sha256"], "size_bytes": r["size_bytes"]} for r in rows]
+    sel1 = lane_ods_member_selection(members, doc, "1d")
+    # a symmetric 5m selection over the same closure (fixture carries one 5m member)
+    sel5 = lane_ods_member_selection(members, doc, "5m")
+    lineage = release_product_lineage(SHA, SHA, SHA)
+
+    # synthesize lane product trees on disk (physical members only)
+    def make_product(freq, selection):
+        root = tmp_path / ("product-" + freq)
+        for row in selection["physical_members"]:
+            target = root / row["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(tmp_path / "archive" / row["path"], target)
+        return root
+
+    root1 = make_product("1d", sel1)
+    root5 = make_product("5m", sel5)
+    products = []
+    for freq, selection, root in (("1d", sel1, root1), ("5m", sel5, root5)):
+        for layer in ("ODS", "DWD"):
+            record = {"physical_members": selection["physical_members"]} if layer == "ODS" else {
+                "layout": {"t": {"files": selection["physical_members"]}}
+            }
+            manifest = lane_product_manifest(
+                record, frequency=freq, layer=layer, through_date="2026-11-30",
+                lineage=lineage, member_root=root,
+            )
+            products.append(manifest)
+
+    closures = []
+    for closure_id, dep_class in (("common_reference_closure", "shared_reference"), ("shared_companion_closure", "other_domain_companion")):
+        closures.append(closure_manifest_from_dependencies(
+            closure_id=closure_id, selections=[sel1, sel5],
+            declared_dependents=["base-2.6/1d/ODS", "base-2.6/5m/ODS"],
+        ))
+    # closure trees materialize once per release-set from authoritative sources
+    closure_roots = {}
+    for closure in closures:
+        out = tmp_path / ("closure-" + closure["closure_id"])
+        sources = {}
+        for row in closure["members"]:
+            sources[row["path"]] = tmp_path / "archive" / row["path"]
+        materialize_closure_tree(closure=closure, member_sources=sources, output=out)
+        closure_roots[closure["closure_id"]] = out
+
+    release = assemble_release_set(products=products, closures=closures, release_id="base-2.6-fixture-r4")
+    validate_release_set(release)
+    roots = {}
+    for p in products:
+        roots[p["product_id"]] = root1 if p["frequency"] == "1d" else root5
+    for closure in closures:
+        roots[closure["closure_id"]] = closure_roots[closure["closure_id"]]
+    result = verify_release_set_members(release, roots)
+    assert result["members_verified"] >= 8
+
+    # negative: dropping the opposite frequency product root fails admission closed
+    broken = dict(roots)
+    del broken["base-2.6/5m/ODS"]
+    with pytest.raises(BoundedError, match="BASE26_RELEASE_PRODUCT_ROOT_MISSING"):
+        verify_release_set_members(release, broken)
+
+    # negative: forged schema-valid digest passes declaration validation but
+    # fails physical admission
+    forged = _json.loads(_json.dumps(release))
+    forged.pop("identity", None)
+    forged["closures"] = [dict(c) for c in forged["closures"]]
+    forged["closures"][0] = dict(forged["closures"][0], members=[dict(m) for m in forged["closures"][0]["members"]])
+    forged["closures"][0]["members"][0] = dict(forged["closures"][0]["members"][0], sha256="sha256:" + "9" * 64)
+    canon = {
+        "kind": forged["kind"], "release_id": forged["release_id"],
+        "products": sorted(forged["products"], key=lambda p: p["product_id"]),
+        "closures": sorted(forged["closures"], key=lambda c: c["closure_id"]),
+        "compatibility": forged["compatibility"],
+    }
+    canon["identity"] = identity(canon)
+    validate_release_set(canon)  # declaration layer admits the forged digest
+    with pytest.raises(BoundedError, match="BASE26_MEMBER_BYTES_CHANGED"):
+        verify_release_set_members(canon, roots)
+
+    # negative: cross-lane disagreement on a shared member is a contradiction
+    sel5_bad = _json.loads(_json.dumps(sel5))
+    sel5_bad["reference_dependencies"] = [dict(r) for r in sel5_bad["reference_dependencies"]]
+    if sel5_bad["reference_dependencies"]:
+        sel5_bad["reference_dependencies"][0] = dict(sel5_bad["reference_dependencies"][0], size_bytes=sel5_bad["reference_dependencies"][0]["size_bytes"] + 1)
+        with pytest.raises(BoundedError, match="BASE26_CLOSURE_MEMBER_CONFLICT_BETWEEN_LANES"):
+            closure_manifest_from_dependencies(
+                closure_id="common_reference_closure", selections=[sel1, sel5_bad],
+                declared_dependents=["base-2.6/1d/ODS"],
+            )
+

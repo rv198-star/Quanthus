@@ -208,6 +208,7 @@ def test_late_market_values_wait_for_market_window_and_do_not_form_price_shape()
     (
         "disagrees",
         "horizon",
+        "review_confidence",
         "bars_available",
         "precision",
         "release_hour",
@@ -215,13 +216,15 @@ def test_late_market_values_wait_for_market_window_and_do_not_form_price_shape()
         "price_status",
     ),
     [
-        (False, 2, True, "EXACT", "22", "ACCEPTED", None),
-        (True, 2, True, "EXACT", "22", "EVENT_CONTESTED_BY_MODELS", "EVENT_NOT_QUALIFIED"),
-        (False, 1, True, "EXACT", "22", "MODEL_LOW_CONFIDENCE", "EVENT_NOT_QUALIFIED"),
-        (False, 2, False, "EXACT", "22", "ACCEPTED", "ANCHOR_UNAVAILABLE"),
-        (False, 2, True, "MINUTE", "22", "ACCEPTED", None),
-        (False, 2, True, "HOUR", "21", "ACCEPTED", None),
-        (False, 2, True, "HOUR", "22", "ACCEPTED", "ANCHOR_UNAVAILABLE"),
+        (False, 2, "0.95", True, "EXACT", "22", "ACCEPTED", None),
+        (False, 2, "0.65", True, "EXACT", "22", "ACCEPTED", None),
+        (False, 2, "0.55", True, "EXACT", "22", "MODEL_LOW_CONFIDENCE", "EVENT_NOT_QUALIFIED"),
+        (True, 2, "0.95", True, "EXACT", "22", "EVENT_CONTESTED_BY_MODELS", "EVENT_NOT_QUALIFIED"),
+        (False, 1, "0.95", True, "EXACT", "22", "MODEL_LOW_CONFIDENCE", "EVENT_NOT_QUALIFIED"),
+        (False, 2, "0.95", False, "EXACT", "22", "ACCEPTED", "ANCHOR_UNAVAILABLE"),
+        (False, 2, "0.95", True, "MINUTE", "22", "ACCEPTED", None),
+        (False, 2, "0.95", True, "HOUR", "21", "ACCEPTED", None),
+        (False, 2, "0.95", True, "HOUR", "22", "ACCEPTED", "ANCHOR_UNAVAILABLE"),
     ],
 )
 def test_shadow_price_uses_dag_event_verdict_and_publication_clock(
@@ -235,6 +238,7 @@ def test_shadow_price_uses_dag_event_verdict_and_publication_clock(
     confirmation,
     disagrees,
     horizon,
+    review_confidence,
     bars_available,
     precision,
     release_hour,
@@ -251,7 +255,7 @@ def test_shadow_price_uses_dag_event_verdict_and_publication_clock(
                 Decimal("0.75"),
                 "OFFICIAL_CONFIRMED",
                 opposite_side if review and disagrees else primary_side,
-                Decimal("0.95" if review else "0.55"),
+                Decimal(review_confidence if review else "0.55"),
                 horizon,
                 "review" if review else "initial",
             )

@@ -787,6 +787,8 @@ def _event(
                 or one.choice != two.choice
             ):
                 status = "EVENT_CONTESTED_BY_MODELS"
+            elif two.confidence < t("model_confidence"):
+                status = "MODEL_LOW_CONFIDENCE"
     elif one.confidence < t("model_confidence"):
         status = "MODEL_LOW_CONFIDENCE"
     direction = one.direction if len(clusters) == 1 else "CHAIN_SPLIT"

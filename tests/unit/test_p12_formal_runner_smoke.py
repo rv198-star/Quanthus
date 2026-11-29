@@ -662,19 +662,20 @@ def _empty_gate_config(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_positive_entry_scan_qualifies_but_price_bound_gap_excludes(tmp_path):
-    """Positive input case (trend shape, same as the E1 integration fixture):
-    the scan qualifies the security and the entry pipeline runs end to end.
-    The production H1 envelope carries no price_bound (the #749 identity
-    projection writes None and the P10 Base schema has no such column), so
-    every scan-qualified candidate is excluded with the NAMED
-    feature_projection_invalid / price_bound reason inside the signed closure
-    - the chain does not fabricate a bound and does not crash.  This is the
-    honest production-shape evidence: a publishable ENTRY under the present
-    input contract is structurally unreachable until a qualified price_bound
-    member exists; the gap is registered in the delivery, not masked.  The
-    publishable ENTRY mechanics themselves are already proven by the E1
-    integration test on its fixture envelope (test_p11_e1_integration).
+def test_positive_entry_scan_qualifies_and_derived_price_bound_admits(tmp_path):
+    """Positive input case (trend shape, same as the E1 integration fixture).
+
+    BEFORE (pre launch-wiring-dev1-r1): the production H1 envelope carried no
+    price_bound anywhere, so every scan-qualified candidate was excluded with
+    the named feature_projection_invalid/price_bound reason - a publishable
+    ENTRY was structurally unreachable.  AFTER: the P11 launch ruling derives
+    the cap at the feature-projection assembly from the same-batch T-session
+    unadjusted close (floor to the 0.01 tick, assigned before the expert
+    path), so the qualified scan reaches a real publishable ENTRY plan whose
+    decision carries the PRICE_BOUND_BASIS provenance explanation; a security
+    whose T close cannot honestly derive (missing/non-finite/below one tick)
+    still keeps the original named exclusion - covered by the negative
+    families of the round acceptance driver.
     """
     result = run_formal_day(tmp_path, trend=True)
     receipt = result["receipt"]
@@ -690,20 +691,18 @@ def test_positive_entry_scan_qualifies_but_price_bound_gap_excludes(tmp_path):
         if row.get("reason") == "feature_projection_invalid"
         and "price_bound" in str(row.get("member_or_field"))
     ]
-    assert price_bound_exclusions, (
-        "the scan-qualified candidate must be named with the price_bound "
-        "input-contract gap inside the closure: " + json.dumps(exclusions)[:400]
+    assert not price_bound_exclusions, (
+        "with the T-close derived cap the scan-qualified candidate must NOT "
+        "be price_bound-excluded any more: " + json.dumps(exclusions)[:400]
     )
-    # The event scan itself DID produce the transition (the trend shape
-    # works end to end): gates report the satisfied event scan.
     history_receipts = p11_closure.get("history_receipts") or []
     assert any(
         (row.get("gates") or {}).get("events", {}).get("status") == "satisfied"
         for row in history_receipts
     ), "the trend fixture must qualify the event scan"
     assert package["decision_count"] == 1
-    assert package["admission_disposition"] == "empty_advice"
-
+    assert package["admission_disposition"] == "publishable"
+    assert package["entry_plan_count"] == 1
 
 # ---------------------------------------------------------------------------
 # CLI admission wiring (real CLI entry, negative controls)

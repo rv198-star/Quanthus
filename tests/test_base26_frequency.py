@@ -328,3 +328,119 @@ def test_binding_dependencies_fails_closed_on_malformed_resolution():
     }
     with pytest.raises(BoundedError, match="BASE26_CLOSURE_SET_INCOMPLETE"):
         binding_dependencies(resolution, "1d")
+
+
+def test_release_rejects_cross_frequency_frozen_input_mismatch():
+    products = [_product(f, l) for f in ("1d", "5m") for l in ("ODS", "DWD")]
+    # 5m lane built from a different frozen input closure: must be rejected
+    for p in products:
+        if p["frequency"] == "5m":
+            p["lineage"] = dict(p["lineage"], frozen_input_identity="sha256:" + "e" * 64)
+    with pytest.raises(BoundedError, match="BASE26_RELEASE_FROZEN_INPUT_MISMATCH"):
+        assemble_release_set(products=products, closures=_closures(), release_id="x")
+
+
+def test_frequency_members_rejects_missing_interval_column_by_default(tmp_path):
+    member_rel = "payload/dwd_security_bar/part.parquet"
+    target = tmp_path / member_rel
+    _write_parquet(target, [{"security_id": "s1"}])
+    digest = "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest()
+    manifest = {
+        "product_id": "base-2.6/1d/DWD", "frequency": "1d", "layer": "DWD",
+        "content_digest": SHA, "through_date": "2026-11-30",
+        "members": [{"path": member_rel, "sha256": digest, "size_bytes": target.stat().st_size}],
+        "lineage": dict(LINEAGE),
+    }
+    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_INTERVAL_COLUMN_MISSING"):
+        validate_frequency_members(tmp_path, manifest, "1d")
+    # explicitly bound upstream validator admits schema-absent members with record
+    out = validate_frequency_members(tmp_path, manifest, "1d", schema_absent_validator="dwd_security_bar-table-validator-v1")
+    assert out["members_schema_absent"] == 1
+    assert out["skipped"][0]["upstream_validator"] == "dwd_security_bar-table-validator-v1"
+
+
+def test_frequency_members_rejects_vacuous_scan_when_required(tmp_path):
+    member_rel = "docs/manifest-like.parquet"
+    target = tmp_path / member_rel
+    _write_parquet(target, [{"note": "no interval here"}])
+    digest = "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest()
+    manifest = {
+        "product_id": "base-2.6/1d/DWD", "frequency": "1d", "layer": "DWD",
+        "content_digest": SHA, "through_date": "2026-11-30",
+        "members": [{"path": member_rel, "sha256": digest, "size_bytes": target.stat().st_size}],
+        "lineage": dict(LINEAGE),
+    }
+    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_INTERVAL_COLUMN_MISSING"):
+        validate_frequency_members(tmp_path, manifest, "1d", require_interval_members=True)
+    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_ADMISSION_VACUOUS"):
+        validate_frequency_members(tmp_path, manifest, "1d", require_interval_members=True, schema_absent_validator="upstream-x")
+
+
+def test_lane_materialization_wiring_adds_scope_and_foreign_member_guard(tmp_path):
+    from quanthus.pipelines.securities_warehouse.base26_frequency import frequency_materialization_stages
+    from quanthus.pipelines.securities_warehouse.base_build_stages import Stage
+
+    sel = _selection(["2026-11-02"], [], through="2026-11-02")
+    view = frequency_view(sel, "1d", verified_input_identity=FROZEN_ID)
+
+    def build(output, dependencies):
+        dwd = output / "DWD"
+        dwd.mkdir(parents=True)
+        import json as _json
+        (dwd / "MATERIALIZATION.json").write_text(_json.dumps({"layout": {}}))
+        return {"x": 1}
+
+    def verify(output, result):
+        return None
+
+    stages = [Stage("dwd", ("ods",), build, verify, configuration={"a": 1})]
+    wired = frequency_materialization_stages(stages, "1d", view=view)
+    assert wired[0].configuration["frequency_scope"]["frequency"] == "1d"
+    assert wired[0].configuration["a"] == 1
+    # non-lane stages are passed through untouched
+    shared = Stage("windows", ("period",), build, verify)
+    assert frequency_materialization_stages([shared], "1d", view=view)[0] is shared
+
+
+def test_lane_verify_rejects_foreign_interval_member_in_output(tmp_path):
+    import json as _json
+    from quanthus.pipelines.securities_warehouse.base26_frequency import frequency_materialization_stages
+    from quanthus.pipelines.securities_warehouse.base_build_stages import Stage
+
+    sel = _selection(["2026-11-02"], [], through="2026-11-02")
+    view = frequency_view(sel, "1d", verified_input_identity=FROZEN_ID)
+
+    def build(output, dependencies):
+        return {"x": 1}
+
+    def verify(output, result):
+        return None
+
+    stages = [Stage("dwd", ("ods",), build, verify)]
+    wired = frequency_materialization_stages(stages, "1d", view=view)
+    out = tmp_path / "lane-out"
+    dwd = out / "DWD"
+    dwd.mkdir(parents=True)
+    (dwd / "MATERIALIZATION.json").write_text(_json.dumps({
+        "layout": {"dwd_security_bar": {"files": [{"path": "interval_size=5m/part.parquet"}]}}
+    }))
+    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_FOREIGN_MEMBER_PRESENT"):
+        wired[0].verify(out, {"x": 1})
+    (dwd / "MATERIALIZATION.json").write_text(_json.dumps({
+        "layout": {"dwd_security_bar": {"files": [{"path": "interval_size=1d/part.parquet"}]}}
+    }))
+    wired[0].verify(out, {"x": 1})
+
+
+def test_lane_filter_layout_projection():
+    from quanthus.pipelines.securities_warehouse.base26_frequency import lane_filter_layout
+    record = {"layout": {
+        "dwd_security_bar": {"files": [{"path": "x/interval_size=1d/p1.parquet"}, {"path": "x/interval_size=5m/p2.parquet"}]},
+        "dwd_security": {"files": [{"path": "x/part.parquet"}]},
+    }}
+    proj = lane_filter_layout(record, "1d")
+    assert proj["lane_pure"] is False
+    assert proj["tables"]["dwd_security_bar"]["foreign_interval_members"] == 1
+    assert proj["tables"]["dwd_security"]["unpartitioned_members"] == 1
+    clean = lane_filter_layout({"layout": {"t": {"files": [{"path": "x/interval_size=1d/p.parquet"}]}}}, "1d")
+    assert clean["lane_pure"] is True

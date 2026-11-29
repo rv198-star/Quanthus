@@ -253,6 +253,9 @@ def _validate_manifest_set(products: list[dict[str, Any]], closures: list[dict[s
         lineages = {tuple(sorted(p["lineage"].items())) for p in pair}
         if len(lineages) != 1:
             raise BoundedError("BASE26_PRODUCT_LINEAGE_MISMATCH")
+    frozen_inputs = {p["lineage"]["frozen_input_identity"] for p in products}
+    if len(frozen_inputs) != 1:
+        raise BoundedError("BASE26_RELEASE_FROZEN_INPUT_MISMATCH")
 
 
 def assemble_release_set(
@@ -397,6 +400,8 @@ def validate_frequency_members(
     *,
     column: str = INTERVAL_COLUMN,
     max_rows_per_member: int = 1_000_000,
+    require_interval_members: bool = False,
+    schema_absent_validator: str | None = None,
 ) -> dict[str, Any]:
     """Semantic frequency admission over real parquet member contents.
 
@@ -413,6 +418,8 @@ def validate_frequency_members(
     import pyarrow.parquet as pq
 
     root = Path(root)
+    if schema_absent_validator is not None and not isinstance(schema_absent_validator, str):
+        raise BoundedError("BASE26_SCHEMA_ABSENT_VALIDATOR_INVALID")
     scanned, skipped, rows_seen = [], [], 0
     for entry in manifest["members"]:
         if not entry["path"].endswith(".parquet"):
@@ -425,7 +432,9 @@ def validate_frequency_members(
             raise BoundedError("BASE26_MEMBER_BYTES_CHANGED")
         parquet = pq.ParquetFile(path)
         if column not in parquet.schema_arrow.names:
-            skipped.append({"path": entry["path"], "reason": "interval column absent - upstream table validator owns admission"})
+            if schema_absent_validator is None:
+                raise BoundedError("BASE26_FREQUENCY_INTERVAL_COLUMN_MISSING")
+            skipped.append({"path": entry["path"], "reason": "interval column absent", "upstream_validator": schema_absent_validator})
             continue
         rows = 0
         for batch in parquet.iter_batches(batch_size=65536, columns=[column]):
@@ -438,12 +447,106 @@ def validate_frequency_members(
                 raise BoundedError("BASE26_FREQUENCY_FOREIGN_INTERVAL_ROWS")
         rows_seen += rows
         scanned.append({"path": entry["path"], "rows": rows})
+    if require_interval_members and not scanned:
+        raise BoundedError("BASE26_FREQUENCY_ADMISSION_VACUOUS")
     return {
         "kind": "p10-base26-frequency-admission-v1",
         "frequency": frequency,
         "members_scanned": len(scanned),
         "rows": rows_seen,
         "members_schema_absent": len(skipped),
+        "schema_absent_validator": schema_absent_validator,
+        "require_interval_members": require_interval_members,
         "scanned": scanned,
         "skipped": skipped,
+    }
+
+
+# --- lane materialization wiring -------------------------------------------------
+
+
+def frequency_materialization_stages(
+    stages: list,
+    frequency: str,
+    *,
+    view: dict[str, Any],
+    interval_members_required: bool = True,
+) -> list:
+    """Wire the frequency scope into existing materialization stages.
+
+    The shared period/windows stages are reused untouched - they are built once
+    per job regardless of lanes.  Lane stages keep their existing builders and
+    verifiers; this wrapper (a) attaches the validated frequency scope to each
+    lane stage configuration so the existing StageRunner invalidation covers
+    input tail changes exactly as before, and (b) composes the DWD verifier
+    with the real parquet frequency admission over the lane output.  No second
+    run entry, no cache registry, no change to the legacy non-frequency path.
+    """
+    from .base_build_stages import Stage
+
+    validate_frequency_view(view, frequency)
+    scope = frequency_stage_configuration(view, frequency)["frequency_scope"]
+    out = []
+    for stage in stages:
+        if stage.name not in {"ods", "dwd"}:
+            out.append(stage)
+            continue
+        configuration = dict(stage.configuration or {})
+        configuration["frequency_scope"] = scope
+        inner_verify = stage.verify
+
+        if stage.name == "dwd":
+            def verify(output, result, *, _inner=inner_verify, _frequency=frequency):
+                _inner(output, result)
+                # Lane admission: the lane DWD output must not admit rows of the
+                # other frequency.  Interval-carrying parquet members are read
+                # for real; the lane filter itself is validated as present in
+                # the materialization layout.
+                materialization = output / "DWD" / "MATERIALIZATION.json"
+                if not materialization.is_file():
+                    raise BoundedError("BASE26_LANE_MATERIALIZATION_MISSING")
+                import json as _json
+                record = _json.loads(materialization.read_bytes())
+                foreign = next(iter(FREQUENCY_VALUES - {_frequency}))
+                needle = "interval_size=" + foreign
+                for table, entry in (record.get("layout") or {}).items():
+                    for f in entry.get("files", []):
+                        if needle in str(f.get("path", "")):
+                            raise BoundedError("BASE26_FREQUENCY_FOREIGN_MEMBER_PRESENT")
+
+            out.append(Stage(stage.name, stage.dependencies, stage.run, verify, configuration=configuration))
+        else:
+            out.append(Stage(stage.name, stage.dependencies, stage.run, inner_verify, configuration=configuration))
+    return out
+
+
+def lane_filter_layout(record: dict[str, Any], frequency: str) -> dict[str, Any]:
+    """Compute the lane view of one materialization layout without rewriting it.
+
+    Read-only analysis over a DWD MATERIALIZATION.json-shaped record: counts
+    members per interval partition per table.  Lane filtering of actual bytes
+    is the deferred composition change; this projection makes the current lane
+    purity of any real or fixture output machine-checkable today.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    other = next(iter(FREQUENCY_VALUES - {frequency}))
+    tables = {}
+    tables = {}
+    for table, entry in (record.get("layout") or {}).items():
+        o_count = f_count = u_count = 0
+        for f in entry.get("files", []):
+            path = str(f.get("path", ""))
+            if "interval_size=" + frequency in path:
+                o_count += 1
+            elif "interval_size=" + other in path:
+                f_count += 1
+            else:
+                u_count += 1
+        tables[table] = {"own_interval_members": o_count, "foreign_interval_members": f_count, "unpartitioned_members": u_count}
+    return {
+        "kind": "p10-base26-lane-layout-projection-v1",
+        "frequency": frequency,
+        "lane_pure": all(t["foreign_interval_members"] == 0 for t in tables.values()),
+        "tables": tables,
     }

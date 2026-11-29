@@ -580,27 +580,35 @@ def classify_daily_member(source_relative: str) -> str:
     Rules follow the plan pinned in the R5 dispatch inputs against the real
     delivery layout observed on OCI-US.  Anything not explicitly covered fails
     closed at classification build time - unknown members are never inferred.
+    The shape census across every November delivery (worker evidence
+    shape-census.json) enumerates exactly these member families.
     """
     if source_relative in {"DELIVERY.json", "READY", "config.json", "contract.json", "manifest.json"}:
         return "archive_only"
     if source_relative.startswith("projection/members/core/"):
         # Core payload rows are the daily-lane input; reference rows are the
-        # cross-frequency identity/reference companions consumed by the period
-        # stage (folded same-version copies), and control/audit documents are
-        # archival evidence rather than lane payload.
+        # cross-frequency identity companions consumed by the period stage
+        # (folded same-version copies), and control/audit/quality documents
+        # are archival evidence rather than lane payload.
         if "/payload/" in source_relative:
             return "1d"
         if "/reference/" in source_relative:
             return "shared_reference"
+        if "/quality/" in source_relative:
+            return "archive_only"
         if source_relative.endswith(("/READY", "/audit.json", "/manifest.json", "/source-universe.json")):
             return "archive_only"
         raise BoundedError("BASE26_CLASSIFICATION_RULE_MISSING")
     if source_relative.startswith("projection/members/native5m/"):
-        # Minute payload rows are the 5m lane input; daily-reference and
-        # control documents ride along as archival evidence.
-        if source_relative.endswith(".parquet") or "/ods/raw/" in source_relative:
+        # Minute payload rows and the raw minute observations they project
+        # are the 5m lane input; every other member is archival evidence.
+        if source_relative.endswith("minute-real-observed.parquet"):
             return "5m"
-        if source_relative.endswith(("/READY", "/daily-reference.json", "/manifest.json")):
+        if "/ods/raw/" in source_relative:
+            return "5m"
+        if source_relative.endswith(("/READY", "/daily-reference.json", "/manifest.json", "/quality-status.jsonl")):
+            return "archive_only"
+        if "/evidence/" in source_relative:
             return "archive_only"
         raise BoundedError("BASE26_CLASSIFICATION_RULE_MISSING")
     if source_relative == "projection/payload/1d.parquet":
@@ -625,6 +633,12 @@ def classify_daily_member(source_relative: str) -> str:
         if name in _DAILY_ARCHIVE_ARTIFACTS:
             return "archive_only"
         raise BoundedError("BASE26_CLASSIFICATION_RULE_MISSING")
+    if source_relative in {"sources/market_daily_core/READY", "sources/market_daily_core/release.json",
+                           "sources/calendar_reference/READY", "sources/calendar_reference/release.json"}:
+        # Release-level control documents of the raw source lanes accompany
+        # their payload classification rather than the archive dump: the
+        # lane products need the release identity to cite their inputs.
+        return "shared_reference"
     if source_relative.startswith("sources/calendar_daily_events/"):
         return "shared_reference"
     if source_relative.startswith("sources/calendar_reference/"):

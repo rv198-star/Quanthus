@@ -180,7 +180,15 @@ def test_classify_rules_cover_real_delivery_layout(tmp_path):
     from quanthus.pipelines.securities_warehouse.base26_formal_inputs import classify_daily_member
 
     assert classify_daily_member("projection/members/core/payload/x.parquet") == "1d"
-    assert classify_daily_member("projection/members/native5m/payload/x.parquet") == "5m"
+    assert classify_daily_member("projection/members/native5m/minute-real-observed.parquet") == "5m"
+    assert classify_daily_member("projection/members/native5m/ods/raw/000001.json.gz") == "5m"
+    assert classify_daily_member("projection/members/native5m/quality-status.jsonl") == "archive_only"
+    assert classify_daily_member("projection/members/native5m/evidence/auction-repair.json") == "archive_only"
+    assert classify_daily_member("projection/members/core/quality/disclosure-unavailable.parquet") == "archive_only"
+    assert classify_daily_member("projection/members/core/reference/dwd_listing/part-00000.parquet") == "shared_reference"
+    assert classify_daily_member("reference/dwd_security/part.parquet") == "shared_reference"
+    assert classify_daily_member("sources/market_daily_core/READY") == "shared_reference"
+    assert classify_daily_member("sources/market_daily_core/release.json") == "shared_reference"
     assert classify_daily_member("projection/payload/1d.parquet") == "1d"
     assert classify_daily_member("projection/payload/5m.parquet") == "5m"
     assert classify_daily_member("sources/market_daily_core/artifacts/daily_ohlcv_none_delta.parquet") == "1d"

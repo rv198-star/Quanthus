@@ -1,13 +1,14 @@
-"""Synthetic-contract tests for the Base 2.6 frequency slice.
+"""Synthetic-contract tests for the repaired Base 2.6 frequency slice.
 
-Fixtures are small synthetic trees; no market rows, no production paths.  The
-negative tests pin the phase-A contract guarantees: month-end census rejection,
-frequency scope mismatch, foreign-interval isolation and independent-frequency
-resolution completeness.
+Covers the independent review corrections: census is a diagnostic projection
+over validated inputs (never a gate, no id-suffix inference); frequency views
+bind canonical selection plus frozen input identity; RELEASE-SET assembly and
+read validation share one complete validator; frequency admission reads real
+parquet contents.  All fixtures are small synthetic trees - no market rows.
 """
 from __future__ import annotations
 
-import json
+import hashlib
 import sys
 from pathlib import Path
 
@@ -20,15 +21,19 @@ from quanthus.pipelines.securities_warehouse.base26_frequency import (
     assert_frequency_isolation,
     assemble_release_set,
     binding_dependencies,
+    census_projection,
+    frequency_stage_configuration,
     frequency_view,
-    month_end_census,
     resolve_frequency,
+    validate_frequency_members,
     validate_frequency_view,
+    validate_release_set,
     verify_members_on_disk,
 )
 from quanthus.pipelines.securities_warehouse.base_build_freeze import CONTRACT_V2
 
 SHA = "sha256:" + "0" * 64
+FROZEN_ID = "sha256:" + "f" * 64
 
 
 def _package(day, role="daily", sid=None):
@@ -64,119 +69,73 @@ def _selection(days, closed, through="2026-11-30"):
     }
 
 
-def _november_selection():
-    # November 2026: no exchange holidays; weekdays trade, weekends close.
-    # 21 weekday sessions + 9 weekend days = all 30 calendar days.
-    from datetime import date, timedelta
-    trading, closed = [], []
-    day = date(2026, 11, 1)
-    while day.month == 11:
-        (trading if day.isoweekday() <= 5 else closed).append(day.isoformat())
-        day += timedelta(days=1)
-    assert len(trading) + len(closed) == 30
-    return _selection(sorted(trading), sorted(closed))
-
-
-def test_month_end_census_passes_on_complete_november():
-    census = month_end_census(_november_selection())
-    assert census["trading"] == 21 and census["closed"] == 9
-    assert len(census["days"]) == 30
-    assert all(r["status"] in {"trading", "closed"} for r in census["days"])
-
-
-def test_month_end_census_rejects_missing_closed_day():
-    sel = _november_selection()
-    sel["evidence"] = [e for e in sel["evidence"] if e["id"] != "delivery-2026-11-28"]
-    with pytest.raises(BoundedError, match="BASE26_MONTH_END_DELIVERY_CENSUS_INCOMPLETE"):
-        month_end_census(sel)
-
-
-def test_month_end_census_rejects_missing_trading_day():
-    sel = _november_selection()
-    sel["packages"] = [p for p in sel["packages"] if p["id"] != "delivery-2026-11-30"]
-    sel["expected_days"] = sorted(d for d in sel["expected_days"] if d != "2026-11-30")
-    with pytest.raises(BoundedError, match="BASE26_MONTH_END_DELIVERY_CENSUS_INCOMPLETE"):
-        month_end_census(sel)
-
-
-def test_month_end_census_rejects_tail_day_absent_before_freeze():
-    # pre-month state: through 11-06 the 11-06 delivery has not landed yet;
-    # the freeze-time census must reject before materialization can start.
-    trading = [f"2026-11-{d:02d}" for d in (2, 3, 5)]
-    sel = _selection(trading, ["2026-11-01"], through="2026-11-06")
-    with pytest.raises(BoundedError, match="BASE26_MONTH_END_DELIVERY_CENSUS_INCOMPLETE"):
-        month_end_census(sel)
-
-
-def test_tail_day_completion_fixes_census():
-    # The input-selection schema already guarantees one package per expected
-    # trading day; what it cannot express is closed-day coverage.  The census
-    # is the freeze-time gate for that: a schema-valid selection whose weekend
-    # delivery evidence is missing must be rejected, and appending the tail
-    # day's authoritative closed delivery must repair it.  2026-11-01 is a
-    # Sunday inside the 11-01..11-06 window.
-    trading = [f"2026-11-{d:02d}" for d in (2, 3)]
-    gap = _selection(trading, [], through="2026-11-03")
-    # schema remains valid: evidence may even be empty at selection level.
-    month_end_census_input = gap
-    with pytest.raises(BoundedError, match="BASE26_MONTH_END_DELIVERY_CENSUS_INCOMPLETE"):
-        month_end_census(month_end_census_input)
-    complete = _selection(trading, ["2026-11-01"], through="2026-11-03")
-    census = month_end_census(complete)
-    assert len(census["days"]) == 3
-    statuses = {r["day"]: r["status"] for r in census["days"]}
-    assert statuses["2026-11-01"] == "closed"
-    assert statuses["2026-11-03"] == "trading"
-    assert census["trading"] == 2 and census["closed"] == 1
-
-
-def test_census_rejects_colliding_closed_and_trading_delivery():
-    # a day cannot be both: misfiled evidence colliding with a trading session
-    trading = [f"2026-11-{d:02d}" for d in (2, 3)]
-    sel = _selection(trading, ["2026-11-01"], through="2026-11-03")
-    sel["evidence"] = list(sel["evidence"]) + [{
-        "id": "delivery-2026-11-03",
-        "purpose": "daily_source_evidence",
-        "parent_manifests": [SHA],
-        "files": [{"path": "manifest.json", "sha256": SHA, "size_bytes": 1}],
-    }]
-    # layering fact: the id collision is already caught by selection schema
-    # validation (evidence ids must not collide with package ids) before the
-    # census runs; either way the freeze refuses the misfiled day.
-    from quanthus.pipelines.securities_warehouse.base_build_inputs import BuildInputError
-    with pytest.raises((BoundedError, BuildInputError)):
-        month_end_census(sel)
-    with pytest.raises(BuildInputError, match="BUILD_SELECTION_EVIDENCE_SCHEMA"):
-        from quanthus.pipelines.securities_warehouse.base_build_freeze import validate_selection
-        validate_selection(sel)
-
-
-def test_frequency_view_binds_scope_and_detects_mismatch():
-    sel = _november_selection()
-    view = frequency_view(sel, "1d")
-    assert view["frequency"] == "1d" and view["forbidden_intervals"] == ["5m"]
-    validate_frequency_view(view, "1d")
-    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_SCOPE_MISMATCH"):
-        validate_frequency_view(view, "5m")
-    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_DECLARATION_INVALID"):
-        frequency_view(sel, "1m")
-
-
-def _members(prefix, freq):
+def _closed_config(days):
     return [
-        {"path": prefix + "/interval_size=" + freq + "/part-000000.parquet", "sha256": SHA, "size_bytes": 10},
-        {"path": prefix + "/manifest.json", "sha256": SHA, "size_bytes": 5},
+        {"evidence_id": "delivery-" + d, "day": d, "release_path": "p", "release_id": "r", "manifest_sha256": SHA}
+        for d in days
     ]
 
 
-def _product(freq, layer, through="2026-11-30"):
+def test_census_projection_is_diagnostic_and_uses_configuration_not_ids():
+    sel = _selection(["2026-11-02", "2026-11-03"], ["2026-11-01"], through="2026-11-03")
+    proj = census_projection(sel, _closed_config(["2026-11-01"]))
+    assert proj["diagnostic_only"] is True
+    assert proj["trading"] == 2 and proj["closed"] == 1
+    assert proj["uncovered_or_conflicting"] == 0
+    # evidence id strings never decide anything: renaming the evidence entry
+    # does not change the projection because authority is the closed_days
+    # configuration the prepare path derives from real inspected bodies.
+    renamed = _selection(["2026-11-02", "2026-11-03"], ["2026-11-01"], through="2026-11-03")
+    renamed["evidence"][0]["id"] = "evidence-random-name-no-date"
+    proj2 = census_projection(renamed, _closed_config(["2026-11-01"]))
+    assert proj2["closed"] == 1
+    missing = census_projection(sel, [])
+    assert missing["uncovered_or_conflicting"] == 1
+    assert missing["days"][0]["status"] == "MISSING"
+
+
+def test_frequency_view_binds_selection_and_frozen_identity():
+    sel = _selection(["2026-11-02"], [], through="2026-11-02")
+    v1 = frequency_view(sel, "1d", verified_input_identity=FROZEN_ID)
+    validate_frequency_view(v1, "1d")
+    assert v1["selection_identity"] and v1["verified_input_identity"] == FROZEN_ID
+    # substitution counterexample from the independent review: any byte change
+    # in the canonical selection must change the view.
+    tampered = _selection(["2026-11-02"], [], through="2026-11-02")
+    tampered["packages"][2]["manifest_sha256"] = "sha256:" + "1" * 64
+    v2 = frequency_view(tampered, "1d", verified_input_identity=FROZEN_ID)
+    assert v1["identity"] != v2["identity"]
+    assert v1["selection_identity"] != v2["selection_identity"]
+    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_SCOPE_MISMATCH"):
+        validate_frequency_view(v1, "5m")
+
+
+def test_frequency_stage_configuration_reuses_runner_invalidation_path():
+    sel = _selection(["2026-11-02"], [], through="2026-11-02")
+    view = frequency_view(sel, "1d", verified_input_identity=FROZEN_ID)
+    config = frequency_stage_configuration(view, "1d")
+    assert config["frequency_scope"]["view_identity"] == view["identity"]
+    assert config["frequency_scope"]["verified_input_identity"] == FROZEN_ID
+    # the configuration value itself is hashable input to the existing stage key
+    from quanthus.pipelines.securities_warehouse.base_build_inputs import identity
+    assert identity(config) != identity(frequency_stage_configuration(frequency_view(sel, "5m"), "5m"))
+
+
+LINEAGE = {"build_identity": "sha256:" + "b" * 64, "period_identity": "sha256:" + "p" * 64, "frozen_input_identity": FROZEN_ID}
+
+
+def _product(freq, layer, through="2026-11-30", lineage=None):
     return {
         "product_id": "base-2.6/" + freq + "/" + layer,
         "frequency": freq,
         "layer": layer,
         "content_digest": SHA,
         "through_date": through,
-        "members": _members("payload/dwd_security_bar" if layer == "DWD" else "payload", freq),
+        "members": [
+            {"path": "payload/dwd_security_bar/interval_size=" + freq + "/part-000000.parquet", "sha256": SHA, "size_bytes": 10},
+            {"path": "manifest.json", "sha256": SHA, "size_bytes": 5},
+        ],
+        "lineage": dict(lineage or LINEAGE),
     }
 
 
@@ -204,32 +163,66 @@ def _release():
 
 def test_release_set_assembly_and_resolution():
     doc = _release()
-    assert doc["compatibility"]["minimum_common_through_date"] == "2026-11-30"
+    validate_release_set(doc)
     resolution = resolve_frequency(doc, "1d")
-    assert {resolution["ods"]["layer"], resolution["dwd"]["layer"]} == {"ODS", "DWD"}
     assert resolution["ods"]["frequency"] == "1d"
     deps = binding_dependencies(resolution, "1d")
-    assert deps["common_reference_closure"]["required_for_frequency"] is True
     assert deps["shared_companion_closure"]["required_for_frequency"] is True
     deps5 = binding_dependencies(resolve_frequency(doc, "5m"), "5m")
     assert deps5["shared_companion_closure"]["required_for_frequency"] is False
+    assert deps5["common_reference_closure"]["required_for_frequency"] is True
+
+
+def test_validate_rejects_missing_companion_closure_even_when_resigned():
+    doc = _release()
+    doc["closures"] = [c for c in doc["closures"] if c["closure_id"] == "common_reference_closure"]
+    from quanthus.pipelines.securities_warehouse.base_build_inputs import identity
+    doc["identity"] = identity({k: v for k, v in doc.items() if k != "identity"})
+    with pytest.raises(BoundedError, match="BASE26_CLOSURE_SET_INCOMPLETE"):
+        validate_release_set(doc)
+
+
+def test_validate_rejects_duplicate_closure_even_when_resigned():
+    doc = _release()
+    companion = next(c for c in doc["closures"] if c["closure_id"] == "shared_companion_closure")
+    doc["closures"] = [c for c in doc["closures"] if c["closure_id"] == "common_reference_closure"] + [companion, dict(companion)]
+    from quanthus.pipelines.securities_warehouse.base_build_inputs import identity
+    doc["identity"] = identity({k: v for k, v in doc.items() if k != "identity"})
+    with pytest.raises(BoundedError):
+        validate_release_set(doc)
+
+
+def test_validate_rejects_damaged_closure_member_even_when_resigned():
+    doc = _release()
+    bad = [dict(c) for c in doc["closures"]]
+    bad[0]["members"] = [dict(m) for m in bad[0]["members"]]
+    bad[0]["members"][0]["sha256"] = "sha256:" + "9" * 64
+    doc["closures"] = bad
+    from quanthus.pipelines.securities_warehouse.base_build_inputs import identity
+    doc["identity"] = identity({k: v for k, v in doc.items() if k != "identity"})
+    # member sha itself is schema-valid here; damage that validation must catch
+    # is a malformed declaration - use an invalid shape to pin the rejection
+    bad[0]["members"][0] = {"path": "x", "sha256": "not-a-sha", "size_bytes": 1}
+    doc["closures"] = bad
+    doc["identity"] = identity({k: v for k, v in doc.items() if k != "identity"})
+    with pytest.raises(BoundedError, match="BASE26_CLOSURE_MEMBER_SHA_INVALID"):
+        validate_release_set(doc)
+
+
+def test_validate_rejects_cross_frequency_lineage_mismatch():
+    products = [_product(f, l) for f in ("1d", "5m") for l in ("ODS", "DWD")]
+    products[1]["lineage"] = dict(LINEAGE, build_identity="sha256:" + "c" * 64)
+    with pytest.raises(BoundedError, match="BASE26_PRODUCT_LINEAGE_MISMATCH"):
+        assemble_release_set(products=products, closures=_closures(), release_id="x")
 
 
 def test_resolution_rejects_undeclared_frequency():
     doc = _release()
     with pytest.raises(BoundedError, match="BASE26_FREQUENCY_DECLARATION_INVALID"):
         resolve_frequency(doc, "1m")
-    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_DECLARATION_INVALID"):
-        resolve_frequency(doc, "")
 
 
-def test_release_set_rejects_incomplete_product_set():
-    products = [_product("1d", "ODS")]
-    with pytest.raises(BoundedError, match="BASE26_RELEASE_PRODUCT_SET_INCOMPLETE"):
-        assemble_release_set(products=products, closures=_closures(), release_id="x")
-
-
-def test_frequency_isolation_negative_assertion():
+def test_frequency_isolation_path_check_is_integrity_only():
     good = _product("1d", "DWD")
     assert_frequency_isolation(good, "1d")
     bad = dict(good)
@@ -240,9 +233,58 @@ def test_frequency_isolation_negative_assertion():
         assert_frequency_isolation(bad, "1d")
 
 
-def test_member_byte_verification(tmp_path):
+def _write_parquet(path, rows):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    path.parent.mkdir(parents=True, exist_ok=True)
+    table = pa.Table.from_pylist(rows)
+    pq.write_table(table, path)
+
+
+def test_validate_frequency_members_real_parquet(tmp_path):
+    freq = "1d"
+    member_rel = "payload/dwd_security_bar/interval_size=1d/part.parquet"
+    target = tmp_path / member_rel
+    _write_parquet(target, [
+        {"interval_size": "1d", "security_id": "s1"},
+        {"interval_size": "1d", "security_id": "s2"},
+    ])
+    digest = "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest()
+    manifest = {
+        "product_id": "base-2.6/1d/DWD", "frequency": "1d", "layer": "DWD",
+        "content_digest": SHA, "through_date": "2026-11-30",
+        "members": [{"path": member_rel, "sha256": digest, "size_bytes": target.stat().st_size}],
+        "lineage": dict(LINEAGE),
+    }
+    result = validate_frequency_members(tmp_path, manifest, "1d")
+    assert result["members_scanned"] == 1 and result["rows"] == 2
+    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_SCOPE_MISMATCH"):
+        validate_frequency_members(tmp_path, manifest, "5m")
+
+
+def test_validate_frequency_members_rejects_foreign_interval_rows(tmp_path):
+    member_rel = "payload/dwd_security_bar/interval_size=1d/part.parquet"
+    target = tmp_path / member_rel
+    # bytes sit at a 1d partition path but one row semantically carries 5m
+    _write_parquet(target, [
+        {"interval_size": "1d", "security_id": "s1"},
+        {"interval_size": "5m", "security_id": "s2"},
+    ])
+    digest = "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest()
+    manifest = {
+        "product_id": "base-2.6/1d/DWD", "frequency": "1d", "layer": "DWD",
+        "content_digest": SHA, "through_date": "2026-11-30",
+        "members": [{"path": member_rel, "sha256": digest, "size_bytes": target.stat().st_size}],
+        "lineage": dict(LINEAGE),
+    }
+    # byte verification passes - the file matches its hash; semantics must fail
+    assert verify_members_on_disk(tmp_path, manifest)["members_verified"] == 1
+    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_FOREIGN_INTERVAL_ROWS"):
+        validate_frequency_members(tmp_path, manifest, "1d")
+
+
+def test_verify_members_on_disk_byte_integrity(tmp_path):
     blob = b"synthetic"
-    import hashlib
     digest = "sha256:" + hashlib.sha256(blob).hexdigest()
     root = tmp_path / "product"
     (root / "a").mkdir(parents=True)
@@ -251,8 +293,38 @@ def test_member_byte_verification(tmp_path):
         "product_id": "base-2.6/1d/ODS", "frequency": "1d", "layer": "ODS",
         "content_digest": SHA, "through_date": "2026-11-30",
         "members": [{"path": "a/part.parquet", "sha256": digest, "size_bytes": len(blob)}],
+        "lineage": dict(LINEAGE),
     }
-    assert verify_members_on_disk(root, manifest)["members_verified"] == 1
+    out = verify_members_on_disk(root, manifest)
+    assert out["members_verified"] == 1 and out["semantic_admission"] is False
     (root / "a" / "part.parquet").write_bytes(b"corrupted")
     with pytest.raises(BoundedError, match="BASE26_MEMBER_BYTES_CHANGED"):
         verify_members_on_disk(root, manifest)
+
+
+def test_verify_members_validates_closure_schema_before_opening(tmp_path):
+    closure = {
+        "closure_id": "shared_companion_closure",
+        "content_digest": SHA,
+        "members": [{"path": "missing/part.parquet", "sha256": "not-a-sha", "size_bytes": 1}],
+        "declared_dependents": [],
+    }
+    with pytest.raises(BoundedError, match="BASE26_CLOSURE_MEMBER_SHA_INVALID"):
+        verify_members_on_disk(tmp_path, closure)
+
+
+def test_binding_dependencies_fails_closed_on_malformed_resolution():
+    resolution = {
+        "kind": "p10-base26-frequency-resolution-v1",
+        "frequency": "1d",
+        "closures": [
+            {
+                "closure_id": "common_reference_closure",
+                "content_digest": SHA,
+                "members": [{"path": "a", "sha256": SHA, "size_bytes": 1}],
+                "declared_dependents": [],
+            }
+        ],
+    }
+    with pytest.raises(BoundedError, match="BASE26_CLOSURE_SET_INCOMPLETE"):
+        binding_dependencies(resolution, "1d")

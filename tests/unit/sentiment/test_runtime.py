@@ -96,6 +96,30 @@ def test_unclassified_news_delegated_for_single_security_observation_is_retained
     assert first_card({**package(market), "use": "RAW_TRIAL_ONLY"})["status"] == "MARKET_BACKGROUND"
 
 
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [
+        ("公司未收到结案通知。公司已被立案调查。", "DISCLOSURE_FACT_ALERT"),
+        ("尚未收到结案通知；收到立案告知书。", "DISCLOSURE_FACT_ALERT"),
+        ("公司尚未收到立案告知书。", "DISCLOSURE_FACT"),
+        ("公司尚未收到证监会出具的《行政处罚事先告知书》。", "DISCLOSURE_FACT"),
+    ],
+)
+def test_disclosure_negation_respects_statement_boundary(body, status):
+    at = "2026-03-23T07:30:00+08:00"
+    notice = {
+        **row("investigation", at, received=at),
+        "title": "关于监管事项的提示",
+        "content": body,
+        "content_sha256": sha256_text(body),
+    }
+    replay = run(package(notice), v26(), ACTUAL)
+    (card,) = replay["stages"][1]["cards"]
+    assert card["status"] == status
+    assert card["action"] == "READ_ONLY"
+    assert replay["stages"][1]["network_calls"] == 0
+
+
 def test_public_date_and_revision_late_window_and_low_confidence():
     target = package(
         row("date-bound", "2026-03-23", precision="DATE"),

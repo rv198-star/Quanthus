@@ -425,6 +425,8 @@ def _market(
     visible_rows: list[EvidenceRow],
     cutoff: datetime,
     policy: Policy,
+    *,
+    warmup_internal: Gauge | None = None,
 ) -> tuple[Gauge, Gauge, list[JsonRow], list[AnchorBar], list[AnchorSession]]:
     metrics: list[TimedMetric] = []
     observations: list[JsonRow] = []
@@ -508,7 +510,9 @@ def _market(
             )
     return (
         external_gauge(tuple(metrics), cutoff, policy),
-        internal_gauge(tuple(metrics), cutoff, policy),
+        warmup_internal
+        if warmup_internal is not None
+        else internal_gauge(tuple(metrics), cutoff, policy),
         observations,
         bars,
         sessions,
@@ -559,6 +563,7 @@ def run(
     fingerprints: list[Fingerprint] = []
     news: list[tuple[datetime, JsonRow, str, JsonRow]] = []
     events: dict[EventKey, EventFinding] = {}
+    warmup_internal: Gauge | None = None
     disclosure_rows = [entry for entry in rows if entry[1]["kind"] in {"disclosure", "suspension"}]
     for trigger, cutoff in windows:
         preopen = trigger == "TRG-3"
@@ -655,7 +660,14 @@ def run(
             assert parent is not None
             stage["market"] = {"carried_from": parent["sha256"], "status": "INHERITED_NO_RECHECK"}
         else:
-            ext, internal, obs, bars, sessions = _market(visible_rows, cutoff, policy)
+            ext, internal, obs, bars, sessions = _market(
+                visible_rows,
+                cutoff,
+                policy,
+                warmup_internal=warmup_internal if trigger == "TRG-2" else None,
+            )
+            if trigger == "TRG-1":
+                warmup_internal = internal
             if pending and lane is not None:
                 events.update(
                     _run_news_batch(

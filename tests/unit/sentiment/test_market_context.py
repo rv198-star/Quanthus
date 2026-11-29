@@ -20,7 +20,7 @@ from quanthus.sentiment.contracts import (
 from quanthus.sentiment.dag import Trigger, run_trigger
 from quanthus.sentiment.decisions import DecisionResult, Opinion
 from quanthus.sentiment.experts import project_facts
-from quanthus.sentiment.runtime import ACTUAL, run, sha256_text
+from quanthus.sentiment.runtime import ACTUAL, _clock, run, sha256_text
 from quanthus.sentiment.trees import EventFinding, Gauge, price_tree
 
 
@@ -165,27 +165,39 @@ def test_actual_fade_and_heat_have_distinct_reasons_through_the_dag(
     assert all(fact.catalyst_strength is None for fact in project_facts(receipt, envelope))
 
 
-def test_shadow_shows_price_evidence_alongside_the_heat_warning():
-    release = "2026-03-22T22:00:00+08:00"
-    arrived = "2026-03-23T07:30:00+08:00"
+@pytest.mark.parametrize(
+    ("early_hot", "late_hot", "risk"),
+    [
+        (True, None, "INT_OVERHEATED_DAMPING"),
+        (False, True, None),
+        (True, False, "INT_OVERHEATED_DAMPING"),
+    ],
+)
+def test_shadow_and_formal_use_the_same_warmup_temperature(
+    batch, envelope, early_hot, late_hot, risk
+):
+    signal, target = batch.trade_date.isoformat(), batch.next_trade_date.isoformat()
+    release = f"{signal}T22:00:00+08:00"
+    event_arrival = f"{signal}T22:35:00+08:00"
+    bar_arrival = f"{target}T07:30:00+08:00"
     session = {
         "instrument": "SOX",
-        "session_open": "2026-03-22T22:30:00+08:00",
-        "session_close": "2026-03-23T05:00:00+08:00",
+        "session_open": f"{signal}T22:30:00+08:00",
+        "session_close": f"{target}T05:00:00+08:00",
     }
     title = "芯片设备支持政策公布"
     event = {
-        **row("fact", release, received=release, kind="news"),
+        **row("fact", release, received=event_arrival, kind="news"),
         "title": title,
         "content": title,
         "content_sha256": sha256_text(title),
     }
     schedule = {
-        **row("schedule", arrived, received=arrived, kind="schedule"),
+        **row("schedule", bar_arrival, received=bar_arrival, kind="schedule"),
         "market": {**session, "session_proof": True},
     }
     anchor = {
-        **row("bar", arrived, received=arrived, kind="market"),
+        **row("bar", bar_arrival, received=bar_arrival, kind="market"),
         "market": {
             **session,
             "complete": True,
@@ -197,23 +209,87 @@ def test_shadow_shows_price_evidence_alongside_the_heat_warning():
             "previous_close": "100",
         },
     }
-    hot = [
-        {
-            **row(metric, arrived, received=arrived, kind="market"),
-            "market": {**session, "complete": True, "close": close, "metric": metric},
-        }
-        for metric, close in (
-            ("turnover_p20", ".94"),
-            ("turnover_p60", ".92"),
-            ("true_open_limit_fade", ".40"),
+
+    def metrics(arrival, hot):
+        values = (".94", ".92", ".40") if hot else (".72", ".70", ".11")
+        return tuple(
+            TimedMetric(name, Decimal(value), batch.signal_close, _clock(arrival), "metrics")
+            for name, value in zip(
+                ("turnover_p20", "turnover_p60", "true_open_limit_fade"), values, strict=True
+            )
         )
+
+    early = metrics(f"{signal}T21:30:00+08:00", early_hot) if early_hot else ()
+    late = metrics(bar_arrival, late_hot) if late_hot is not None else ()
+    domestic = {
+        "instrument": "market",
+        "session_open": f"{signal}T09:30:00+08:00",
+        "session_close": batch.signal_close.isoformat(),
+    }
+    market_rows = [
+        {
+            **row(f"{metric.name}-{i}", arrived, received=arrived, kind="market"),
+            "source_id": "metrics",
+            "market": {
+                **domestic,
+                "complete": True,
+                "close": str(metric.value),
+                "metric": metric.name,
+            },
+        }
+        for i, metric in enumerate((*early, *late))
+        for arrived in (metric.received_at.isoformat(),)
     ]
-    _, night, pre = run(package(event, schedule, anchor, *hot), v26(), ACTUAL, lane=LocalAnswers())[
-        "stages"
-    ]
-    (price,) = night["price"]
-    assert price["status"] == "GENUINE_OVERNIGHT_BID"
-    assert price["risk_reason"] == "INT_OVERHEATED_DAMPING"
-    assert price["regime"] == "CONTESTED" and Decimal(price["close_return"]) == Decimal(".07")
+    shadow_warm, shadow_night, pre = run(
+        {
+            **package(event, schedule, anchor, *market_rows),
+            "signal_date": signal,
+            "target_date": target,
+        },
+        v26(),
+        ACTUAL,
+        lane=LocalAnswers(),
+    )["stages"]
+    (price,) = shadow_night["price"]
+
+    policy = v26()
+    warm = run_trigger(trigger_input(batch, envelope, Trigger.WARMUP, metrics=early), policy)
+    open_at, close_at = (_clock(session[key]) for key in ("session_open", "session_close"))
+    night_input = trigger_input(
+        batch,
+        envelope,
+        Trigger.OVERNIGHT,
+        metrics=late,
+        news=(NewsItem("fact", title, title, clock(_clock(release), "issuer"), event["url"]),),
+        anchors=(
+            AnchorBar(
+                "SOX",
+                open_at,
+                close_at,
+                _clock(bar_arrival),
+                *map(Decimal, ("102", "108", "101", "107", "100")),
+                "bars",
+            ),
+        ),
+        anchor_sessions=(AnchorSession("SOX", open_at, close_at, _clock(bar_arrival)),),
+    )
+    formal = run_trigger(
+        replace(night_input, cutoff=_clock(shadow_night["cutoff"])),
+        policy,
+        prior=warm,
+        lane=LocalAnswers(),
+    )
+    (sector,) = formal.sectors
+    assert shadow_warm["market"]["internal"] == formal.internal.state
+    assert shadow_night["market"]["internal"] == formal.internal.state
+    assert tuple(shadow_night["market"]["internal_missing"]) == formal.internal.missing
+    assert price["status"] == sector.status == "GENUINE_OVERNIGHT_BID"
+    assert price["risk_reason"] == sector.entry_risk == risk
+    assert price["regime"] == sector.regime
+    assert Decimal(price["close_return"]) == sector.close_return == Decimal(".07")
     assert price["reason"] is None
+    assert bool(late) == any(
+        observation["received_at"] == bar_arrival and observation["source_id"] == "metrics"
+        for observation in shadow_night["market"]["observations"]
+    )
     assert pre["network_calls"] == 0

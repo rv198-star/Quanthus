@@ -306,18 +306,25 @@ def price_tree(
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
     # The opening gap is meaningful only if the session starts at or after publication.
     # Keep the first scheduled session even when its price observation is missing.
-    relevant = [session for session in sessions if session.anchor_id == anchor_id]
-    if any(not session.visible(cutoff) for session in relevant):
+    proofs: dict[tuple[datetime, datetime], bool] = {}
+    for session in sessions:
+        if session.anchor_id != anchor_id:
+            continue
+        start, end = session.session_open, session.session_close
+        if not aware(start):
+            return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
+        if start < clock.published_at:
+            continue
+        if not aware(end) or start >= end:
+            return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
+        key = (start, end)
+        proofs[key] = proofs.get(key, False) or session.visible(cutoff)
+    if not proofs:
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
-    expected = {
-        (session.session_open, session.session_close)
-        for session in relevant
-        if clock.published_at <= session.session_open
-    }
-    if not expected:
-        return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
-    first_close = min(end for _, end in expected)
-    first_sessions = {(start, end) for start, end in expected if end == first_close}
+
+    # An unproved first interval remains the expected session. A later one cannot stand in for it.
+    first_close = min(end for _, end in proofs)
+    first_sessions = {key for key, visible in proofs.items() if key[1] == first_close and visible}
     if len(first_sessions) != 1:
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
     first_session = next(iter(first_sessions))
@@ -330,6 +337,8 @@ def price_tree(
         and aware(row.session_open)
         and aware(row.session_close)
         and (row.session_open, row.session_close) == first_session
+        and aware(row.received_at)
+        and row.received_at <= cutoff
     }
     if len(first) != 1:
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)

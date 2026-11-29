@@ -293,3 +293,76 @@ def test_shadow_and_formal_use_the_same_warmup_temperature(
         for observation in shadow_night["market"]["observations"]
     )
     assert pre["network_calls"] == 0
+
+
+@pytest.mark.parametrize(
+    ("cluster", "symbol", "direction", "prices", "confirmed"),
+    [
+        ("semiconductor", "SOX", "TAILWIND", ("102", "108", "101", "107"), "GENUINE_OVERNIGHT_BID"),
+        ("energy", "CL", "HEADWIND", ("98", "100", "90", "91"), "CONFIRMED_HEADWIND"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("variant", "qualifies"),
+    [
+        ("first_only", True),
+        ("later_session_late_proof", True),
+        ("first_session_late_duplicate_proof", True),
+        ("first_session_late_bar_revision", True),
+        ("first_session_on_time_bar_conflict", False),
+        ("first_session_proof_too_late", False),
+        ("first_session_bar_missing", False),
+    ],
+)
+def test_only_eligible_evidence_for_the_first_session_controls_confirmation(
+    batch, policy, cluster, symbol, direction, prices, confirmed, variant, qualifies
+):
+    published = batch.signal_close + timedelta(hours=1)
+    open_at = published + timedelta(hours=7)
+    close_at = open_at + timedelta(hours=6)
+    arrives = close_at + timedelta(minutes=5)
+    limit = arrives + timedelta(days=1)
+    late = limit + timedelta(seconds=1)
+    event = EventFinding("event", "event", clock(published), "", (cluster,), "ACCEPTED", direction)
+    first = AnchorSession(symbol, open_at, close_at, published)
+    next_session = AnchorSession(
+        symbol, open_at + timedelta(days=1), close_at + timedelta(days=1), published
+    )
+    bar = AnchorBar(
+        symbol,
+        open_at,
+        close_at,
+        arrives,
+        *map(Decimal, (*prices, "100")),
+        "bars",
+        volume_ratio=Decimal("1.5"),
+    )
+    next_bar = replace(
+        bar,
+        session_open=next_session.session_open,
+        session_close=next_session.session_close,
+        received_at=limit,
+    )
+    gauge = Gauge("INT_NEUTRAL", "COMPLETE", (), ())
+
+    calendar, bars = {
+        "first_only": ((first,), (bar,)),
+        "later_session_late_proof": ((first, replace(next_session, available_at=late)), (bar,)),
+        "first_session_late_duplicate_proof": ((replace(first, available_at=late), first), (bar,)),
+        "first_session_late_bar_revision": (
+            (first,),
+            (bar, replace(bar, received_at=late, source_id="correction")),
+        ),
+        "first_session_on_time_bar_conflict": ((first,), (bar, replace(bar, source_id="conflict"))),
+        "first_session_proof_too_late": (
+            (replace(first, available_at=late), next_session),
+            (bar, next_bar),
+        ),
+        "first_session_bar_missing": ((first, next_session), (next_bar,)),
+    }[variant]
+    for calendar_rows, price_rows in ((calendar, bars), (calendar[::-1], bars[::-1])):
+        result = price_tree(
+            event, cluster, price_rows, limit, gauge, policy, sessions=calendar_rows
+        )
+        assert result.status == (confirmed if qualifies else "ANCHOR_UNAVAILABLE")
+        assert result.anchor == (bar if qualifies else None)

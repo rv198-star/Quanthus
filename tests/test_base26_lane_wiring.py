@@ -34,6 +34,22 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
     first = tmp_path / "first"
     first.mkdir()
     ods, dwd, receipt, contract0, _ = source_pair(first, source_closure, original, monkeypatch)
+    # seal the pair into published packages exactly like the reference test:
+    # manifest.json/READY markers come from the publication marker step, not
+    # from raw materialization output.
+    from quanthus.pipelines.securities_warehouse.base_build_publication import (
+        pair_documents,
+        prepare_markers,
+        write_markers,
+    )
+    controls = tmp_path / "publication"
+    controls.mkdir()
+    docs = pair_documents(
+        ods=ods, dwd=dwd, receipt=receipt, contract=contract0,
+        revision=receipt["binding"]["code_revision"],
+    )
+    prepared = prepare_markers(controls, docs, attempt="attempt-000001")
+    write_markers(controls, {"ods": ods, "dwd": dwd}, prepared, attempt="attempt-000001")
     nextbase = tmp_path / "nextbase"
     nextbase.mkdir()
     selection, roots, configuration = standard_next_inputs(nextbase, ods, dwd, "a" * 40)

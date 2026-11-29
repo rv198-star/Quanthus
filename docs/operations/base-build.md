@@ -427,7 +427,9 @@ identity can no longer be reproduced; the x86_64 lock and image path continue un
 
 The shortest reusable invocation is `ops/bin/run-base-build-container`. It mounts the pinned
 checkout kernel-read-only at the image's canonical `/workspace` path and mounts control, input
-and output host paths at the same absolute paths. It disables networking, drops capabilities,
+and output host paths at the same absolute paths. It runs the data process as the image's fixed
+unprivileged `995:995` user even when Docker control itself is wrapped in noninteractive sudo.
+It disables networking, drops capabilities,
 uses a read-only root and tmpfs `/tmp`, mounts frozen input roots kernel-read-only, and mounts only
 the Job work root writable. For a linked worktree it also mounts the referenced real gitdir and
 common gitdir read-only, because the CLI must prove the checkout is clean and exactly at

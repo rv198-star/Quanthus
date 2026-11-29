@@ -52,6 +52,7 @@ from quanthus.decision_api.backends import (  # noqa: E402
     DECISIONS_DIALECT_OPENAI_GA,
     HttpBackendConfig,
     OpenAIDecisionsBackend,
+    UrllibJsonTransport,
 )
 
 SMOKE_INPUT = (
@@ -133,10 +134,23 @@ def main() -> int:
         help="provider chain JSON (quanthus.decision-providers.v1); overrides --base-url/--model "
         "and resolves keys from the configured api_key_env environment variables",
     )
+    parser.add_argument(
+        "--proxy-url",
+        default=None,
+        help="optional loopback HTTP CONNECT proxy (http://127.0.0.1:<port> only) for "
+        "single-endpoint mode; chain mode reads proxy_url from the config entries instead",
+    )
     parser.add_argument("--output", required=True, help="sealed replay fixture path")
     args = parser.parse_args()
 
     if args.chain:
+        if args.proxy_url:
+            print(
+                "SMOKE_USAGE: --proxy-url is a single-endpoint option; "
+                "chain entries carry proxy_url",
+                file=sys.stderr,
+            )
+            return 2
         from quanthus.decision_api.providers import build_priority_backend, load_provider_chain
 
         try:
@@ -171,7 +185,8 @@ def main() -> int:
             print(endpoint_error, file=sys.stderr)
             return 2
         backend = OpenAIDecisionsBackend(
-            HttpBackendConfig(url=url, api_key=api_key, timeout_seconds=args.timeout)
+            HttpBackendConfig(url=url, api_key=api_key, timeout_seconds=args.timeout),
+            transport=(UrllibJsonTransport(proxy_url=args.proxy_url) if args.proxy_url else None),
         )
         dialect = DECISIONS_DIALECT_OPENAI_GA
         request = build_request(args.model)

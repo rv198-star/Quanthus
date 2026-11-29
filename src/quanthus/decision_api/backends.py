@@ -208,6 +208,41 @@ def _tls_context() -> ssl.SSLContext:
     return _TLS_CONTEXT
 
 
+def parse_loopback_proxy_url(proxy_url: str | None) -> tuple[str, int] | None:
+    """Validate one optional loopback HTTP proxy URL, failing closed.
+
+    Only http://127.0.0.1:<port> is accepted: the proxy is a machine-local
+    tunnel endpoint, so a remote proxy address, a non-http scheme, embedded
+    userinfo, a path, a query or a fragment are all configuration errors,
+    never runtime failover cases.  Returns (host, port) or None when no
+    proxy is configured.  This is the single canonical validation used by
+    both the transport constructor and the provider spec parser.
+    """
+    if proxy_url is None:
+        return None
+    if not isinstance(proxy_url, str) or not proxy_url.strip():
+        raise DecisionSchemaError("DECISION_PROXY_URL_SHAPE")
+    try:
+        parts = urllib.parse.urlsplit(proxy_url.strip())
+    except ValueError as error:
+        raise DecisionSchemaError("DECISION_PROXY_URL_SHAPE") from error
+    if parts.scheme != "http":
+        raise DecisionSchemaError("DECISION_PROXY_URL_SCHEME")
+    if parts.hostname != "127.0.0.1":
+        raise DecisionSchemaError("DECISION_PROXY_URL_HOST")
+    try:
+        port = parts.port
+    except ValueError as error:
+        raise DecisionSchemaError("DECISION_PROXY_URL_PORT") from error
+    if port is None or not 1 <= port <= 65535:
+        raise DecisionSchemaError("DECISION_PROXY_URL_PORT")
+    if parts.username or parts.password:
+        raise DecisionSchemaError("DECISION_PROXY_URL_USERINFO")
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise DecisionSchemaError("DECISION_PROXY_URL_PATH")
+    return ("127.0.0.1", port)
+
+
 class UrllibJsonTransport:
     """Synchronous JSON-over-HTTP transport with one strict wall-clock budget.
 
@@ -240,7 +275,21 @@ class UrllibJsonTransport:
     Network, TLS and framing failures raise DecisionTransportError;
     budget expiry raises DecisionTimeoutError.  Exceptions raised before
     the first request byte was sent carry wire_dispatched=False.
+
+    An optional loopback HTTP proxy (http://127.0.0.1:<port> only, see
+    parse_loopback_proxy_url) routes the connection through an HTTP
+    CONNECT tunnel: resolution and dialing then target the proxy, the
+    CONNECT exchange runs inside the same original absolute deadline,
+    and TLS still terminates at the target host with its real hostname
+    for SNI and certificate verification.  CONNECT bytes are tunnel
+    setup, not vendor request bytes: a failure before or during the
+    tunnel exchange leaves wire_dispatched False because no vendor
+    request byte could have been dispatched.  Environment proxy
+    variables are never consulted.
     """
+
+    def __init__(self, proxy_url: str | None = None) -> None:
+        self._proxy = parse_loopback_proxy_url(proxy_url)
 
     def post(
         self,
@@ -284,7 +333,12 @@ class UrllibJsonTransport:
             request_bytes = self._request_bytes(parts, target, body_bytes, headers)
             self._require_budget(deadline, timeout_seconds, "CONNECT")
             sock = self._open_connection(
-                parts.hostname, port, parts.scheme == "https", deadline, timeout_seconds
+                parts.hostname,
+                port,
+                parts.scheme == "https",
+                deadline,
+                timeout_seconds,
+                self._proxy,
             )
             self._send_all(sock, request_bytes, deadline, timeout_seconds, progress)
             status, head_rest, response_headers = self._read_head(sock, deadline, timeout_seconds)
@@ -342,7 +396,13 @@ class UrllibJsonTransport:
                     sock.close()
 
     def _open_connection(
-        self, host: str, port: int, use_tls: bool, deadline: float, budget: float
+        self,
+        host: str,
+        port: int,
+        use_tls: bool,
+        deadline: float,
+        budget: float,
+        proxy: tuple[str, int] | None = None,
     ) -> socket.socket:
         """Resolve, connect and optionally wrap TLS, all inside one budget.
 
@@ -353,10 +413,17 @@ class UrllibJsonTransport:
         separate phases and the connect loop re-checks the same absolute
         deadline immediately before every connect starts.  Each connect
         attempt and the TLS handshake re-arm to the budget left when
-        they start.
+        they start.  With a loopback proxy configured, resolution and
+        dialing target the proxy instead, the HTTP CONNECT exchange runs
+        inside the same original deadline, and only a 200 reply promotes
+        the socket to a tunnel; TLS then negotiates with the real target
+        hostname, so certificate verification is unchanged.
         """
-        sock = self._connect(host, port, deadline, budget)
+        dial_host, dial_port = proxy if proxy is not None else (host, port)
+        sock = self._connect(dial_host, dial_port, deadline, budget)
         self._require_budget(deadline, budget, "CONNECT")
+        if proxy is not None:
+            sock = self._establish_tunnel(sock, host, port, deadline, budget)
         if not use_tls:
             return sock
         # the handshake consumes the budget left at handshake start, never
@@ -370,6 +437,47 @@ class UrllibJsonTransport:
             raise
         self._require_budget(deadline, budget, "CONNECT")
         return wrapped
+
+    def _establish_tunnel(
+        self, sock: socket.socket, host: str, port: int, deadline: float, budget: float
+    ) -> socket.socket:
+        """Run the HTTP CONNECT exchange on the proxy socket inside the budget.
+
+        The exchange shares the original absolute deadline: every write and
+        read re-arms to the remaining budget and the deadline is re-checked
+        at each phase boundary, so a proxy that stalls or a deadline that
+        expires mid-negotiation surfaces as DecisionTimeoutError at the
+        wall.  Only a 200 status promotes the connection to a tunnel; any
+        other status, a malformed reply or stray bytes after the headers
+        is a transport error.  CONNECT bytes are tunnel setup, tracked in
+        a throwaway progress record: they never count as vendor request
+        bytes, so a tunnel-phase failure stays wire_not_reached.
+        """
+        authority = host + ":" + str(port)
+        connect_bytes = (
+            "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n"
+        ).encode("ascii")
+        tunnel_progress = {"sent_any": False}
+        try:
+            self._send_all(sock, connect_bytes, deadline, budget, tunnel_progress)
+            status, rest, _headers = self._read_head(sock, deadline, budget)
+            self._require_budget(deadline, budget, "CONNECT")
+        except BaseException:
+            with contextlib.suppress(Exception):
+                sock.close()
+            raise
+        if status != 200:
+            with contextlib.suppress(Exception):
+                sock.close()
+            raise DecisionTransportError(f"DECISION_TRANSPORT_PROXY_CONNECT_STATUS:{status}")
+        if rest:
+            # a conforming proxy cannot have tunneled bytes ready before
+            # the client starts TLS or HTTP; stray bytes mean the peer is
+            # not a clean tunnel endpoint.
+            with contextlib.suppress(Exception):
+                sock.close()
+            raise DecisionTransportError("DECISION_TRANSPORT_PROXY_CONNECT_BYTES")
+        return sock
 
     def _resolve_once(
         self, host: str, port: int, deadline: float, budget: float

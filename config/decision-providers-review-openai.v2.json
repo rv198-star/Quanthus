@@ -1,0 +1,19 @@
+{
+  "schema_version": "quanthus.decision-providers.v2",
+  "max_attempts": 1,
+  "providers": [
+    {
+      "id": "openai-gpt-6-luna",
+      "type": "openai-ga",
+      "base_url": "https://api.openai.com",
+      "endpoint_path": "/v1/decisions",
+      "model": "gpt-6-luna",
+      "api_key_env": "QUANTHUS_DECISION_KEY_OPENAI",
+      "enabled": true,
+      "timeout_seconds": 15.0,
+      "input_price_usd_per_mtok": 0.1,
+      "output_price_usd_per_mtok": 0.0,
+      "proxy_url": "http://127.0.0.1:10800"
+    }
+  ]
+}

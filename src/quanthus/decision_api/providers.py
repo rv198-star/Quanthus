@@ -65,6 +65,7 @@ from quanthus.decision_api.backends import (
     OpenRouterDecisionsBackend,
     TransportCallable,
     UrllibJsonTransport,
+    parse_loopback_proxy_url,
 )
 from quanthus.decision_api.types import (
     DecisionDeadline,
@@ -80,6 +81,7 @@ from quanthus.decision_api.types import (
 )
 
 PROVIDERS_SCHEMA_VERSION = "quanthus.decision-providers.v1"
+PROVIDERS_SCHEMA_VERSION_V2 = "quanthus.decision-providers.v2"
 
 PROVIDER_TYPE_OPENAI_GA = "openai-ga"
 PROVIDER_TYPE_SYSTEMONE_ALPHA = "systemone-alpha"
@@ -109,7 +111,13 @@ MIN_ATTEMPT_SLIVER_SECONDS = 0.25
 
 _SPEC_REQUIRED_KEYS = frozenset({"id", "type", "base_url", "endpoint_path", "model", "api_key_env"})
 _SPEC_ALLOWED_KEYS = _SPEC_REQUIRED_KEYS | frozenset(
-    {"enabled", "timeout_seconds", "input_price_usd_per_mtok", "output_price_usd_per_mtok"}
+    {
+        "enabled",
+        "timeout_seconds",
+        "input_price_usd_per_mtok",
+        "output_price_usd_per_mtok",
+        "proxy_url",
+    }
 )
 
 AttemptRecord = dict[str, Any]
@@ -150,6 +158,7 @@ class DecisionProviderSpec:
     timeout_seconds: float = 20.0
     input_price_usd_per_mtok: float | None = None
     output_price_usd_per_mtok: float | None = None
+    proxy_url: str | None = None
 
     @property
     def url(self) -> str:
@@ -184,11 +193,16 @@ def parse_provider_chain(document: Any) -> ProviderChain:
     """Validate one provider chain document already decoded from JSON."""
     if not isinstance(document, dict):
         raise DecisionSchemaError("DECISION_PROVIDER_CONFIG_SHAPE")
-    if document.get("schema_version") != PROVIDERS_SCHEMA_VERSION:
+    schema_version = document.get("schema_version")
+    if schema_version not in (PROVIDERS_SCHEMA_VERSION, PROVIDERS_SCHEMA_VERSION_V2):
         raise DecisionSchemaError("DECISION_PROVIDER_CONFIG_SCHEMA_VERSION")
     entries = document.get("providers")
     if not isinstance(entries, list) or not entries:
         raise DecisionSchemaError("DECISION_PROVIDER_CONFIG_EMPTY")
+    if schema_version == PROVIDERS_SCHEMA_VERSION:
+        for index, entry in enumerate(entries):
+            if isinstance(entry, dict) and "proxy_url" in entry:
+                raise DecisionSchemaError(f"DECISION_PROVIDER_PROXY_NEEDS_V2[{index}]")
     max_attempts_raw = document.get("max_attempts")
     max_attempts = None
     if max_attempts_raw is not None:
@@ -258,6 +272,17 @@ def _parse_provider_spec(entry: Any, index: int, seen_ids: set[str]) -> Decision
         if not math.isfinite(converted):
             raise DecisionSchemaError(f"DECISION_PROVIDER_SPEC_PRICE{where}:{price_key}")
         prices[price_key] = converted
+    proxy_url_raw = entry.get("proxy_url")
+    if proxy_url_raw is not None:
+        if not isinstance(proxy_url_raw, str):
+            raise DecisionSchemaError(f"DECISION_PROVIDER_SPEC_PROXY{where}")
+        # canonical loopback-only validation lives in the transport module:
+        # the same rules apply whether the URL arrives through the spec or
+        # the transport constructor, so the two paths can never diverge.
+        parse_loopback_proxy_url(proxy_url_raw)
+        proxy_url: str | None = proxy_url_raw.strip()
+    else:
+        proxy_url = None
     if spec_id in seen_ids:
         raise DecisionSchemaError(f"DECISION_PROVIDER_SPEC_DUPLICATE{where}:{spec_id}")
     seen_ids.add(spec_id)
@@ -272,6 +297,7 @@ def _parse_provider_spec(entry: Any, index: int, seen_ids: set[str]) -> Decision
         timeout_seconds=float(timeout),
         input_price_usd_per_mtok=prices["input_price_usd_per_mtok"],
         output_price_usd_per_mtok=prices["output_price_usd_per_mtok"],
+        proxy_url=proxy_url,
     )
 
 
@@ -311,11 +337,16 @@ def build_provider_backends(
             if _dialect_for_type(spec.type) == DECISIONS_DIALECT_OPENAI_GA
             else OpenRouterDecisionsBackend
         )
-        backend = (
-            backend_cls(config, transport=transport)
-            if transport is not None
-            else backend_cls(config)
-        )
+        if transport is not None:
+            backend = backend_cls(config, transport=transport)
+        elif spec.proxy_url is not None:
+            # per-spec proxy isolation: each entry gets its own transport
+            # instance so one provider's proxy configuration can never
+            # leak into another entry on the same chain.  entries without
+            # a proxy keep the plain direct transport.
+            backend = backend_cls(config, transport=UrllibJsonTransport(proxy_url=spec.proxy_url))
+        else:
+            backend = backend_cls(config)
         built.append((spec, backend))
     return tuple(built)
 

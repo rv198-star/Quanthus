@@ -145,3 +145,219 @@ def test_lane_materialize_rejects_input_binding_mismatch(tmp_path, source_closur
             frequency="1d", view=view, inputs=inputs, binding=binding,
             contract=c, config_root=config_root, limits=limits(),
         )
+
+
+def test_lane_materialize_5m_mirror(tmp_path, source_closure, original, monkeypatch):
+    """M1 regression isolation: the same lane machinery admits the 5m lane
+    symmetrically - purity is not a 1d-only special case."""
+    selection, roots, configuration, inputs, base_ods, base_dwd = _chain(tmp_path, source_closure, original, monkeypatch)
+    config_root = Path("config/pipelines")
+    load = lambda p: json.loads(p.read_bytes())
+    rules = load(config_root / "base22-independent-image.v1.json")
+    model = load(config_root / "dwd-domain-model.v1.json")
+    extension = load(config_root / "dwd-domain-model.v1.1-extension.json")
+    from quanthus.pipelines.securities_warehouse.base23_native_image import image_schemas
+    schemas = image_schemas(model, extension)
+    c = _contract(config_root)
+    binding = _binding(selection, inputs, c)
+    stage_configuration = {k: configuration[k] for k in ("source_evidence_id", "closed_days", "calendar_reference")}
+
+    with Budget(tmp_path / "shared-build", [Path(v) for v in roots.values()], limits()) as budget:
+        period = budget.root / "period"
+        prepare_period(
+            inputs=inputs, binding=binding, rules=rules, schemas=schemas,
+            output=period, budget=budget, **stage_configuration,
+        )
+        windows = budget.root / "windows"
+        build_windows(predecessor=base_ods, period=period, binding=binding, output=windows, budget=budget)
+        shared_ods = budget.root / "ODS"
+        materialize_ods(inputs=inputs, period=period, windows=windows, contract=c, output=shared_ods, budget=budget)
+
+    view = frequency_view(selection, "5m", verified_input_identity=inputs.verified_identity)
+    stage = lane_dwd_stage_builder(
+        frequency="5m", view=view, inputs=inputs, binding=binding,
+        contract=c, config_root=config_root, limits=limits(),
+    )
+    wrapper = tmp_path / "shared-build"
+    output_root = tmp_path / "lane-5m-build"
+    result = stage.run(output_root, {"period": wrapper, "windows": wrapper, "ods": wrapper})
+    stage.verify(output_root, result)
+
+    record = json.loads((output_root / "DWD/MATERIALIZATION.json").read_bytes())
+    proj = lane_filter_layout(record, "5m")
+    assert proj["lane_pure"] is True
+    bar = proj["tables"]["dwd_security_bar"]
+    assert bar["own_interval_members"] >= 1 and bar["foreign_interval_members"] == 0
+
+    import pyarrow.parquet as pq
+    total_rows = 0
+    for entry in record["layout"]["dwd_security_bar"]["files"]:
+        pf = pq.ParquetFile(output_root / "DWD" / entry["path"])
+        if "interval_size" in pf.schema_arrow.names:
+            for batch in pf.iter_batches(columns=["interval_size"]):
+                assert {str(v) for v in batch.column(0).to_pylist()} <= {"5m"}
+                total_rows += batch.num_rows
+    assert total_rows >= 1
+
+
+def test_lane_verify_rejects_missing_member_and_tampered_bytes(tmp_path, source_closure, original, monkeypatch):
+    """M2 negatives at the real lane verifier: member existence/byte proof."""
+    selection, roots, configuration, inputs, base_ods, base_dwd = _chain(tmp_path, source_closure, original, monkeypatch)
+    config_root = Path("config/pipelines")
+    load = lambda p: json.loads(p.read_bytes())
+    rules = load(config_root / "base22-independent-image.v1.json")
+    model = load(config_root / "dwd-domain-model.v1.json")
+    extension = load(config_root / "dwd-domain-model.v1.1-extension.json")
+    from quanthus.pipelines.securities_warehouse.base23_native_image import image_schemas
+    schemas = image_schemas(model, extension)
+    c = _contract(config_root)
+    binding = _binding(selection, inputs, c)
+    stage_configuration = {k: configuration[k] for k in ("source_evidence_id", "closed_days", "calendar_reference")}
+
+    with Budget(tmp_path / "shared-build", [Path(v) for v in roots.values()], limits()) as budget:
+        period = budget.root / "period"
+        prepare_period(
+            inputs=inputs, binding=binding, rules=rules, schemas=schemas,
+            output=period, budget=budget, **stage_configuration,
+        )
+        windows = budget.root / "windows"
+        build_windows(predecessor=base_ods, period=period, binding=binding, output=windows, budget=budget)
+        shared_ods = budget.root / "ODS"
+        materialize_ods(inputs=inputs, period=period, windows=windows, contract=c, output=shared_ods, budget=budget)
+
+    view = frequency_view(selection, "1d", verified_input_identity=inputs.verified_identity)
+    stage = lane_dwd_stage_builder(
+        frequency="1d", view=view, inputs=inputs, binding=binding,
+        contract=c, config_root=config_root, limits=limits(),
+    )
+    wrapper = tmp_path / "shared-build"
+    output_root = tmp_path / "lane-negative-build"
+    result = stage.run(output_root, {"period": wrapper, "windows": wrapper, "ods": wrapper})
+
+    # tampered member bytes fail real byte verification
+    record = json.loads((output_root / "DWD/MATERIALIZATION.json").read_bytes())
+    victim = output_root / "DWD" / record["layout"]["dwd_security_bar"]["files"][0]["path"]
+    data = bytearray(victim.read_bytes())
+    data[-1] ^= 0xFF
+    victim.write_bytes(bytes(data))
+    with pytest.raises((BoundedError, Exception), match="MEMBER_BYTES_CHANGED|NATIVE_IMAGE"):
+        stage.verify(output_root, result)
+
+    # missing member fails closed even when the descriptor is untouched
+    output_root2 = tmp_path / "lane-negative-build2"
+    result2 = stage.run(output_root2, {"period": wrapper, "windows": wrapper, "ods": wrapper})
+    record2 = json.loads((output_root2 / "DWD/MATERIALIZATION.json").read_bytes())
+    (output_root2 / "DWD" / record2["layout"]["dwd_security_bar"]["files"][0]["path"]).unlink()
+    with pytest.raises((BoundedError, Exception), match="BASE26_MEMBER_MISSING"):
+        stage.verify(output_root2, result2)
+
+
+def test_materialize_stage_selection_lane_substitution(tmp_path, source_closure, original, monkeypatch):
+    """M4: the real base_build.py materialize stage construction consumes the
+    frequency scope; default construction stays the legacy dual-frequency path."""
+    from quanthus.pipelines.securities_warehouse.base_build import (
+        materialize_stage_selection, validate_job,
+    )
+    selection, roots, configuration, inputs, base_ods, base_dwd = _chain(tmp_path, source_closure, original, monkeypatch)
+    config_root = Path("config/pipelines")
+    c = _contract(config_root)
+    binding = _binding(selection, inputs, c)
+    kwargs = dict(
+        inputs=inputs, binding=binding, contract=c, selection=selection,
+        config_root=config_root, limits=limits(), job_root=tmp_path / "jobroot",
+    )
+
+    # default: no frequency declaration, legacy shared stage unchanged
+    default = materialize_stage_selection(**kwargs)
+    assert [s.name for s in default] == ["windows", "ods", "dwd"]
+    assert not any("frequency_scope" in (s.configuration or {}) for s in default)
+
+    # opt-in: only the dwd stage is replaced by the lane stage, same DAG shape
+    view = frequency_view(selection, "1d", verified_input_identity=inputs.verified_identity)
+    scope = {"frequency": "1d", "view": view}
+    lane = materialize_stage_selection(**kwargs, frequency_scope=scope)
+    assert [s.name for s in lane] == ["windows", "ods", "dwd"]
+    lane_dwd = next(s for s in lane if s.name == "dwd")
+    assert lane_dwd.configuration["frequency_scope"]["frequency"] == "1d"
+    assert lane_dwd.configuration["frequency_scope"]["verified_input_identity"] == inputs.verified_identity
+    for shared in ("windows", "ods"):
+        assert "frequency_scope" not in (next(s for s in lane if s.name == shared).configuration or {})
+
+    # a view frozen against different selection bytes or input identity fails
+    # before any stage exists
+    other_view = frequency_view(selection, "1d", verified_input_identity="sha256:" + "9" * 64)
+    with pytest.raises(BoundedError, match="BUILD_JOB_FREQUENCY_VIEW_INPUT_MISMATCH"):
+        materialize_stage_selection(**kwargs, frequency_scope={"frequency": "1d", "view": other_view})
+    tampered_view = frequency_view(selection, "1d", verified_input_identity=inputs.verified_identity)
+    tampered_view["selection_identity"] = "sha256:" + "0" * 64
+    with pytest.raises((BoundedError, Exception)):
+        materialize_stage_selection(**kwargs, frequency_scope={"frequency": "1d", "view": tampered_view})
+
+    # end-to-end through the StageRunner exactly as the materialize action composes it
+    load = lambda p: json.loads(p.read_bytes())
+    rules = load(config_root / "base22-independent-image.v1.json")
+    model = load(config_root / "dwd-domain-model.v1.json")
+    extension = load(config_root / "dwd-domain-model.v1.1-extension.json")
+    from quanthus.pipelines.securities_warehouse.base23_native_image import image_schemas
+    schemas = image_schemas(model, extension)
+    stage_configuration = {k: configuration[k] for k in ("source_evidence_id", "closed_days", "calendar_reference")}
+
+    def period_build(output, dependencies):
+        with Budget(output, [Path(v) for v in roots.values()], limits()) as budget:
+            result = prepare_period(
+                inputs=inputs, binding=binding, rules=rules, schemas=schemas,
+                output=output / "period", budget=budget, **stage_configuration,
+            )
+        return {"admission_identity": result["identity"], "security_days": result["new_windows"]}
+
+    def period_verify(output, result):
+        if not (output / "period/ADMISSION.json").is_file():
+            raise BoundedError("PERIOD_MISSING")
+
+    stages = [Stage("period", (), period_build, period_verify, configuration=stage_configuration)] + lane
+    runner_binding = {
+        "input_identity": inputs.verified_identity,
+        "code_revision": "a" * 40,
+        "environment_identity": "sha256:" + "e" * 64,
+        "policy_identity": identity(c),
+        "scope": {"predecessor_through": binding["predecessor_through"], "through_date": binding["through_date"], "target_version": "2.6"},
+    }
+    runner = StageRunner(root=tmp_path / "lane-job", sources=[Path(v) for v in roots.values()], binding=runner_binding, stages=stages, limits=limits())
+    completed = runner.execute()
+    dwd_record = json.loads((completed["dwd"]["path"] / "DWD/MATERIALIZATION.json").read_bytes())
+    proj = lane_filter_layout(dwd_record, "1d")
+    assert proj["lane_pure"] is True, json.dumps(proj["tables"], indent=1)[:600]
+    bar = proj["tables"]["dwd_security_bar"]
+    assert bar["own_interval_members"] >= 1 and bar["foreign_interval_members"] == 0
+    # shared prerequisites are built exactly once and reused by the lane stage
+    assert completed["period"]["receipt"]["content"]["result"]["security_days"] >= 1
+    assert not any(r["reused"] for r in completed.values())
+
+    # job schema: the frequency key is admitted only with the exact scope shape
+    job = {
+        "contract": "p10-standard-base-build-job-v1",
+        "builder_revision": "a" * 40,
+        "selection": str(tmp_path / "s.json"),
+        "frozen": str(tmp_path / "f.json"),
+        "roots": str(tmp_path / "r.json"),
+        "work_root": str(tmp_path / "w"),
+        "environment_lock": str(tmp_path / "e.json"),
+        "wheelhouse": str(tmp_path / "wh"),
+        "source_evidence_id": "ev",
+        "calendar_reference": {
+            "evidence_id": "e", "path": "p", "parent_release": "r",
+            "parent_core": "c", "parent_daily": "d", "artifact_name": "a",
+        },
+        "closed_days": [],
+        "limits": {
+            "batch_rows": 16384, "memory_bytes": 2**31, "temp_bytes": 2**31,
+            "allocated_bytes": 6 * 2**30, "free_floor_bytes": 30 * 2**30,
+            "rss_bytes": 4 * 2**30, "wall_seconds": 1800,
+        },
+    }
+    validate_job(dict(job))
+    validate_job(dict(job, frequency_scope=scope))
+    with pytest.raises(BoundedError, match="BUILD_JOB_SCHEMA_OR_REVISION_INVALID"):
+        validate_job(dict(job, frequency_scope=scope, unexpected_key=True))
+    with pytest.raises((BoundedError, Exception)):
+        validate_job(dict(job, frequency_scope={"frequency": "1d"}))

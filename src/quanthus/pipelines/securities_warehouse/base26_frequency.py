@@ -394,6 +394,45 @@ def verify_members_on_disk(root: Path, manifest: dict[str, Any]) -> dict[str, An
     return {"members_verified": checked, "semantic_admission": False}
 
 
+def verify_release_set_members(document: dict[str, Any], roots: dict[str, Any]) -> dict[str, Any]:
+    """Physical byte verification for every product and closure member (M6).
+
+    validate_release_set is declaration validation only: a schema-valid but
+    re-signed manifest whose member hashes no longer match the bytes passes it.
+    Admission/restore MUST compose declaration validation with this physical
+    pass.  Roots are caller-supplied actual restore/staging locations keyed by
+    product_id / closure_id; a missing root or member fails closed.  Returns a
+    machine-checkable receipt; semantics (frequency rows) remain with
+    validate_frequency_members per product.
+    """
+    validate_release_set(document)
+    if not isinstance(roots, dict):
+        raise BoundedError("BASE26_RELEASE_ROOTS_INVALID")
+    verified = {"products": {}, "closures": {}}
+    total = 0
+    for product in document["products"]:
+        root = roots.get(product["product_id"])
+        if root is None or not Path(root).is_dir():
+            raise BoundedError("BASE26_RELEASE_PRODUCT_ROOT_MISSING")
+        result = verify_members_on_disk(Path(root), product)
+        verified["products"][product["product_id"]] = result["members_verified"]
+        total += result["members_verified"]
+    for closure in document["closures"]:
+        root = roots.get(closure["closure_id"])
+        if root is None or not Path(root).is_dir():
+            raise BoundedError("BASE26_CLOSURE_ROOT_MISSING")
+        result = verify_members_on_disk(Path(root), closure)
+        verified["closures"][closure["closure_id"]] = result["members_verified"]
+        total += result["members_verified"]
+    return {
+        "kind": "p10-base26-release-byte-verification-v1",
+        "release_id": document["release_id"],
+        "members_verified": total,
+        "per_object": verified,
+        "note": "byte identity only; semantic admission stays with validate_frequency_members and per-table validators",
+    }
+
+
 def validate_frequency_members(
     root: Path,
     manifest: dict[str, Any],
@@ -528,6 +567,7 @@ def frequency_materialization_stages(
     frequency: str,
     *,
     view: dict[str, Any],
+    inputs: Any | None = None,
     enforce_lane_purity: bool = True,
 ) -> list:
     """Wire the frequency scope into existing materialization stages.
@@ -543,6 +583,12 @@ def frequency_materialization_stages(
     from .base_build_stages import Stage
 
     validate_frequency_view(view, frequency)
+    if inputs is not None:
+        frozen_identity = getattr(inputs, "verified_identity", None)
+        if not isinstance(frozen_identity, str) or not frozen_identity:
+            raise BoundedError("BASE26_FREQUENCY_INPUT_IDENTITY_UNAVAILABLE")
+        if view.get("verified_input_identity") != frozen_identity:
+            raise BoundedError("BASE26_FREQUENCY_INPUT_BINDING_MISMATCH")
     scope = frequency_stage_configuration(view, frequency)["frequency_scope"]
     out = []
     for stage in stages:
@@ -773,20 +819,26 @@ def lane_project_composition(
                 "upstream_sha256": item["sha256"],
                 "upstream_rows": item["rows"],
             })
+        empty_candidates: list[dict[str, Any]] = []
         if not empty_placeholder:
             # The native contract forbids zero-row partitions inside a non-empty
             # table.  A foreign-interval partition that filtered to nothing is
             # removed entirely - including its census entry - while a zero-row
             # member of a partition that still carries lane rows is retained as
-            # honest evidence of the projection.
+            # honest evidence of the projection.  Filtered zero-row members are
+            # remembered: if every frequency row disappears from the table they
+            # are the only schema-carrying candidates for the canonical empty
+            # placeholder below.
             per_partition = {}
             for item in new_files:
                 per_partition[item["partition"]] = per_partition.get(item["partition"], 0) + item["rows"]
-            kept = [
-                item for item in new_files
-                if per_partition.get(item["partition"], 0) > 0
-                or INTERVAL_COLUMN not in pq.ParquetFile(projection_root / item["path"]).schema_arrow.names
-            ]
+            kept = []
+            for item in new_files:
+                interval_free = INTERVAL_COLUMN not in pq.ParquetFile(projection_root / item["path"]).schema_arrow.names
+                if per_partition.get(item["partition"], 0) > 0 or interval_free:
+                    kept.append(item)
+                elif item["rows"] == 0 and item.get("lane_projection", "").startswith("filtered_to_"):
+                    empty_candidates.append(item)
             if len(kept) != len(new_files):
                 new_files = kept
         counts = {}
@@ -798,13 +850,14 @@ def lane_project_composition(
         entry["source_ids"] = ["lane_projection"]
         entry["expected_partition_rows"] = counts
         entry["rows"] = sum(counts.values())
-        if not empty_placeholder and entry["rows"] == 0 and new_files:
+        if not empty_placeholder and entry["rows"] == 0 and (new_files or empty_candidates):
             # Every interval-carrying member filtered to nothing: the lane table
             # is honestly empty.  The native contract admits exactly one empty
             # partition per empty table, so the first filtered zero-row member
             # becomes that canonical placeholder; the rest of the empty members
             # are dropped rather than renamed.
-            placeholder = dict(new_files[0])
+            source_item = new_files[0] if new_files else empty_candidates[0]
+            placeholder = dict(source_item)
             placeholder["partition"] = "empty"
             placeholder["lane_projection"] = "filtered_empty_placeholder_to_" + frequency
             entry["files"] = [placeholder]

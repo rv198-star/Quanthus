@@ -262,6 +262,69 @@ def test_validate_frequency_members_real_parquet(tmp_path):
         validate_frequency_members(tmp_path, manifest, "5m")
 
 
+def _seed_release_members(root, doc):
+    import hashlib
+    import json as _json
+    roots = {}
+    objects = [(p["product_id"], p) for p in doc["products"]] + [(c["closure_id"], c) for c in doc["closures"]]
+    for object_id, manifest in objects:
+        object_root = root / object_id.replace("/", "_")
+        object_root.mkdir(parents=True)
+        new_members = []
+        for entry in manifest["members"]:
+            target = object_root / entry["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"member-bytes-" + entry["path"].encode())
+            new_members.append({
+                "path": entry["path"],
+                "sha256": "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest(),
+                "size_bytes": target.stat().st_size,
+            })
+        manifest["members"] = new_members
+        roots[object_id] = object_root
+    return roots
+
+
+def test_verify_release_set_members_physical_byte_admission(tmp_path):
+    from quanthus.pipelines.securities_warehouse.base26_frequency import (
+        verify_release_set_members,
+    )
+    from quanthus.pipelines.securities_warehouse.base_build_inputs import identity
+    products = [_product(f, l) for f in ("1d", "5m") for l in ("ODS", "DWD")]
+    closures = _closures()
+    doc = assemble_release_set(products=products, closures=closures, release_id="base-2.6-20261130-candidate")
+    # re-materialize member bytes against real files, then re-sign identity
+    pre = dict(doc, products=[dict(p) for p in doc["products"]], closures=[dict(c) for c in doc["closures"]])
+    pre.pop("identity", None)
+    roots = _seed_release_members(tmp_path, pre)
+    canonical = {
+        "kind": pre["kind"], "release_id": pre["release_id"],
+        "products": sorted(pre["products"], key=lambda p: p["product_id"]),
+        "closures": sorted(pre["closures"], key=lambda c: c["closure_id"]),
+        "compatibility": pre["compatibility"],
+    }
+    canonical["identity"] = identity(canonical)
+    result = verify_release_set_members(canonical, roots)
+    assert result["members_verified"] == sum(len(o["members"]) for o in canonical["products"]) + sum(len(c["members"]) for c in canonical["closures"])
+
+    # schema-valid but re-signed wrong sha fails at physical admission
+    damaged = dict(canonical, products=[dict(p) for p in canonical["products"]], closures=[dict(c) for c in canonical["closures"]])
+    damaged.pop("identity", None)
+    victim = damaged["products"][0]
+    victim["members"] = [dict(m) for m in victim["members"]]
+    victim["members"][0] = dict(victim["members"][0], sha256="sha256:" + "9" * 64)
+    canon2 = {
+        "kind": damaged["kind"], "release_id": damaged["release_id"],
+        "products": sorted(damaged["products"], key=lambda p: p["product_id"]),
+        "closures": sorted(damaged["closures"], key=lambda c: c["closure_id"]),
+        "compatibility": damaged["compatibility"],
+    }
+    canon2["identity"] = identity(canon2)
+    validate_release_set(canon2)  # declaration validation passes the re-signed wrong sha
+    with pytest.raises(BoundedError, match="BASE26_MEMBER_BYTES_CHANGED"):
+        verify_release_set_members(canon2, roots)
+
+
 def test_validate_frequency_members_rejects_foreign_interval_rows(tmp_path):
     member_rel = "payload/dwd_security_bar/interval_size=1d/part.parquet"
     target = tmp_path / member_rel

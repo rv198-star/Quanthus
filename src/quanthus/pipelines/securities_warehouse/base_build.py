@@ -48,6 +48,7 @@ JOB_KEYS = {
     "limits",
 }
 JOB_REAUDIT_KEYS = JOB_KEYS | {"materialization_revision"}
+JOB_FREQUENCY_KEY = "frequency_scope"
 AUDIT_JOB = "p10-standard-base-pair-audit-job-v1"
 AUDIT_KEYS = {
     "contract",
@@ -194,7 +195,8 @@ def run_audit(*, job: dict[str, Any], contract: dict[str, Any]) -> dict[str, Any
 
 def validate_job(job: dict[str, Any]) -> None:
     if (
-        set(job) not in (JOB_KEYS, JOB_REAUDIT_KEYS)
+        set(job) not in (JOB_KEYS, JOB_REAUDIT_KEYS, JOB_KEYS | {JOB_FREQUENCY_KEY},
+                         JOB_REAUDIT_KEYS | {JOB_FREQUENCY_KEY})
         or job["contract"] != JOB
         or not re.fullmatch(r"[0-9a-f]{40}", str(job["builder_revision"]))
         or (
@@ -203,6 +205,20 @@ def validate_job(job: dict[str, Any]) -> None:
         )
     ):
         raise BoundedError("BUILD_JOB_SCHEMA_OR_REVISION_INVALID")
+    if JOB_FREQUENCY_KEY in job:
+        from .base26_frequency import FREQUENCY_VALUES, validate_frequency_view
+
+        scope = job[JOB_FREQUENCY_KEY]
+        if (
+            not isinstance(scope, dict)
+            or set(scope) != {"frequency", "view"}
+            or scope.get("frequency") not in FREQUENCY_VALUES
+        ):
+            raise BoundedError("BUILD_JOB_FREQUENCY_SCOPE_SCHEMA")
+        # The view is validated structurally here; equality with the actual
+        # frozen-input identity is enforced after verification, before any
+        # stage is constructed or executed.
+        validate_frequency_view(scope["view"], scope["frequency"])
     for key in (
         "selection",
         "frozen",
@@ -269,6 +285,68 @@ def _preflight_paths(roots: dict[str, str], work_root: Path, limits: Limits, day
         raise BoundedError("BUILD_WORK_SPACE_RESERVE_INSUFFICIENT")
     if fs.f_favail < 4000 + days * 500:
         raise BoundedError("BUILD_WORK_INODE_RESERVE_INSUFFICIENT")
+
+
+def materialize_stage_selection(
+    *,
+    inputs: VerifiedInputs,
+    binding: dict[str, Any],
+    contract: dict[str, Any],
+    selection: dict[str, Any],
+    config_root: Path,
+    limits: Limits,
+    job_root: Path,
+    frequency_scope: dict[str, Any] | None = None,
+) -> list[Stage]:
+    """The exact stage list the materialize action runs, in one testable seam.
+
+    Default entry behavior is byte-for-byte the existing construction: the
+    shared dual-frequency DWD stage.  When the versioned job declares
+    frequency_scope, the DWD stage - and only that stage - is replaced by the
+    lane-pure stage at the same DAG position; period/windows/ODS remain single
+    shared TMP materializations.  The lane view must re-prove both the
+    canonical selection bytes and the verified frozen-input identity of THIS
+    job before any stage exists.
+    """
+    standard = materialization_stages(
+        inputs=inputs,
+        binding=binding,
+        contract=contract,
+        config_root=config_root,
+        limits=limits,
+        job_root=job_root,
+    )
+    if frequency_scope is None:
+        return standard
+    from .base26_frequency import lane_dwd_stage_builder, validate_frequency_view
+
+    if (
+        not isinstance(frequency_scope, dict)
+        or set(frequency_scope) != {"frequency", "view"}
+    ):
+        raise BoundedError("BUILD_JOB_FREQUENCY_SCOPE_SCHEMA")
+    view = frequency_scope["view"]
+    validate_frequency_view(view, frequency_scope["frequency"])
+    if (
+        view.get("verified_input_identity") != inputs.verified_identity
+        or view.get("selection_identity") != identity(selection)
+    ):
+        raise BoundedError("BUILD_JOB_FREQUENCY_VIEW_INPUT_MISMATCH")
+    lane = lane_dwd_stage_builder(
+        frequency=frequency_scope["frequency"],
+        view=view,
+        inputs=inputs,
+        binding=binding,
+        contract=contract,
+        config_root=config_root,
+        limits=limits,
+    )
+    replaced = [lane if stage.name == "dwd" else stage for stage in standard]
+    if [stage.name for stage in replaced] != [stage.name for stage in standard]:
+        raise BoundedError("BUILD_JOB_LANE_STAGE_SUBSTITUTION_FAILED")
+    if sum(1 for stage in replaced if stage.name == "dwd") != 1:
+        raise BoundedError("BUILD_JOB_LANE_STAGE_SUBSTITUTION_FAILED")
+    return replaced
 
 
 def run(
@@ -389,13 +467,15 @@ def run(
     stages = [Stage("period", (), build, verify, configuration=stage_configuration)]
     if action == "materialize":
         stages.extend(
-            materialization_stages(
+            materialize_stage_selection(
                 inputs=inputs,
                 binding=binding,
                 contract=contract,
+                selection=selection,
                 config_root=config,
                 limits=limits,
                 job_root=Path(job["work_root"]),
+                frequency_scope=job.get(JOB_FREQUENCY_KEY),
             )
         )
     runner = StageRunner(

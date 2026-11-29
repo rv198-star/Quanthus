@@ -99,12 +99,20 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
     view = frequency_view(selection, "1d", verified_input_identity=inputs.verified_identity)
     lane_stages = frequency_materialization_stages(
         materialization_stages(inputs=inputs, binding=binding, contract=c, config_root=config_root, limits=limits()),
-        "1d", view=view, enforce_lane_purity=False,
+        "1d", view=view, inputs=inputs, enforce_lane_purity=False,
     )
     strict_lane_stages = frequency_materialization_stages(
         materialization_stages(inputs=inputs, binding=binding, contract=c, config_root=config_root, limits=limits()),
-        "1d", view=view, enforce_lane_purity=True,
+        "1d", view=view, inputs=inputs, enforce_lane_purity=True,
     )
+    # wiring-layer binding equality: a view frozen against another input identity
+    # must fail at construction, before any stage exists (M3)
+    foreign_view = frequency_view(selection, "1d", verified_input_identity="sha256:" + "9" * 64)
+    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_INPUT_BINDING_MISMATCH"):
+        frequency_materialization_stages(
+            materialization_stages(inputs=inputs, binding=binding, contract=c, config_root=config_root, limits=limits()),
+            "1d", view=foreign_view, inputs=inputs,
+        )
     # wiring contract: lane stages carry the frequency scope inside existing configuration
     lane_names = {"ods", "dwd"}
     for s in lane_stages:

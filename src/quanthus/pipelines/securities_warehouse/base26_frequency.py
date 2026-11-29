@@ -470,7 +470,7 @@ def frequency_materialization_stages(
     frequency: str,
     *,
     view: dict[str, Any],
-    interval_members_required: bool = True,
+    enforce_lane_purity: bool = True,
 ) -> list:
     """Wire the frequency scope into existing materialization stages.
 
@@ -496,12 +496,14 @@ def frequency_materialization_stages(
         inner_verify = stage.verify
 
         if stage.name == "dwd":
-            def verify(output, result, *, _inner=inner_verify, _frequency=frequency):
+            def verify(output, result, *, _inner=inner_verify, _frequency=frequency, _enforce=enforce_lane_purity):
                 _inner(output, result)
                 # Lane admission: the lane DWD output must not admit rows of the
-                # other frequency.  Interval-carrying parquet members are read
-                # for real; the lane filter itself is validated as present in
-                # the materialization layout.
+                # other frequency.  Enforcement is explicit: while lane row
+                # filtering inside composition remains the deferred change, a
+                # shared legacy build legitimately emits both intervals and the
+                # caller must say so by disabling purity enforcement rather
+                # than weakening the guard silently.
                 materialization = output / "DWD" / "MATERIALIZATION.json"
                 if not materialization.is_file():
                     raise BoundedError("BASE26_LANE_MATERIALIZATION_MISSING")
@@ -511,7 +513,7 @@ def frequency_materialization_stages(
                 needle = "interval_size=" + foreign
                 for table, entry in (record.get("layout") or {}).items():
                     for f in entry.get("files", []):
-                        if needle in str(f.get("path", "")):
+                        if _enforce and needle in str(f.get("path", "")):
                             raise BoundedError("BASE26_FREQUENCY_FOREIGN_MEMBER_PRESENT")
 
             out.append(Stage(stage.name, stage.dependencies, stage.run, verify, configuration=configuration))

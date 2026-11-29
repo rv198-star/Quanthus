@@ -99,7 +99,11 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
     view = frequency_view(selection, "1d", verified_input_identity=inputs.verified_identity)
     lane_stages = frequency_materialization_stages(
         materialization_stages(inputs=inputs, binding=binding, contract=c, config_root=config_root, limits=limits()),
-        "1d", view=view,
+        "1d", view=view, enforce_lane_purity=False,
+    )
+    strict_lane_stages = frequency_materialization_stages(
+        materialization_stages(inputs=inputs, binding=binding, contract=c, config_root=config_root, limits=limits()),
+        "1d", view=view, enforce_lane_purity=True,
     )
     # wiring contract: lane stages carry the frequency scope inside existing configuration
     lane_names = {"ods", "dwd"}
@@ -135,11 +139,15 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
     foreign = sum(t["foreign_interval_members"] for t in proj2["tables"].values())
     own = sum(t["own_interval_members"] for t in proj2["tables"].values())
     assert own >= 1
-    # lane guard: foreign members in lane output are rejected...
-    lane_dwd = [s for s in lane_stages if s.name == "dwd"][0]
+    # lane guard contract evidence: the strict lane verifier rejects foreign
+    # interval members in the real shared-build output (legacy build emits both
+    # intervals today), and the explicitly lenient wiring passes the same bytes.
+    strict_dwd = [s for s in strict_lane_stages if s.name == "dwd"][0]
+    lenient_dwd = [s for s in lane_stages if s.name == "dwd"][0]
     if foreign:
         with pytest.raises(BoundedError, match="BASE26_FREQUENCY_FOREIGN_MEMBER_PRESENT"):
-            lane_dwd.verify(completed["dwd"]["path"].parent, completed["dwd"]["receipt"])
+            strict_dwd.verify(completed["dwd"]["path"].parent, completed["dwd"]["receipt"])
+    lenient_dwd.verify(completed["dwd"]["path"].parent, completed["dwd"]["receipt"])
     # ...and a lane-pure layout passes
     pure_dir = tmp_path / "pure"
     (pure_dir / "DWD").mkdir(parents=True)

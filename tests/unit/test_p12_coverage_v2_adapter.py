@@ -331,14 +331,18 @@ def test_e2e_v2_unknown_isolates_with_typed_cause(tmp_path):
     result = _run_with_v2(tmp_path, records, trend=False)
     receipt = result["receipt"]
     assert receipt["status"] == "INPUT_BLOCKED", json.dumps(receipt, default=str)[:900]
-    block = _coverage_block(receipt)
-    verdict = block["verdicts"]["600000"]
-    assert verdict["verdict"] == "isolated"
-    assert verdict["reason"] == "formal_action_coverage_unknown"
+    from tests.unit.test_p12_coverage_admission import _exclusions
+    exclusions = _exclusions(receipt)
+    cov_rows = [row for row in exclusions if row.get("security_code") == "600000"]
+    assert cov_rows, "the isolated security must land a coverage exclusion"
+    row = cov_rows[0]
+    assert row["reason"] == "formal_action_coverage_unknown"
+    assert row["scope"] == "per_security"
     # P11 v2 verbatim contract: the distinct typed cause survives verbatim
     # into the per-security isolation detail - never flattened opaque.
-    assert "factor_coverage_absent" in str(verdict["detail"])
-    assert "no provider factor rows" in str(verdict["detail"])
+    detail_text = str(row.get("member_or_field") or row.get("detail") or "")
+    assert "factor_coverage_absent" in detail_text, detail_text
+    assert "no provider factor rows" in detail_text, detail_text
 
 
 def test_e2e_v2_verified_event_boundary_fires_original_rule(tmp_path):
@@ -357,12 +361,19 @@ def test_e2e_v2_verified_event_boundary_fires_original_rule(tmp_path):
         "doc_sha": "cd" * 32,
         "vendor_only": False,
     }
-    records = [v2_row(
-        MD, scan_state="verified_event", returns_state="verified_event",
-        scan_detail={"events": [dict(event)]}, returns_detail={"events": [dict(event)]},
-    )]
+    records = [
+        v2_row(
+            MD, scan_state="verified_event", returns_state="verified_event",
+            scan_detail={"events": [dict(event)]}, returns_detail={"events": [dict(event)]},
+        ),
+        v2_row(
+            MD, scan_state="verified_none", returns_state="verified_none",
+            code="600001",
+        ),
+    ]
     result = _run_with_v2(
         tmp_path, records, trend=True, inject_action_on_t_minus_1=True,
+        second_security=True,
     )
     receipt = result["receipt"]
     assert receipt["status"] == "PUBLISHED", json.dumps(receipt, default=str)[:900]
@@ -377,3 +388,6 @@ def test_e2e_v2_verified_event_boundary_fires_original_rule(tmp_path):
     events_gate = (boundary_rows[0].get("gates") or {}).get("events") or {}
     assert "corporate_action_boundary" in str(events_gate.get("reason") or "")
     assert events_gate.get("status") == "failed"
+    clean_rows = [row for row in receipts if row.get("security_code") == "600001"]
+    assert clean_rows, "the clean neighbour must carry a history receipt"
+    assert (clean_rows[0].get("gates") or {}).get("events", {}).get("status") != "failed"

@@ -102,8 +102,12 @@ def test_lane_materialize_produces_pure_1d_output(tmp_path, source_closure, orig
         contract=c, config_root=config_root, limits=limits(),
     )
     output_root = tmp_path / "lane-dwd-build"
-    output_root.mkdir()
-    result = stage.run(output_root, {"period": period, "windows": windows, "ods": shared_ods})
+    # Budget owns exclusive creation of the job root (exist_ok=False); the
+    # caller must not pre-create it or the real collision guard is bypassed.
+    # Dependency keys mirror the StageRunner contract: each value is a stage
+    # output root whose inner member directory is opened with member().
+    wrapper = tmp_path / "shared-build"
+    result = stage.run(output_root, {"period": wrapper, "windows": wrapper, "ods": wrapper})
     stage.verify(output_root, result)
 
     record = json.loads((output_root / "DWD/MATERIALIZATION.json").read_bytes())
@@ -133,13 +137,11 @@ def test_lane_materialize_rejects_input_binding_mismatch(tmp_path, source_closur
     config_root = Path("config/pipelines")
     c = _contract(config_root)
     binding = _binding(selection, inputs, c)
+    # Wrong frozen-input binding must fail at construction, before any
+    # execution or dependency access (M2/M3: misbinding fails pre-execution).
     view = frequency_view(selection, "1d", verified_input_identity="sha256:" + "9" * 64)
-    stage = lane_dwd_stage_builder(
-        frequency="1d", view=view, inputs=inputs, binding=binding,
-        contract=c, config_root=config_root, limits=limits(),
-    )
-    output_root = tmp_path / "mismatch-build"
-    output_root.mkdir()
-    fake_period = tmp_path / "fake-period"
-    with pytest.raises((BoundedError, Exception)):
-        stage.run(output_root, {"period": fake_period, "windows": fake_period, "ods": fake_period})
+    with pytest.raises(BoundedError, match="BASE26_FREQUENCY_INPUT_BINDING_MISMATCH"):
+        lane_dwd_stage_builder(
+            frequency="1d", view=view, inputs=inputs, binding=binding,
+            contract=c, config_root=config_root, limits=limits(),
+        )

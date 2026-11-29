@@ -466,6 +466,63 @@ def validate_frequency_members(
 # --- lane materialization wiring -------------------------------------------------
 
 
+def validate_lane_intervals(table: str, paths: list, frequency: str) -> None:
+    """Lane-scoped replacement for the dual-interval default validator.
+
+    The shared dual-frequency product requires exactly {1d, 5m} in the bar
+    table; a lane product can never satisfy that contract by construction.
+    The lane rule is strictly stronger in the lane dimension: any observed
+    foreign-interval value in any interval-carrying table fails closed.  Null
+    or absent values remain owned by the existing schema/global-key checks,
+    exactly as in the dual-frequency validator.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    import importlib
+    pq = importlib.import_module("pyarrow.parquet")
+    for path in paths:
+        parquet = pq.ParquetFile(path)
+        if INTERVAL_COLUMN not in parquet.schema_arrow.names:
+            continue
+        observed: set[str] = set()
+        for batch in parquet.iter_batches(columns=[INTERVAL_COLUMN], batch_size=65536):
+            observed.update(str(x.as_py()) for x in batch.column(0).unique() if x.is_valid)
+        if not observed <= {frequency}:
+            raise BoundedError("BASE26_FREQUENCY_FOREIGN_INTERVAL_ROWS")
+
+
+def lane_dwd_profile(contract: dict[str, Any], frequency: str):
+    """Versioned lane DWD profile over the existing shared profile seam.
+
+    Identical engine, contract validation, scan factory and cutoff semantics;
+    only the interval-set validator and the materialization record kind are
+    lane-scoped, so a lane output can never be mistaken for the dual-frequency
+    product at the record level.  Retire condition: when the dual-frequency
+    shared build is itself replaced by native per-lane assembly, this profile
+    collapses back into the standard one - the regression proof is that the
+    legacy non-frequency path (materialize_dwd) is untouched and its tests
+    keep passing unchanged.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    import dataclasses
+    from functools import partial
+    from .base_build_profile import profile as standard_profile
+
+    base = standard_profile(contract)
+    fields = [
+        ("lane_interval_scope", [frequency]),
+        ("lane_forbidden_intervals", sorted(FREQUENCY_VALUES - {frequency})),
+        ("one_minute_disposition", dict(base.manifest_fields).get("one_minute_disposition")),
+    ]
+    return dataclasses.replace(
+        base,
+        kind="quanthus_dwd_base26_lane_" + frequency + "_v1",
+        validate_table=partial(validate_lane_intervals, frequency=frequency),
+        manifest_fields=tuple(fields),
+    )
+
+
 def frequency_materialization_stages(
     stages: list,
     frequency: str,
@@ -667,19 +724,22 @@ def lane_project_composition(
             "path": target.relative_to(projection_root).as_posix(),
         }
 
-    lane_plan = json.loads(json.dumps(plan))
+    lane_plan = _json.loads(_json.dumps(plan))
     lane_plan["lane_frequency"] = frequency
     lane_plan["lane_projection_note"] = "job-local filtered copies of predecessor/period inputs; upstream identities preserved per item"
-    has_interval_cache: dict[str, bool] = {}
     for table, entry in lane_plan["tables"].items():
+        empty_placeholder = entry["rows"] == 0
         new_files = []
         for idx, item in enumerate(entry["files"]):
             source_root = predecessor if item["source_id"] == "predecessor" else delta
             source_path = member(source_root, item["path"])
             key = table + "-" + str(idx)
             parquet = pq.ParquetFile(source_path)
-            if INTERVAL_COLUMN not in parquet.schema_arrow.names:
-                # interval-free input: copy verbatim so the lane source is self-contained
+            if INTERVAL_COLUMN not in parquet.schema_arrow.names or empty_placeholder:
+                # Interval-free input, or the single canonical empty-table
+                # placeholder: copying bytes verbatim keeps the empty partition
+                # identity unchanged (rewriting would rename/rehash a file that
+                # carries no frequency rows at all).
                 target = projection_root / table / (key + ".parquet")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 import shutil
@@ -691,8 +751,8 @@ def lane_project_composition(
                     "rows": item["rows"],
                     "size_bytes": item["size_bytes"],
                     "sha256": file_sha(target),
-                    "source_id": "lane-projection",
-                    "lane_projection": "verbatim_no_interval_column",
+                    "source_id": "lane_projection",
+                    "lane_projection": "verbatim_empty_placeholder" if empty_placeholder else "verbatim_no_interval_column",
                     "upstream_source_id": item["source_id"],
                     "upstream_path": item["path"],
                     "upstream_sha256": item["sha256"],
@@ -706,22 +766,52 @@ def lane_project_composition(
                 "rows": result["rows"],
                 "size_bytes": result["size_bytes"],
                 "sha256": result["sha256"],
-                "source_id": "lane-projection",
+                "source_id": "lane_projection",
                 "lane_projection": "filtered_to_" + frequency,
                 "upstream_source_id": item["source_id"],
                 "upstream_path": item["path"],
                 "upstream_sha256": item["sha256"],
                 "upstream_rows": item["rows"],
             })
+        if not empty_placeholder:
+            # The native contract forbids zero-row partitions inside a non-empty
+            # table.  A foreign-interval partition that filtered to nothing is
+            # removed entirely - including its census entry - while a zero-row
+            # member of a partition that still carries lane rows is retained as
+            # honest evidence of the projection.
+            per_partition = {}
+            for item in new_files:
+                per_partition[item["partition"]] = per_partition.get(item["partition"], 0) + item["rows"]
+            kept = [
+                item for item in new_files
+                if per_partition.get(item["partition"], 0) > 0
+                or INTERVAL_COLUMN not in pq.ParquetFile(projection_root / item["path"]).schema_arrow.names
+            ]
+            if len(kept) != len(new_files):
+                new_files = kept
         counts = {}
         for item in new_files:
             counts[item["partition"]] = counts.get(item["partition"], 0) + item["rows"]
+        if not empty_placeholder:
+            counts = {part: rows for part, rows in counts.items() if rows > 0}
         entry["files"] = new_files
-        entry["source_ids"] = ["lane-projection"]
+        entry["source_ids"] = ["lane_projection"]
         entry["expected_partition_rows"] = counts
         entry["rows"] = sum(counts.values())
+        if not empty_placeholder and entry["rows"] == 0 and new_files:
+            # Every interval-carrying member filtered to nothing: the lane table
+            # is honestly empty.  The native contract admits exactly one empty
+            # partition per empty table, so the first filtered zero-row member
+            # becomes that canonical placeholder; the rest of the empty members
+            # are dropped rather than renamed.
+            placeholder = dict(new_files[0])
+            placeholder["partition"] = "empty"
+            placeholder["lane_projection"] = "filtered_empty_placeholder_to_" + frequency
+            entry["files"] = [placeholder]
+            entry["expected_partition_rows"] = {"empty": 0}
+            entry["rows"] = 0
     lane_plan["sources"] = {
-        "lane-projection": {
+        "lane_projection": {
             "root": str(projection_root),
             "descriptor": "LANE-PROJECTION.json",
             "descriptor_sha256": "PENDING",
@@ -746,7 +836,7 @@ def lane_project_composition(
     import json as _json2
     desc_path = projection_root / "LANE-PROJECTION.json"
     desc_path.write_text(_json2.dumps(descriptor, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
-    lane_plan["sources"]["lane-projection"]["descriptor_sha256"] = file_sha(desc_path)
+    lane_plan["sources"]["lane_projection"]["descriptor_sha256"] = file_sha(desc_path)
     return lane_plan
 
 
@@ -817,7 +907,7 @@ def materialize_dwd_lane(
         binding=binding,
         budget=budget,
     )
-    projection_root = budget.destination(output.parent / (output.name + "-lane-projection-inputs"))
+    projection_root = budget.destination(output.parent / (output.name + "-lane_projection-inputs"))
     lane_plan = lane_project_composition(
         predecessor=predecessor,
         delta=member(period, "delta"),
@@ -858,7 +948,7 @@ def materialize_dwd_lane(
         rss_limit=budget.limits.rss_bytes,
         wall_seconds=budget.limits.wall_seconds,
         config_root=config_root,
-        profile=_profile(contract),
+        profile=lane_dwd_profile(contract, frequency),
     )
 
 
@@ -884,6 +974,11 @@ def lane_dwd_stage_builder(
     from .base_build_pair import load as _load_json
 
     validate_frequency_view(view, frequency)
+    # Binding misalignment is a construction failure: the stage must not exist
+    # when the lane view carries a different frozen-input identity than the job
+    # binding, so the mismatch can never reach execution or dependency reads.
+    if view.get("verified_input_identity") and view["verified_input_identity"] != binding.get("frozen_input_identity"):
+        raise BoundedError("BASE26_FREQUENCY_INPUT_BINDING_MISMATCH")
     scope = frequency_stage_configuration(view, frequency)["frequency_scope"]
 
     def build(output, dependencies):

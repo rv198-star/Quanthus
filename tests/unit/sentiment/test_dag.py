@@ -171,7 +171,8 @@ class _ReplayCapture(ReplayBackend):
             elif isinstance(question, ChoiceQuestion):
                 selected = {
                     "source_certainty": "OFFICIAL_CONFIRMED",
-                    "cluster_direction": "TAILWIND",
+                    "direction": "TAILWIND",
+                    "impact_scope": "SECTOR_OR_INDUSTRY",
                     "binding_force": "BINDING",
                 }[atom]
                 answers.append(
@@ -248,7 +249,7 @@ def test_replay_tree2_tree4_and_preopen_diff(tmp_path, batch, envelope, keys, po
     )
     warm = run_trigger(warm_input, policy, lane=lane)
     assert len(feed.requests) == 3
-    assert sorted(len(item.questions) for item in feed.requests) == [3, 4, 4]
+    assert sorted(len(item.questions) for item in feed.requests) == [3, 5, 5]
     assert {event.status for event in warm.events} == {"ACCEPTED", "DUPLICATE"}
     assert warm.disclosures[0].status == "RUNUP_WARNING"
     model_payload = " ".join(request.input for request in feed.requests)
@@ -391,7 +392,7 @@ def test_online_budget_reserves_failure_mainline_independent(
     lane = DecisionLane("first", "second", online=ledger)
     trigger = trigger_input(batch, envelope, Trigger.WARMUP, news=(news,), disclosures=(hard,))
     receipt = run_trigger(trigger, policy, lane=lane)
-    assert trace == [(4, 61)]
+    assert trace == [(5, 61)]
     refs = [ref for kind, ref in receipt.issues if kind == "DECISION_BATCH_RECEIPT"]
     assert len(refs) == 1
     assert ledger.receipt(refs[0])["outcome"] == "ONLINE_DECISION_TIMEOUT"

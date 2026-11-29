@@ -767,8 +767,10 @@ def _event(
     exterior: Gauge,
 ) -> EventFinding:
     row, clusters = case.row, case.payload.topics
-    args = (row.item_id, row.title, row.clock, row.source_url, clusters)
     one = main.opinion
+    if one is not None and one.impact_scope == "MACRO_OR_MARKET":
+        clusters = ()
+    args = (row.item_id, row.title, row.clock, row.source_url, clusters)
     if one is None:
         return EventFinding(*args, main.reason)
     refs: tuple[str, ...] = (one.request_sha256,)
@@ -786,14 +788,15 @@ def _event(
                 abs(one.probability - two.probability) > t("model_disagreement")
                 or two.probability < t("shock_min")
                 or one.direction != two.direction
+                or one.impact_scope != two.impact_scope
                 or one.choice != two.choice
             ):
                 status = "EVENT_CONTESTED_BY_MODELS"
-            elif two.confidence < t("model_confidence"):
+            elif min(one.confidence, two.confidence) < t("model_confidence"):
                 status = "MODEL_LOW_CONFIDENCE"
     elif one.confidence < t("model_confidence"):
         status = "MODEL_LOW_CONFIDENCE"
-    direction = one.direction if len(clusters) == 1 else "CHAIN_SPLIT"
+    direction = "CHAIN_SPLIT" if one.direction is not None and len(clusters) > 1 else one.direction
     return EventFinding(*args, status, direction, one.choice, one.probability, one.level, refs)
 
 

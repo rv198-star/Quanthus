@@ -27,7 +27,7 @@ from .contracts import (
     latest_published_revision,
 )
 from .dag import _cluster_ids, _event, _NewsCase, _wants_review
-from .decisions import DecisionLane, PublicCase, _opinion, batch_request
+from .decisions import DecisionLane, DecisionResult, PublicCase, _opinion, batch_request
 from .trees import (
     EventFinding,
     Fingerprint,
@@ -259,12 +259,42 @@ def _observation_target(row: JsonRow) -> dict[str, str] | None:
     return {"security_code": code, "venue": venue}
 
 
+def _news_card(
+    card: JsonRow,
+    main: DecisionResult,
+    review: DecisionResult | None,
+    event: EventFinding,
+    policy: Policy,
+    *,
+    replayed: bool,
+) -> None:
+    opinion = main.opinion
+    if opinion is None:
+        card["status"] = main.reason
+        return
+    card.update(
+        status="REPLAYED_EXACT_REQUEST" if replayed else event.status,
+        opinion=json.loads(canonical(opinion)),
+        event_status=event.status,
+        event_direction=opinion.direction,
+        decision_digests=event.decision_digests,
+    )
+    if opinion.direction is not None and any(
+        result is not None
+        and result.opinion is not None
+        and result.opinion.confidence < policy.t("model_confidence")
+        for result in (main, review)
+    ):
+        card["direction_label"] = "低置信倾向"
+
+
 def _news(
     row: JsonRow,
     known: tuple[str, ...],
     policy: Policy,
     replay: ReplayBackend | None,
     model: str,
+    exterior: Gauge,
     fingerprints: list[Fingerprint],
     visible: datetime,
 ) -> tuple[JsonRow, _NewsCase | None]:
@@ -311,7 +341,12 @@ def _news(
         except (DecisionError, ValueError, TypeError, ArithmeticError) as error:
             out["reason"] = type(error).__name__
         else:
-            out.update(status="REPLAYED_EXACT_REQUEST", opinion=json.loads(canonical(opinion)))
+            decision = DecisionResult(opinion, "MODEL_OK")
+            case = _NewsCase(
+                NewsItem(row["id"], row["title"], text, visibility_clock, row["url"]), payload
+            )
+            event = _event(case, decision, None, policy, exterior)
+            _news_card(out, decision, None, event, policy, replayed=True)
     return out, None
 
 
@@ -362,16 +397,7 @@ def _run_news_batch(
             card["batch_receipt_ids"] = receipts
         event = _event(case, result, checked, policy, exterior)
         events[(event.clock.source_id, event.item_id, event.clock.revision)] = event
-        if result.opinion is None:
-            card["status"] = result.reason
-            continue
-        card.update(
-            status="REPLAYED_EXACT_REQUEST" if lane.replay is not None else event.status,
-            opinion=json.loads(canonical(result.opinion)),
-            event_status=event.status,
-            event_direction=event.direction,
-            decision_digests=event.decision_digests,
-        )
+        _news_card(card, result, checked, event, policy, replayed=lane.replay is not None)
     return events
 
 
@@ -576,6 +602,13 @@ def run(
             (time_seen, row, grade, _evidence(row, grade, mode, time_seen))
             for time_seen, row, grade in window_rows
         ]
+        if not preopen:
+            ext, internal, obs, bars, sessions = _market(
+                visible_rows,
+                cutoff,
+                policy,
+                warmup_internal=warmup_internal if trigger == "TRG-2" else None,
+            )
         cards: list[JsonRow] = []
         pending: list[PendingNews] = []
         for visible, row, grade, evidence in visible_rows:
@@ -601,7 +634,9 @@ def run(
                     and (old["id"], old["revision"]) != (row["id"], row["revision"])
                     and old_visible < visible
                 )
-                result, candidate = _news(row, known, policy, replay, model, fingerprints, visible)
+                result, candidate = _news(
+                    row, known, policy, replay, model, ext, fingerprints, visible
+                )
                 card.update(result, branch="Tree-2")
                 if observe_security_news and result["status"] == "NO_EVENT_SHORT_CIRCUIT":
                     observed = _observation_target(row)
@@ -660,12 +695,6 @@ def run(
             assert parent is not None
             stage["market"] = {"carried_from": parent["sha256"], "status": "INHERITED_NO_RECHECK"}
         else:
-            ext, internal, obs, bars, sessions = _market(
-                visible_rows,
-                cutoff,
-                policy,
-                warmup_internal=warmup_internal if trigger == "TRG-2" else None,
-            )
             if trigger == "TRG-1":
                 warmup_internal = internal
             if pending and lane is not None:
@@ -691,6 +720,8 @@ def run(
                 ):
                     continue
                 event = events.get((row["source_id"], row["id"], row["revision"]))
+                if result.get("opinion", {}).get("impact_scope") == "MACRO_OR_MARKET":
+                    continue
                 for cluster in result["topics"]:
                     anchor = policy.clusters[cluster][0]
                     if not anchor:

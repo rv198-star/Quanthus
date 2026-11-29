@@ -255,7 +255,7 @@ def test_shadow_price_uses_dag_event_verdict_and_publication_clock(
                 Decimal("0.75"),
                 "OFFICIAL_CONFIRMED",
                 opposite_side if review and disagrees else primary_side,
-                Decimal(review_confidence if review else "0.55"),
+                Decimal(review_confidence if review else "0.55" if horizon == 1 else "0.75"),
                 horizon,
                 "review" if review else "initial",
             )
@@ -541,3 +541,87 @@ def test_news_batch_uses_existing_budget_and_never_runs_at_0905(tmp_path):
         "MODEL_TRANSPORT_NOT_ADMITTED"
     }
     assert len(calls) == 1
+
+
+def test_v2613_matches_frozen_news_question_variants():
+    import hashlib
+    import json
+
+    from quanthus.decision_api.backends import request_to_openai_ga
+
+    expected = (
+        (None, "1c8efbddc766f985c2a28582221832445104cbf52782f424afc7d81b278f78c2"),
+        ((), "9bf89854f94af7bc61479352a8bdc4660bd9ae37bb81d607eccb0c4b897cb864"),
+    )
+    for known, checksum in expected:
+        req = batch_request("gpt-6-luna", (PublicCase("news", "证据", known_material=known),))
+        questions = request_to_openai_ga(req)["questions"]
+        frozen = json.dumps(questions, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+        assert hashlib.sha256(frozen.encode()).hexdigest() == checksum
+
+
+@pytest.mark.parametrize(
+    ("scope", "direction", "confidence", "status", "display_direction", "label"),
+    [
+        ("MACRO_OR_MARKET", "HEADWIND", 0.80, "ACCEPTED", "HEADWIND", None),
+        ("SECTOR_OR_INDUSTRY", "HEADWIND", 0.64, "MODEL_LOW_CONFIDENCE", "HEADWIND", "低置信倾向"),
+        ("SECTOR_OR_INDUSTRY", "NEUTRAL_OR_UNCLEAR", 0.80, "ACCEPTED", None, None),
+    ],
+)
+def test_v2613_news_cards_preserve_scope_direction_and_confidence(
+    scope, direction, confidence, status, display_direction, label
+):
+    from quanthus.decision_api.backends import parse_openai_ga_response
+    from quanthus.sentiment.decisions import DecisionLane
+
+    class Replay:
+        def decide(self, request):
+            choices = {
+                "source_certainty": "OFFICIAL_CONFIRMED",
+                "impact_scope": scope,
+                "direction": direction,
+            }
+            answers = []
+            for question in request.questions:
+                key = question.name.split(".")[-1]
+                answer = {"type": question.type, "name": question.name}
+                if key == "is_substantive_new_shock":
+                    answer["probability"] = 0.95
+                elif key == "impact_horizon":
+                    answer.update(
+                        score=2,
+                        confidence=0.99,
+                        probabilities=[
+                            {
+                                "label": "WEEKS_TO_QUARTER",
+                                "value": 2,
+                                "probability": 1.0,
+                            }
+                        ],
+                    )
+                else:
+                    answer.update(
+                        choice=choices[key],
+                        confidence=0.90
+                        if request.model == "review" or key != "direction"
+                        else confidence,
+                    )
+                answers.append(answer)
+            return parse_openai_ga_response({"model": request.model, "answers": answers})
+
+    when = "2026-03-23T07:00:00+08:00"
+    source = row("policy", when, received=when, kind="news")
+    text = "半导体公司正式签署供应协议"
+    source.update(title=text, content=text, content_sha256=sha256_text(text))
+    stages = run(
+        package(source), v26(), ACTUAL, lane=DecisionLane("primary", "review", replay=Replay())
+    )["stages"]
+    (card,) = stages[1]["cards"]
+    assert card["opinion"]["impact_scope"] == scope
+    assert card["event_direction"] == display_direction
+    assert card["event_status"] == status and card.get("direction_label") == label
+    assert card["action"] == "READ_ONLY"
+    if scope == "MACRO_OR_MARKET":
+        assert card["topics"] == ("semiconductor",)
+        assert stages[1]["price"] == []
+    assert stages[2]["network_calls"] == 0

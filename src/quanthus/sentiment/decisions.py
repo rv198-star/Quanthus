@@ -59,13 +59,28 @@ _NEWS: tuple[DecisionQuestion, ...] = (
         "CREDIBLE_MEDIA_UNCONFIRMED",
         "RUMOR_SPECULATION",
     ),
-    _choice(
-        "相对给定产业主题，文本所述消息的直接传导方向是什么？",
-        "cluster_direction",
-        "TAILWIND",
-        "HEADWIND",
-        "CHAIN_SPLIT",
-        "MACRO_ONLY",
+    ChoiceQuestion(
+        "根据文本所述事实的直接影响，判断主要影响范围。全市场或整体经济选宏观，"
+        "特定行业或板块选行业，主要限于一家公司选单一公司，无实质影响选无。",
+        (
+            ChoiceOption("MACRO_OR_MARKET", "全市场或宏观"),
+            ChoiceOption("SECTOR_OR_INDUSTRY", "特定行业或板块"),
+            ChoiceOption("SINGLE_COMPANY", "单一公司"),
+            ChoiceOption("NO_MATERIAL_IMPACT", "无实质影响"),
+        ),
+        "impact_scope",
+    ),
+    ChoiceQuestion(
+        "判断文本所述事实的直接传导方向。主题指定时按该主题判断，"
+        "主题未指定时按文本的主要直接影响对象判断。"
+        "多空效应并存选多空分化，没有明确有利或不利的依据选中性或不明。",
+        (
+            ChoiceOption("TAILWIND", "利好"),
+            ChoiceOption("HEADWIND", "利空"),
+            ChoiceOption("CHAIN_SPLIT", "多空分化"),
+            ChoiceOption("NEUTRAL_OR_UNCLEAR", "中性或不明"),
+        ),
+        "direction",
     ),
     _score(
         "评估基本面影响持续期。",
@@ -116,6 +131,7 @@ class Opinion:
     confidence: Decimal
     level: int
     request_sha256: str
+    impact_scope: str | None = None
 
 
 @dataclass(frozen=True)
@@ -164,28 +180,25 @@ def _opinion(
     answers = tuple(response.require_named(f"c{index:03d}.{atom.name}") for atom in atoms)
     predicate, choice, *remaining = answers
     score = remaining[-1]
-    direction = remaining[0] if tree == "news" else None
+    scope, direction = remaining[:2] if tree == "news" else (None, None)
     if (
         not isinstance(predicate, PredicateAnswer)
         or not isinstance(choice, ChoiceAnswer)
         or not isinstance(score, ScoreAnswer)
-        or (tree == "news" and not isinstance(direction, ChoiceAnswer))
     ):
         raise ValueError("MODEL_INVALID_ANSWER")
-    choices = atoms[1]
-    if not isinstance(choices, ChoiceQuestion) or choice.choice not in tuple(
-        option.value for option in choices.choices
-    ):
-        raise ValueError("MODEL_INVALID_ANSWER")
-    if isinstance(direction, ChoiceAnswer):
-        directions = _NEWS[2]
-        if not isinstance(directions, ChoiceQuestion) or direction.choice not in tuple(
-            option.value for option in directions.choices
+    confidences: tuple[float, ...] = (choice.confidence, score.confidence)
+    choice_atoms: tuple[tuple[ChoiceAnswer, DecisionQuestion], ...] = ((choice, atoms[1]),)
+    if tree == "news":
+        if not isinstance(scope, ChoiceAnswer) or not isinstance(direction, ChoiceAnswer):
+            raise ValueError("MODEL_INVALID_ANSWER")
+        choice_atoms += ((scope, atoms[2]), (direction, atoms[3]))
+        confidences += (scope.confidence, direction.confidence)
+    for answer, atom in choice_atoms:
+        if not isinstance(atom, ChoiceQuestion) or answer.choice not in tuple(
+            option.value for option in atom.choices
         ):
             raise ValueError("MODEL_INVALID_ANSWER")
-    confidences: tuple[float, ...] = (choice.confidence, score.confidence)
-    if isinstance(direction, ChoiceAnswer):
-        confidences += (direction.confidence,)
     if (
         not all(0 <= number <= 1 for number in (predicate.probability, *confidences))
         or not 0 <= score.score <= 3
@@ -200,10 +213,13 @@ def _opinion(
     return Opinion(
         fixed(Decimal(str(predicate.probability))),
         str(choice.choice),
-        str(direction.choice) if isinstance(direction, ChoiceAnswer) else None,
+        str(direction.choice)
+        if isinstance(direction, ChoiceAnswer) and direction.choice != "NEUTRAL_OR_UNCLEAR"
+        else None,
         fixed(Decimal(str(min(confidences)))),
         level,
         request_digest(request),
+        str(scope.choice) if isinstance(scope, ChoiceAnswer) else None,
     )
 
 

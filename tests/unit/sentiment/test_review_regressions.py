@@ -429,3 +429,28 @@ def test_n3_first_scheduled_session_required_even_when_only_later_bar_received(b
         ).status
         == "GENUINE_OVERNIGHT_BID"
     )
+
+    intraday = replace(event, clock=clock(opened + timedelta(minutes=30)))
+    pre_event_gap = replace(bar, low=Decimal("99"), close=Decimal("100"))
+    before_full_session = price_tree(
+        intraday,
+        "semiconductor",
+        (pre_event_gap,),
+        bar.received_at,
+        gauge,
+        policy,
+        sessions=both,
+    )
+    assert before_full_session.status == "ANCHOR_UNAVAILABLE"
+
+    after_full_session = price_tree(
+        intraday,
+        "semiconductor",
+        (pre_event_gap, later),
+        checked_at,
+        gauge,
+        policy,
+        sessions=both,
+    )
+    assert after_full_session.status == "GENUINE_OVERNIGHT_BID"
+    assert after_full_session.anchor == later

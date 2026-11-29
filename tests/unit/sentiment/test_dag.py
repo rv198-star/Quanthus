@@ -285,7 +285,7 @@ def test_anchor_dst_holiday_late_incomplete_and_price_controls(policy):
     market, tz = ZoneInfo("America/New_York"), ZoneInfo("Asia/Shanghai")
     gauge = Gauge("INT_NEUTRAL", "COMPLETE", (), ())
     for month, hour in ((1, 5), (7, 4)):
-        at = datetime(2021, month, 6, 10, tzinfo=market)
+        at = datetime(2021, month, 6, 9, tzinfo=market)
         close = at.replace(hour=16)
         row = AnchorBar(
             "SOX",

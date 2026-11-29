@@ -254,8 +254,7 @@ def _qualified_bar(row: AnchorBar, published: datetime, cutoff: datetime) -> boo
         row.status == "COMPLETE"
         and bool(row.source_id.strip())
         and all(aware(clock) for clock in (row.session_open, row.session_close, row.received_at))
-        and row.session_open < row.session_close <= row.received_at <= cutoff
-        and published < row.session_close
+        and published <= row.session_open < row.session_close <= row.received_at <= cutoff
         and all(isinstance(price, Decimal) and price.is_finite() and price > 0 for price in prices)
         and row.low <= min(row.open, row.close) <= max(row.open, row.close) <= row.high
     )
@@ -278,14 +277,15 @@ def price_tree(
         return SectorFinding(cluster_id, event, "NO_DIRECTIONAL_CONFIRMATION", "CONTESTED", None)
     if event.clock.precision != "EXACT":
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
-    # Use the declared session calendar even when its first print is missing.
+    # The opening gap is meaningful only if the session starts at or after publication.
+    # Keep the first scheduled session even when its price observation is missing.
     relevant = [session for session in sessions if session.anchor_id == anchor_id]
     if any(not session.visible(cutoff) for session in relevant):
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
     expected = {
         (session.session_open, session.session_close)
         for session in relevant
-        if event.clock.published_at < session.session_close
+        if event.clock.published_at <= session.session_open
     }
     if not expected:
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)

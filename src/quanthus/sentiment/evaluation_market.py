@@ -155,7 +155,16 @@ def freeze_fact_cards(
     """Build all nine cards from daily closes and an independent trading calendar."""
     calendar = _calendar(sessions)
     days = sorted(set(signal_days))
-    if not days or (diagnostic and not set(days) <= DIAGNOSTIC_DAYS):
+    # An early 11-24 receipt belongs to that result session and uses 11-23 close.
+    first_result = date(2026, 11, 24)
+    preceding_signal = date(2026, 11, 23)
+    early = (
+        preceding_signal in calendar
+        and calendar.index(preceding_signal) + 1 < len(calendar)
+        and calendar[calendar.index(preceding_signal) + 1] == first_result
+    )
+    admitted = DIAGNOSTIC_DAYS | ({preceding_signal} if early else set())
+    if not days or (diagnostic and not set(days) <= admitted):
         raise ValueError("EVALUATION_SIGNAL_DAY_OUTSIDE_PARTITION")
     snapshot = tuple(closes)
     output = []

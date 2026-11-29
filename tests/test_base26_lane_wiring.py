@@ -34,7 +34,9 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
     first = tmp_path / "first"
     first.mkdir()
     ods, dwd, receipt, contract0, _ = source_pair(first, source_closure, original, monkeypatch)
-    selection, roots, configuration = standard_next_inputs(tmp_path / "nextbase", ods, dwd, "a" * 40)
+    nextbase = tmp_path / "nextbase"
+    nextbase.mkdir()
+    selection, roots, configuration = standard_next_inputs(nextbase, ods, dwd, "a" * 40)
     frozen = freeze(selection, roots)
     inputs = VerifiedInputs.verify(frozen, roots)
 

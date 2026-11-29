@@ -19,7 +19,17 @@ from __future__ import annotations
 
 from quanthus.p12_history.clocks import iso
 
-SCHEMA = "p11.raw-history-input.v1"
+SCHEMA = "p11.raw-history-input.v2"
+# Round fullpool-evaluation-dev1-r1 (ruling FULLPOOL-SEAMS-DECISION sha256
+# 46a504f2, item D1 plan a): envelope member identity is the composite
+# package_id::member_id everywhere - the same key read_history registers
+# internally - because daily-core packages share relative member paths across
+# days (audit.json/reference/* ship in every increment with distinct bytes).
+# The package-relative path stays on member_path verbatim; the member set,
+# member bytes and digest rules are unchanged.  v2 envelopes are produced
+# from this version onward; the strict consumer accepts v1 (bare ids) and v2
+# (composite ids) on their own terms (see history_input.load_raw_history).
+V1_SCHEMA = "p11.raw-history-input.v1"
 
 
 def _num(value):
@@ -45,7 +55,7 @@ def member_entry(member, knowledge_at, visible_at, date_from=None, date_to=None,
         real knowledge clock verbatim for the October replay).
     A fact the source does not prove stays None, never a guess."""
     return {
-        "member_id": member.member_id,
+        "member_id": f"{member.package_id}::{member.member_id}",
         "package_id": member.package_id,
         "version": member.version,
         "member_path": member.member_id,

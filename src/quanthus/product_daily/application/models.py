@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from decimal import Decimal
 
 from quanthus.capabilities.accounting import AccountProjection
@@ -33,6 +34,108 @@ class SyntheticRuntimeAuthorization:
 
     def require(self, context: SyntheticContext) -> None:
         if context.mode != "synthetic" or context.account_id not in self.allowed_accounts:
+            raise FactError("UNAUTHORIZED_CONTEXT", "account not admitted by runtime policy")
+
+
+class IsolatedReplayRuntimeAuthorization:
+    """Versioned isolated-replay simulation runtime authorization.
+
+    Round fullpool-evaluation-dev1-r1 (chief-planner ruling
+    REPLAY-WRITE-AUTH-DECISION sha256 a0b07b57, plan a): the isolated
+    historical-replay write mode needs a simulation-mode runtime
+    authorization the synthetic family structurally cannot supply (its
+    require() hard-refuses non-synthetic contexts).  This authority admits
+    ONLY contexts that carry BOTH isolation proofs at once:
+
+      1. the account bears the declared isolation marker prefix
+         (e.g. SYN-launch-replay-202611 under prefix SYN-launch-replay-)
+         and is in the admitted set;
+      2. the runtime state root bound at construction is a directory
+         outside every production surface (never an absolute /srv/...
+         deployment path, never a path naming a production store root),
+         and its ledger lineage is either absent (a fresh isolated root)
+         or already stamped by this same isolated-replay family - a
+         pre-existing foreign ledger is refused rather than adopted.
+
+    The mode must be exactly 'simulation'; synthetic/live contexts are
+    refused here just as simulation contexts are refused by the synthetic
+    authority - the two families never substitute for one another.
+
+    Hard protection per the ruling: neither the account marker alone nor
+    the root alone is sufficient; both are validated together, so a
+    replay write can never land in the 8790 personal ledger or any
+    production path.  The existing synthetic authority and the formal
+    daily authorization behavior stay byte-identical.
+
+    Retirement: when the #724 acceptance closes, this authority is
+    deleted if the 8792 historical-replay experience does not adopt it
+    (ruling exit condition).
+    """
+
+    AUTHORITY_ID = "isolated-replay-simulation:v1"
+    LINEAGE_STAMP = "isolated-replay-simulation-root.v1"
+
+    def __init__(
+        self,
+        allowed_accounts,
+        *,
+        isolation_prefix: str,
+        state_root,
+        production_roots=(),
+    ) -> None:
+        if not isinstance(isolation_prefix, str) or not isolation_prefix.startswith("SYN-"):
+            raise FactError(
+                "UNAUTHORIZED_CONTEXT",
+                "isolated-replay isolation prefix must be a SYN- family marker",
+            )
+        accounts = frozenset(allowed_accounts)
+        if not accounts or any(
+            not isinstance(x, str) or not x.startswith(isolation_prefix) for x in accounts
+        ):
+            raise FactError(
+                "UNAUTHORIZED_CONTEXT",
+                "isolated-replay accounts must carry the isolation marker prefix",
+            )
+        root = Path(state_root).resolve()
+        parts = set(root.parts)
+        if root.is_absolute() and (str(root).startswith("/srv/") or "srv" in parts):
+            raise FactError(
+                "UNAUTHORIZED_CONTEXT",
+                "isolated-replay state root must not resolve inside production /srv deployment paths",
+            )
+        for prod in production_roots:
+            prod_path = Path(prod).resolve()
+            if root == prod_path or str(root).startswith(str(prod_path) + "/"):
+                raise FactError(
+                    "UNAUTHORIZED_CONTEXT",
+                    "isolated-replay state root must not resolve inside the production ledger root " + str(prod_path),
+                )
+        # Ledger lineage: a fresh root (no ledger yet) or a root already
+        # stamped by this same isolated family is admissible; a foreign
+        # pre-existing ledger is never adopted silently.
+        stamp = root / ("." + self.LINEAGE_STAMP)
+        ledger = root / "p12-paper-facts.sqlite"
+        if ledger.exists() and not stamp.exists():
+            raise FactError(
+                "UNAUTHORIZED_CONTEXT",
+                "the state root already carries a ledger without the isolated-replay lineage stamp; foreign ledgers are never adopted",
+            )
+        self.authority_id = self.AUTHORITY_ID
+        self.allowed_accounts = accounts
+        self.isolation_prefix = isolation_prefix
+        self.state_root = root
+        # Stamp the root when the facts service first opens it: restarts
+        # of the same isolated lineage are the two-package-one-account
+        # continuation, not foreign adoption.
+        root.mkdir(parents=True, exist_ok=True)
+        if not stamp.exists():
+            stamp.write_text(self.AUTHORITY_ID + chr(10))
+
+    def require(self, context) -> None:
+        if (
+            getattr(context, "mode", None) != "simulation"
+            or getattr(context, "account_id", None) not in self.allowed_accounts
+        ):
             raise FactError("UNAUTHORIZED_CONTEXT", "account not admitted by runtime policy")
 
 

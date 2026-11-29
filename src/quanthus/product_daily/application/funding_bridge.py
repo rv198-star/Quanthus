@@ -1471,11 +1471,11 @@ class FundingBridgeService:
         authorization.require(authorized_context)
         self._port = port
         self._authorization = authorization
-        self._context = validate_context(authorized_context)
+        self._context = validate_context(authorized_context, authorization)
         self._temporal_profile = temporal_profile
 
     def _context_for(self, context: SyntheticContext) -> SyntheticContext:
-        value = validate_context(context)
+        value = validate_context(context, self._authorization)
         self._authorization.require(value)
         if (
             value.account_id != self._context.account_id

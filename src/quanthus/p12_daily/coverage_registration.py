@@ -520,6 +520,7 @@ def resolve_registered_coverage(
     core_manifest_sha256: str,
     receipt_path=None,
     now=None,
+    selection_as_of=None,
 ) -> ResolvedCoverage:
     """Consumer independent read-verify: index first, then bytes, then sha.
 
@@ -565,7 +566,26 @@ def resolve_registered_coverage(
             + str(core_manifest_sha256)[:26] + "…"
             + "; the same-batch Core identity anchor is broken"
         )
-    outcome = select_version_as_of(index, decision_cutoff)
+    # Version-visibility selection instant: the cutoff governs CONTENT
+    # validity (batch scope, source facts and effective times); the
+    # artifact admission clock defaults to that same cutoff.  Under an
+    # ENGINEERING_REPLAY_AS_OBSERVED context (chief-planner ruling on the
+    # launch-intervention smoke chain, confirming the D3 after-the-fact
+    # wording) the artifact's own sign/visibility/receive/read/verify
+    # clocks are the real consumption instants, so the caller passes the
+    # actual selection instant - post-hoc signed coverage never becomes
+    # structurally invisible to the historical smoke it was signed for.
+    # The strict daily path passes nothing and stays byte-identical.
+    if selection_as_of is not None:
+        if selection_as_of.tzinfo is None or selection_as_of.utcoffset() is None:
+            _fail("selection_as_of must carry a timezone")
+        outcome = select_version_as_of(index, selection_as_of)
+        outcome["selection"]["selection_instant_role"] = (
+            "engineering_replay_as_observed_actual_clock"
+        )
+        outcome["selection"]["content_validity_cutoff"] = decision_cutoff.isoformat()
+    else:
+        outcome = select_version_as_of(index, decision_cutoff)
     entry = outcome["entry"]
     selection = outcome["selection"]
 

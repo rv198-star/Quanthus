@@ -3892,7 +3892,7 @@ def build_synthetic_fact_service(
     clock: Callable[[], datetime] | None = None,
 ) -> SyntheticFactService:
     authorization.require(context)
-    trusted_context = validate_context(context)
+    trusted_context = validate_context(context, authorization)
     return SyntheticFactService(
         SQLiteSyntheticFactsAdapter(path, fault_hook=fault_hook, clock=clock),
         trusted_context,

@@ -156,7 +156,10 @@ def _project_member(member, sessions_set, needed_listings, security_by_listing, 
                 # row's own business key + knowledge clock - so every
                 # price line traces back to a unique member version and
                 # source revision, never an anonymous row.
-                "member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}",
+                # v2 envelope identity: composite package::member key
+                # everywhere (ruling 46a504f2 D1-a) - daily-core packages
+                # share relative member paths across days.
+                "member_id": f"{member.package_id}::{member.member_id}", "member_key": f"{member.package_id}::{member.member_id}",
                 "package_id": member.package_id,
                 "package_kind": member.package_kind,
                 "source_record_id": str(rec.get("source_record_id") or ""),

@@ -21,7 +21,10 @@ from quanthus.platform.p12.paper_fixture import (
     build_quote_live_marks,
 )
 from quanthus.platform.p12.assembly import build_synthetic_runtime
-from quanthus.product_daily.application.models import SyntheticRuntimeAuthorization
+from quanthus.product_daily.application.models import (
+    IsolatedReplayRuntimeAuthorization,
+    SyntheticRuntimeAuthorization,
+)
 
 
 def build_replay_app(
@@ -30,6 +33,7 @@ def build_replay_app(
     clock,
     decision_source: PublishedPackageSource,
     account_id: str = "SYN-PAPER-A",
+    account_mode: str = "synthetic",
     policy=None,
     fixture_path: Path | None = None,
 ):
@@ -46,13 +50,37 @@ def build_replay_app(
             clock=clock,
         )
         policy = runtime.bindings["SYN-P12-A"].application.policy
+    # Runtime authorization family follows the account mode (ruling
+    # REPLAY-WRITE-AUTH-DECISION sha256 a0b07b57): simulation replay
+    # accounts are admitted by the versioned isolated-replay authority -
+    # the account must carry the SYN- isolation marker and the state root
+    # must be an isolated, non-production lineage (both validated
+    # together inside the authority).  Synthetic accounts keep the
+    # original local-paper authority byte-identical; any other mode is
+    # refused outright rather than silently coerced.
+    if account_mode == "simulation":
+        authorization = IsolatedReplayRuntimeAuthorization(
+            frozenset({account_id}),
+            isolation_prefix="SYN-launch-replay-",
+            state_root=state_dir,
+        )
+    elif account_mode == "synthetic":
+        authorization = SyntheticRuntimeAuthorization(
+            "local-paper:v1", frozenset({account_id})
+        )
+    else:
+        from quanthus.shared.fact_contracts import FactError as _FactError
+
+        raise _FactError(
+            "UNAUTHORIZED_CONTEXT",
+            "replay account mode " + repr(account_mode) + " has no runtime authorization family",
+        )
     return build_paper_application(
         state_dir=state_dir,
         policy=policy,
-        authorization=SyntheticRuntimeAuthorization(
-            "local-paper:v1", frozenset({account_id})
-        ),
+        authorization=authorization,
         account_id=account_id,
+        account_mode=account_mode,
         now=clock,
         decision_source=decision_source,
         live_marks=None,

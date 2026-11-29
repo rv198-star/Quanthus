@@ -177,7 +177,9 @@ def test_injection_success_read_status_and_digests(tmp_path):
     assert outcome["ok"] is True, outcome.get("error")
     assert outcome["reader_status"] == "READ"
     envelope = outcome["raw_history"]
-    assert envelope["schema_version"] == "p11.raw-history-input.v1"
+    # v2 envelope contract (ruling FULLPOOL-SEAMS-DECISION sha256 46a504f2,
+    # item D1 plan a): composite package::member identity everywhere.
+    assert envelope["schema_version"] == "p11.raw-history-input.v2"
     assert outcome["envelope_sha256"].startswith("sha256:")
     assert outcome["coverage_sha256"].startswith("sha256:")
     binding = outcome["source_map_binding"]

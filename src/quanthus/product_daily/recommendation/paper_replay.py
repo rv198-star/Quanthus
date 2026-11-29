@@ -1044,7 +1044,7 @@ def build_replay_envelope(
         <= market_date
     ]
     envelope = {
-        "schema_version": "p11.raw-history-input.v1",
+        "schema_version": "p11.raw-history-input.v2",
         "market_date": market_date.isoformat(),
         "decision_cutoff": decision_cutoff.isoformat(),
         "source_members": [dict(m) for m in request.source_members],
@@ -1073,6 +1073,13 @@ def build_replay_envelope(
 # The October Base 2.5.1 venue reference (primary key venue_id, column mic_code).
 # #749 projects XSHG/XSHE to SSE/SZSE for H1. Keep both source domains on the wire.
 _VENUE_MEMBER = "payload/dwd_trading_venue/all/part-000000.parquet"
+# v2 envelope identity (ruling FULLPOOL-SEAMS-DECISION sha256 46a504f2, item
+# D1 plan a): source_members entries are keyed by the composite
+# package_id::member_path; the October venue member ships under the pinned
+# standard-base package, so its composite registration key is fixed.
+_VENUE_MEMBER_COMPOSITE = (
+    "standard-base-2.5.1-8cd966be87fc::" + _VENUE_MEMBER
+)
 _VENUE_SHA = "sha256:ba7e6c9bdcde4918c3167e1efbd9db49b02244fbd64f4d2c5da343b219ad5fed"
 _OCTOBER_VENUES = {
     "SSE": ("XSHG", "venue_bec59e31eb6bb28111a10d7e6d2c689f"),
@@ -1085,11 +1092,17 @@ def _bound_action_venues(request: ReplayRequest, identity: Mapping[str, Any]) ->
     if not isinstance(venue, str) or not venue:
         return frozenset()
     exact = frozenset((venue,))
-    if venue not in _OCTOBER_VENUES or _VENUE_MEMBER not in (
-        identity.get("depends_on_member_ids") or ()
+    # v2: identity evidence chains carry composite member keys; a v1 wire
+    # (bare member path) is still recognised verbatim so both versions bind.
+    _deps = identity.get("depends_on_member_ids") or ()
+    if venue not in _OCTOBER_VENUES or (
+        _VENUE_MEMBER_COMPOSITE not in _deps and _VENUE_MEMBER not in _deps
     ):
         return exact
-    members = [m for m in request.source_members if m.get("member_id") == _VENUE_MEMBER]
+    members = [
+        m for m in request.source_members
+        if m.get("member_id") in (_VENUE_MEMBER_COMPOSITE, _VENUE_MEMBER)
+    ]
     if len(members) != 1:
         return exact
     member = members[0]

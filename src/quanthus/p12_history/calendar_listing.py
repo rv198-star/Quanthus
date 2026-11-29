@@ -203,7 +203,10 @@ def read_calendar_rows(source_map: SourceMap, market_date: date):
                 close_at=parse_ts(rec.get("close_at")),
                 observation_start=parse_ts(rec.get("observation_start")),
                 knowledge_from=knowledge_from,
-                source_member_id=member.member_id,
+                # v2 envelope identity: the composite package::member key the
+                # reader registers internally - daily-core packages share
+                # relative member paths across days (ruling 46a504f2 D1-a).
+                source_member_id=f"{member.package_id}::{member.member_id}",
             )
             key = (row.venue_id, row.session_date)
             prior = rows.get(key)
@@ -285,7 +288,7 @@ def read_listing_rows(source_map: SourceMap, market_date: date):
                     effective_from=eff_from,
                     effective_to=eff_to,
                     knowledge_from=knowledge_from,
-                    source_member_id=member.member_id,
+                    source_member_id=f"{member.package_id}::{member.member_id}",
                 )
             )
             n += 1

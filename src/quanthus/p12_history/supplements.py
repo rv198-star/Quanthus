@@ -225,11 +225,11 @@ def read_limits(source_map: SourceMap, market_date: date):
             continue
         regimes.extend(recs)
         reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
-    for member in source_map.base_members("dwd_tradability_state"):
+    def _read_tradability_member(member):
         verify = source_map.verify_member(member)
         if not verify.get("matches"):
             reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "SHA_MISMATCH", "sha256": member.sha256, "verify": verify, "sha_match": False, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
-            continue
+            return
         try:
             recs = _rows(
                 member.abs_path,
@@ -239,7 +239,26 @@ def read_limits(source_map: SourceMap, market_date: date):
             )
         except Exception as exc:  # noqa: BLE001
             reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "UNREADABLE", "error": str(exc)})
-            continue
+            return
         tradability.extend(recs)
         reads.append({"member_id": member.member_id, "member_key": f"{member.package_id}::{member.member_id}", "status": "READ", "rows": len(recs), "sha256": member.sha256, "sha_match": True, "verified_at": verify.get("verified_at"), "hash_started_at": verify.get("hash_started_at"), "hash_finished_at": verify.get("hash_finished_at")})
+
+    for member in source_map.base_members("dwd_tradability_state"):
+        _read_tradability_member(member)
+    # Daily-core increment tradability members (round fullpool-evaluation-dev1-r1):
+    # the tradability state ships per market day inside the daily core exactly
+    # like the bar member; the base month partitions structurally stop at the
+    # parent's business_through, so a day beyond the base window is only
+    # coverable through these members.  Same consumption contract as
+    # read_bars' daily_member branch - the joined facts are identical rows,
+    # verified byte for byte before any projection.  Only members at or before
+    # the market date are read: a post-T increment is a future fact for this
+    # signal day and must never enter its input.
+    for day in source_map.daily_open_days():
+        if str(day) > market_date.isoformat():
+            continue
+        member = source_map.daily_member(day, "dwd_tradability_state")
+        if member is None:
+            continue
+        _read_tradability_member(member)
     return {"price_limit_regimes": regimes, "tradability_state": tradability}, {"reads": reads}

@@ -418,7 +418,7 @@ class AccountFactsUnavailable(FactError):
 
 
 def _account_facts(
-    state_dir: Path, account_id: str
+    state_dir: Path, account_id: str, account_mode: str = "synthetic"
 ) -> tuple[
     tuple[HeldPositionFact, ...],
     tuple[PendingSecurity, ...],
@@ -465,15 +465,35 @@ def _account_facts(
             build_synthetic_fact_service,
         )
         from quanthus.product_daily.application.models import (
+            IsolatedReplayRuntimeAuthorization,
             SyntheticRuntimeAuthorization,
         )
 
+        # Runtime authorization family follows the run's account mode
+        # (ruling REPLAY-WRITE-AUTH-DECISION sha256 a0b07b57): the
+        # isolated replay ledger binds simulation contexts through the
+        # versioned isolated-replay authority; synthetic accounts keep
+        # the original synthetic authority byte-identical.  Any other
+        # mode has no ledger read family and is refused.
+        mode = account_mode or "synthetic"
+        if mode == "simulation":
+            authorization = IsolatedReplayRuntimeAuthorization(
+                frozenset({account_id}),
+                isolation_prefix="SYN-launch-replay-",
+                state_root=state_dir,
+            )
+        elif mode == "synthetic":
+            authorization = SyntheticRuntimeAuthorization(
+                "local-paper:v1", frozenset({account_id})
+            )
+        else:
+            raise FactError(
+                "UNAUTHORIZED_CONTEXT",
+                "account mode " + repr(mode) + " has no ledger read authorization family",
+            )
         context = SyntheticContext(
-            account_id, "synthetic", "p12-daily-job", datetime.now(EXCHANGE_TZ),
+            account_id, mode, "p12-daily-job", datetime.now(EXCHANGE_TZ),
             "complete-cash-only",
-        )
-        authorization = SyntheticRuntimeAuthorization(
-            "local-paper:v1", frozenset({account_id})
         )
         facts = build_synthetic_fact_service(
             store_path,
@@ -1053,7 +1073,7 @@ def _run_daily_inner(
                 pending_securities,
                 account_state,
                 ledger_snapshot_digest,
-            ) = _account_facts(state_dir, account_id)
+            ) = _account_facts(state_dir, account_id, account_mode)
         except AccountFactsUnavailable as exc:
             _blocked_receipt(
                 receipt,
@@ -1281,7 +1301,7 @@ def _run_daily_inner(
         "expected_schema": "p11.raw-history-input.v1",
         "present": isinstance(raw_history, dict),
     }
-    if raw_history is None or raw_history_marker != "p11.raw-history-input.v1":
+    if raw_history is None or raw_history_marker not in ("p11.raw-history-input.v1", "p11.raw-history-input.v2"):
         detail = (
             "raw history input unavailable: the H1 raw-history reader supplied "
             + (

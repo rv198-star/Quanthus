@@ -248,19 +248,38 @@ def build_e1_entry(
                 return value[:-1] + "+00:00"
             return value
 
+        # v2 envelope identity (ruling FULLPOOL-SEAMS-DECISION sha256
+        # 46a504f2, D1 plan a): the envelope registers members by the
+        # composite package_id::member_id key (the reader's member_key),
+        # so the same-T consumption evidence MUST bind the request by
+        # that same key - a bare member_id never matches a v2 envelope
+        # registration.  The key form follows the schema THIS run
+        # produced: v2 composite, v1 bare (the reader registers both
+        # shapes; only the envelope contract version differs).
+        is_v2 = (
+            getattr(result, "raw_history", None) is not None
+            and result.raw_history.get("schema_version")
+            == "p11.raw-history-input.v2"
+        )
+
+        def _wire_member_id(m):
+            if is_v2:
+                return str(m.get("member_key") or m.get("package_key") or m.get("member_id"))
+            return str(m.get("member_id"))
+
         verify_by_member = {
-            m.get("member_id"): m.get("verify_at")
+            _wire_member_id(m): m.get("verify_at")
             for m in members
             if isinstance(m, dict)
         }
         member_evidence = tuple(
             {
-                "member_id": m.get("member_id"),
+                "member_id": _wire_member_id(m),
                 "package_key": m.get("package_key"),
                 "version": m.get("version"),
                 "digest": m.get("sha256"),
                 "available_at": _iso_offset(
-                    verify_by_member.get(m.get("member_id"))
+                    verify_by_member.get(_wire_member_id(m))
                 ),
                 "required": bool(m.get("relevant_for_T")),
             }
@@ -268,7 +287,7 @@ def build_e1_entry(
             if isinstance(m, dict)
         )
         required_member_ids = tuple(
-            str(m.get("member_id"))
+            _wire_member_id(m)
             for m in members
             if isinstance(m, dict) and m.get("relevant_for_T")
         )

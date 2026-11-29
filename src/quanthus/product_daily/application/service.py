@@ -48,10 +48,10 @@ class SyntheticFactService:
         self._port = port
         authorization.require(authorized_context)
         self._authorization = authorization
-        self._authorized_context = validate_context(authorized_context)
+        self._authorized_context = validate_context(authorized_context, authorization)
 
     def _authorize(self, context: SyntheticContext) -> SyntheticContext:
-        validated = validate_context(context)
+        validated = validate_context(context, self._authorization)
         self._authorization.require(validated)
         if validated != self._authorized_context:
             raise FactError("UNAUTHORIZED_CONTEXT", "account or trusted baseline context differs")

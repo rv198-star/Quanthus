@@ -429,6 +429,21 @@ _P1_PACKAGE = "base-ods"
 _P1_MEMBER_KEY = f"{_P1_PACKAGE}::{_P1_LEDGER_ID}"
 
 
+def _composite_member_id(package: str, member_id: str) -> str:
+    """The v2 composite member identity (ruling FULLPOOL-SEAMS-DECISION
+    sha256 46a504f2, D1 plan a): source_members entries carry member_id
+    as package_id::member_id.  A v1 wire (bare member_id) resolves to the
+    same composite key against its declared package; an already-composite
+    id is never re-prefixed (the double-prefix defect this helper
+    prevents)."""
+    if not isinstance(member_id, str) or not member_id:
+        return member_id
+    prefix = str(package) + "::"
+    if member_id.startswith(prefix):
+        return member_id
+    return prefix + member_id
+
+
 def _ordinary_member_index(
     request: Any, consumption: Mapping[str, Any]
 ) -> dict[str, Mapping[str, Any]]:
@@ -440,7 +455,10 @@ def _ordinary_member_index(
         return {}
 
     def check_key(record: Mapping[str, Any], package: str, mid: str) -> None:
-        expected = f"{package}::{mid}"
+        # v2 (ruling 46a504f2 D1-a): the composite key IS the member
+        # identity - member_key/package_key equal the composite id itself,
+        # never a double-prefixed package::package::member.
+        expected = _composite_member_id(package, mid)
         if record.get("package_id", package) != package or any(
             record[field] != expected for field in ("member_key", "package_key") if field in record
         ):
@@ -454,25 +472,45 @@ def _ordinary_member_index(
         if "::" in package:
             _fail("replay_member_identity_mismatch", f"invalid source package for {mid}")
         check_key(source, package, mid)
-        sources.setdefault(mid, []).append(package)
+        # v2 composite ids ARE the envelope wire identity and key by
+        # themselves; a bare v1 id keys verbatim (backward compat).
+        join_id = mid
+        sources.setdefault(join_id, []).append(package)
 
     by_id: dict[str, Mapping[str, Any]] = {}
     for row in rows:
         if not isinstance(row, Mapping) or not isinstance(row.get("member_id"), str):
             _fail("replay_package_clock_mismatch", "missing ordinary receipt member identity")
-        mid = row["member_id"]
-        packages = sources.get(mid, [])
+        raw_mid = row["member_id"]
+        # Join identity: receipt rows register their composite key on
+        # member_key (the reader emits it on every row, v1 and v2 alike).
+        # A v2 envelope keys its sources by the composite id, so the
+        # receipt joins through member_key; a v1 envelope keys them bare,
+        # so the receipt joins through its bare member_id.  The wire
+        # identity carried forward is the source's own member_id form.
+        keyed = str(row.get("member_key") or row.get("package_key") or raw_mid)
+        packages = sources.get(keyed, [])
+        mid = keyed
+        if not packages and keyed != raw_mid:
+            packages = sources.get(raw_mid, [])
+            mid = raw_mid
         if len(packages) != 1:
             _fail("replay_member_identity_mismatch", f"no unique source for receipt: {mid}")
         package = packages[0]
         # Legacy rows may omit the qualified fields. Explicit fields must name
         # the declared source, including on reads unused on the signal date.
-        check_key(row, package, mid)
+        check_key(row, package, raw_mid)
         previous = by_id.get(mid)
         # Only the final P1 read feeds intake. Its original failed attempts
-        # remain in the signed member_consumption receipt.
+        # remain in the signed member_consumption receipt.  The P1 ledger
+        # member may key composite (v2 wire) or bare (v1 wire) - both are
+        # the same identity.
+        is_p1 = (
+            (package, raw_mid) == (_P1_PACKAGE, _P1_LEDGER_ID)
+            or (package, mid) == (_P1_PACKAGE, _P1_MEMBER_KEY)
+        )
         if previous is not None and (
-            (package, mid) != (_P1_PACKAGE, _P1_LEDGER_ID)
+            not is_p1
             or previous.get("status") not in ("SHA_MISMATCH", "UNREADABLE")
             or previous.get("sha_match") is True
         ):
@@ -491,8 +529,11 @@ def _p1_read_error(
     """Join the reported READ to this request's source declaration and both intake receipts."""
 
     def matches(row: Mapping[str, Any]) -> bool:
+        # v2 (ruling 46a504f2 D1-a): envelope member_id IS the composite
+        # package::member key; v1 wires and receipt rows carry the bare
+        # ledger id on member_id with the composite on member_key.
         return (
-            row.get("member_id") == _P1_LEDGER_ID
+            row.get("member_id") in (_P1_LEDGER_ID, _P1_MEMBER_KEY)
             and row.get("member_key", _P1_MEMBER_KEY) == _P1_MEMBER_KEY
             and row.get("package_key", _P1_MEMBER_KEY) == _P1_MEMBER_KEY
             and row.get("package_id", _P1_PACKAGE) == _P1_PACKAGE
@@ -500,17 +541,24 @@ def _p1_read_error(
 
     if not matches(read) or read.get("member_key") != _P1_MEMBER_KEY:
         return "p1_member_identity_mismatch"
-    sources = [r for r in request.source_members if r.get("member_id") == _P1_LEDGER_ID]
+    sources = [
+        r for r in request.source_members
+        if r.get("member_id") in (_P1_LEDGER_ID, _P1_MEMBER_KEY)
+    ]
     rows = consumption.get("members") if isinstance(consumption, Mapping) else None
     if not isinstance(rows, (list, tuple)):
         return "p1_read_without_unique_member"
     ordinary = [
         r
         for r in rows
-        if isinstance(r, Mapping) and r.get("member_id") == _P1_LEDGER_ID
+        if isinstance(r, Mapping)
+        and (r.get("member_id") == _P1_LEDGER_ID or r.get("member_key") == _P1_MEMBER_KEY)
         and r.get("status", "READ") == "READ"
     ]
-    intake = [m for m in request.member_evidence if m.member_id == _P1_LEDGER_ID]
+    intake = [
+        m for m in request.member_evidence
+        if m.member_id in (_P1_LEDGER_ID, _P1_MEMBER_KEY)
+    ]
     if len(sources) != 1 or len(ordinary) != 1 or len(intake) != 1:
         return "p1_read_without_unique_member"
     source, row, member = sources[0], ordinary[0], intake[0]
@@ -553,7 +601,10 @@ def _p1_read_evidence(
     observed: datetime,
 ) -> dict[str, Any]:
     """Preserve failed attempts. Only corroborated successful reads can certify the ledger."""
-    required = _P1_LEDGER_ID in request.required_member_ids
+    required = any(
+        mid in (_P1_LEDGER_ID, _P1_MEMBER_KEY)
+        for mid in request.required_member_ids
+    )
     if "p1_exceptions" not in evidence:
         return dict(evidence)
     section = evidence.get("p1_exceptions")

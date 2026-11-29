@@ -26,6 +26,7 @@ from quanthus.shared.fact_contracts import FactError, digest
 from .rule_runner import RunnerOutput, RunnerRequest
 
 RAW_HISTORY_SCHEMA = "p11.raw-history-input.v1"
+RAW_HISTORY_SCHEMA_V2 = "p11.raw-history-input.v2"  # ruling 46a504f2 D1-a
 HISTORY_INPUTS_UNAVAILABLE = "history_inputs_unavailable"
 DECISION_SET_SCHEMA_V2 = "p12.decision-set.v2"
 
@@ -161,7 +162,7 @@ class P11HistoryRunner:
         raw_history = request.raw_history
         if (
             not isinstance(raw_history, dict)
-            or raw_history.get("schema_version") != RAW_HISTORY_SCHEMA
+            or raw_history.get("schema_version") not in (RAW_HISTORY_SCHEMA, RAW_HISTORY_SCHEMA_V2)
         ):
             raise FactError(
                 HISTORY_INPUTS_UNAVAILABLE,

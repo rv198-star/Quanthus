@@ -201,6 +201,7 @@ def build_paper_application(
     live_marks: Callable[[Iterable[str]], Mapping[str, Decimal]] | None = None,
     live_valuation_ref: str = "paper-live-quote",
     account_id: str | None = None,
+    account_mode: str = "synthetic",
 ) -> P12DesktopApplication:
     """Bind the dedicated paper account on the system clock.
 
@@ -215,7 +216,7 @@ def build_paper_application(
     as_of = clock()
     account = account_id or PAPER_ACCOUNT_ID
     context = SyntheticContext(
-        account, "synthetic", "p12-paper-service", as_of, "complete-cash-only"
+        account, account_mode, "p12-paper-service", as_of, "complete-cash-only"
     )
     facts = build_synthetic_fact_service(
         Path(state_dir) / PAPER_FACTS_STORE,
@@ -244,7 +245,7 @@ def build_paper_application(
         resolved_decisions = decision_source
     app = P12DesktopApplication(
         scope=__import__("quanthus.shared.values", fromlist=["AccountScope"]).AccountScope(
-            account, "synthetic"
+            account, account_mode
         ),
         context=context,
         facts=facts,

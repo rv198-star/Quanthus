@@ -213,7 +213,9 @@ def test_envelope_shape_and_membership(tmp_path):
         observed_at=datetime(2026, 11, 24, 23, 0, tzinfo=UTC),
         replay_exclusion={"path": excl, "sha256": _sha})
     rh = res.raw_history
-    assert rh["schema_version"] == "p11.raw-history-input.v1"
+    # v2 envelope contract (ruling FULLPOOL-SEAMS-DECISION sha256 46a504f2,
+    # item D1 plan a): composite package::member identity everywhere.
+    assert rh["schema_version"] == "p11.raw-history-input.v2"
     assert rh["market_date"] == "2026-11-24"
     assert rh["decision_cutoff"] == "2026-11-24T22:30:00Z"
     assert len(rh["securities"]) == 1
@@ -406,8 +408,10 @@ def test_bars_carry_member_and_source_provenance(tmp_path):
     smap = _build_map(tmp_path, n_sessions=130)
     res = reader_mod.read_history(date(2026, 11, 24), CUTOFF, source_map=smap, purpose="production_daily")
     bar = res.raw_history["securities"][0]["bars"][0]
+    # v2: every bar's member_id is the composite registration key
+    # package_id::member_path (ruling 46a504f2 D1-a).
     assert bar["member_id"] == (
-        "payload/dwd_security_bar/interval_size=1d/"
+        "test-base::payload/dwd_security_bar/interval_size=1d/"
         "observation_start_year=2026/observation_start_month=11/part-0.parquet"
     )
     assert bar["package_id"] == "test-base"
@@ -1324,8 +1328,11 @@ def test_formal_channel_visibility_gates_bar_selection(tmp_path):
     key = f"daily-2026-11-24::{dm.member_id}"
     # Member is registered and named late for the formal read.
     assert key in res.coverage["late_visible_members"]
+    # v2: source_members entries are keyed by the composite
+    # package_id::member_id (ruling 46a504f2 D1-a); member_path keeps the
+    # bare relative path verbatim.
     src = next(m for m in res.raw_history["source_members"]
-               if m["member_id"] == dm.member_id)
+               if m["member_id"] == key)
     # The four instants stay distinct on the receipt.
     assert src["producer_completed_at"] == "2026-11-24T10:00:00Z"
     assert src["channel_visible_at"] == "2026-11-24T16:05:00Z"
@@ -1423,12 +1430,16 @@ def test_same_name_member_two_packages_kept_distinct(tmp_path):
     res = reader_mod.read_history(
         T, CUT, source_map=fmap, purpose=reader_mod.FORMAL_DAILY_UPDATE,
         observed_at=datetime(2026, 11, 24, 18, 0, tzinfo=UTC))
-    keys = {m["package_key"] for m in res.raw_history["source_members"]
-            if m["member_id"] == rel}
+    # v2 (ruling 46a504f2 D1-a): member_id itself is the composite
+    # package-qualified key; member_path carries the bare relative path
+    # verbatim, so the same relative member path under two packages stays
+    # resolvable under both composite identities, never collapsed.
+    keys = {m["member_id"] for m in res.raw_history["source_members"]
+            if m["member_path"] == rel}
     assert keys == {"daily-2026-11-23::" + rel, "daily-2026-11-24::" + rel}
     # Each keeps its own package_id + version on the envelope.
     pkg_ids = {m["package_id"] for m in res.raw_history["source_members"]
-               if m["member_id"] == rel}
+               if m["member_path"] == rel}
     assert pkg_ids == {"daily-2026-11-23", "daily-2026-11-24"}
 
 
@@ -1524,8 +1535,10 @@ def test_formal_missing_channel_single_member_named_not_day_block(tmp_path):
     # rejected_no_channel_proof, and its visible_at stays null.
     key = f"daily-2026-11-24::{rel}"
     assert key not in res.coverage["late_visible_members"]
+    # v2: source_members entries are keyed by the composite
+    # package_id::member_id (ruling 46a504f2 D1-a).
     src = next(m for m in res.raw_history["source_members"]
-               if m["member_id"] == rel)
+               if m["member_id"] == key)
     assert src["formal_admission"] == "rejected_no_channel_proof"
     assert src["visible_at"] is None
     assert src["channel_visible_at"] is None
@@ -1593,11 +1606,15 @@ def test_seg_b_held_snapshot_binds_pool_identity(tmp_path):
     assert sec["account"]["held_quantity"] == 1200
     assert sec["account"]["account_role"] == "held"
     assert _B_SID in res_held.coverage["universe"]["held_in_pool"]
-    # Held and empty accounts must NOT produce the same wire account.
+    # Held and empty accounts must NOT produce the same wire account: a
+    # pure candidate carries NO nested account block at all (round
+    # fullpool-evaluation-dev1-r1 - the consumer contract treats a bare
+    # nested block with no held/pending markers as an adversarial
+    # projection signal; candidates have no account facts to project).
     sec_e = next(x for x in res_empty.raw_history["securities"]
                  if x["identity"]["security_id"] == _B_SID)
-    assert sec_e["account"]["account_role"] == "candidate"
-    assert sec_e["account"]["held_quantity"] is None
+    assert "account" not in sec_e
+    assert sec_e["held_membership"] is False
 
 
 def test_seg_b_pending_open_buy_order_snapshot(tmp_path):

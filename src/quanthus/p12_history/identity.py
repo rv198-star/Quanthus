@@ -168,8 +168,11 @@ def build_universe(source_map: SourceMap, market_date, holdings, pending, verify
     reads = r1 + r2 + r3 + r4 + r5 + r6
 
     # Member ids each identity depends on (its evidence chain).
+    # v2 envelope identity: composite package::member keys (ruling 46a504f2
+    # D1-a) - these are base-table members (one package, unique paths) but the
+    # envelope identity rule is uniform across all members.
     member_ids = sorted({
-        m.member_id
+        f"{m.package_id}::{m.member_id}"
         for t in ("dwd_security", "dwd_security_identifier", "dwd_listing",
                   "dwd_trading_venue", "dwd_listed_company",
                   "dwd_company_industry_membership")

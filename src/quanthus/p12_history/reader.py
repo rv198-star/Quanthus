@@ -1429,13 +1429,25 @@ def read_history(
             held_unavailable_reason = (
                 (held_unavailable_reason + ";" if held_unavailable_reason else "")
                 + "held_history_unavailable")
-        account = {
-            "account_role": (
-                "held" if hold is not None else ("pending" if pends else "candidate")
-            ),
-            "held_quantity": held_qty,
-            "pending": pending_records,
-        }
+        # Nested account block only when the security carries actual
+        # account facts (held or pending).  A pure candidate projects no
+        # account facts, and emitting a bare block there collides with
+        # the consumer contract (paper_replay build_replay_envelope
+        # treats a nested account block with no held/pending markers as
+        # an adversarial projection signal - never scan input).  The
+        # row-level held_membership/pending markers already carry every
+        # account fact verbatim; a candidate simply has none.  (round
+        # fullpool-evaluation-dev1-r1 - producer/consumer contract
+        # alignment; the candidate role stays implicit.)
+        account_kwargs = {}
+        if hold is not None or pends:
+            account_kwargs["account"] = {
+                "account_role": (
+                    "held" if hold is not None else "pending"
+                ),
+                "held_quantity": held_qty,
+                "pending": pending_records,
+            }
         securities.append(
             env_mod.security_entry(
                 ident, delivery_bars, sec_actions,
@@ -1444,7 +1456,7 @@ def read_history(
                 close_map, cutoff_map,
                 bar_revisions=bar_revision_chain,
                 dependency_reasons=dep_reasons,
-                account=account,
+                **account_kwargs,
                 # FR-IR-B1: the original regime rows stay verbatim OUTSIDE
                 # limits[]; the projection evidence names the derivation and
                 # every rejection so the same-envelope audit recomputes it.

@@ -42,6 +42,17 @@ if TYPE_CHECKING:
     from quanthus.product_daily.recommendation.rule_seam import RuleDayOutput
 
 RAW_HISTORY_SCHEMA = "p11.raw-history-input.v1"
+# Round fullpool-evaluation-dev1-r1 (ruling FULLPOOL-SEAMS-DECISION sha256
+# 46a504f2, D1 plan a): v2 envelopes bind every member identity - source
+# member ids, calendar/listing back-references and dependency ids - to the
+# composite package_id::member_id key because daily-core packages share
+# relative member paths across days.  This loader accepts BOTH shapes:
+# v1 bare ids under the v1 contract, v2 composite ids under the v2 contract.
+# The versioned minimum-change compatibility choice: tolerant dual-shape
+# parsing (ruling leaves the compat shape to development; strict v1 behavior
+# is byte-identical, v2 adds the composite-key contract only).
+RAW_HISTORY_SCHEMA_V2 = "p11.raw-history-input.v2"
+RAW_HISTORY_SCHEMAS = (RAW_HISTORY_SCHEMA, RAW_HISTORY_SCHEMA_V2)
 # The three history gates, named - the thresholds live in the original algorithms;
 # this adapter only reports observed membership/window lengths against them.
 GATE_EVENTS = 22
@@ -305,11 +316,14 @@ def load_raw_history(
 ) -> RawHistory:
     """Validate a p11.raw-history-input.v1 envelope; raise on any contract breach."""
     envelope = _obj(raw, "raw_history")
-    if envelope.get("schema_version") != RAW_HISTORY_SCHEMA:
+    schema_version = envelope.get("schema_version")
+    if schema_version not in RAW_HISTORY_SCHEMAS:
         _fail(
             "invalid_raw_history",
-            f"schema_version must be {RAW_HISTORY_SCHEMA}",
+            f"schema_version must be one of {RAW_HISTORY_SCHEMAS}, got "
+            + repr(schema_version),
         )
+    is_v2 = schema_version == RAW_HISTORY_SCHEMA_V2
     market_date = _isodate(envelope.get("market_date"), "raw_history.market_date")
     decision_cutoff = _isodatetime(envelope.get("decision_cutoff"), "raw_history.decision_cutoff")
 
@@ -361,8 +375,18 @@ def load_raw_history(
     for index, c in enumerate(_seq(envelope.get("calendar_rows"), "calendar_rows")):
         co = _obj(c, f"calendar_rows[{index}]")
         smid = _text(co.get("source_member_id"), f"calendar_rows[{index}].source_member_id")
-        if smid not in member_ids:
+        if is_v2:
+            # v2 composite contract: row references are verbatim composite keys
+            resolved = smid if smid in member_ids else None
+        else:
+            # v1 compat: a bare reference also resolves against a composite
+            # member id whose path segment equals it (same physical member
+            # under the composite identity rule); ambiguous matches never resolve
+            matches = [mid for mid in member_ids if mid == smid or mid.rsplit("::", 1)[-1] == smid]
+            resolved = matches[0] if len(matches) == 1 else None
+        if resolved is None:
             _fail("unknown_source_member", f"calendar_rows[{index}] -> {smid}")
+        smid = resolved
         open_at = _isodatetime(co["open_at"], "open_at") if co.get("open_at") else None
         close_at = _isodatetime(co["close_at"], "close_at") if co.get("close_at") else None
         knowledge_from = _isodatetime(co["knowledge_from"], "calendar_rows[].knowledge_from")
@@ -406,8 +430,14 @@ def load_raw_history(
     for index, lrow in enumerate(_seq(envelope.get("listing_rows"), "listing_rows")):
         lo = _obj(lrow, f"listing_rows[{index}]")
         smid = _text(lo.get("source_member_id"), f"listing_rows[{index}].source_member_id")
-        if smid not in member_ids:
+        if is_v2:
+            resolved = smid if smid in member_ids else None
+        else:
+            matches = [mid for mid in member_ids if mid == smid or mid.rsplit("::", 1)[-1] == smid]
+            resolved = matches[0] if len(matches) == 1 else None
+        if resolved is None:
             _fail("unknown_source_member", f"listing_rows[{index}] -> {smid}")
+        smid = resolved
         venue = _text(lo.get("venue_id"), f"listing_rows[{index}].venue_id")
         eff_from = _listing_instant(
             lo.get("effective_from"), f"listing_rows[{index}].effective_from", venue

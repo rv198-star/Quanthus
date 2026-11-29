@@ -305,7 +305,7 @@ class ReplayEngine:
                 if bar.knowledge_from:
                     member_knowledge[bar.source_member] = bar.knowledge_from
         raw_history = {
-            "schema_version": "p11.raw-history-input.v1",
+            "schema_version": "p11.raw-history-input.v2",
             "market_date": day.isoformat(),
             "decision_cutoff": _sh_now(day, self.decision_cutoff_time).isoformat(),
             "window": {
@@ -509,6 +509,7 @@ class ReplayEngine:
                 publish_slots=self.publish_slots,
             ),
             account_id=self.account_id,
+            account_mode=self.account_mode,
         )
         return self._app
 

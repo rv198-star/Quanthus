@@ -52,10 +52,21 @@ class SyntheticContext:
         _aware(self.as_of, "as_of")
 
 
-def validate_context(context: SyntheticContext) -> SyntheticContext:
+def validate_context(context: SyntheticContext, authorization=None) -> SyntheticContext:
     if not isinstance(context, SyntheticContext):
         raise FactError("UNAUTHORIZED_CONTEXT", "typed trusted context required")
     context.__post_init__()
+    # Versioned authorization families (ruling REPLAY-WRITE-AUTH-DECISION
+    # sha256 a0b07b57): the isolated-replay simulation authority admits
+    # simulation-mode contexts carrying its isolation marker; the
+    # synthetic family behavior below is byte-identical for every other
+    # caller (authorization unset or the synthetic authority).
+    if authorization is not None and getattr(authorization, "authority_id", None) == "isolated-replay-simulation:v1":
+        if context.mode != "simulation":
+            raise FactError("UNAUTHORIZED_CONTEXT", "isolated-replay authorization admits simulation mode only")
+        if not context.account_id.startswith(authorization.isolation_prefix):
+            raise FactError("UNAUTHORIZED_CONTEXT", "isolated-replay account must carry the isolation marker")
+        return context
     if context.mode != "synthetic":
         raise FactError("UNAUTHORIZED_CONTEXT", "only trusted synthetic mode is admitted")
     if not context.account_id.startswith("SYN-"):

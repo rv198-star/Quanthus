@@ -35,6 +35,9 @@ from .rule_runner import HeldSignal, RunnerOutput, RunnerRequest
 
 REPLAY_REQUEST_SCHEMA = "p11.paper-replay-request.v1"
 RAW_HISTORY_SCHEMA = "p11.raw-history-input.v1"
+# v2 (ruling 46a504f2 D1-a): composite package::member identity; the
+# envelope payload shape is otherwise identical - both versions pass.
+RAW_HISTORY_SCHEMA_V2 = "p11.raw-history-input.v2"
 REPLAY_PURPOSE_MODE = "historical_replay"
 REPLAY_ACCOUNT_USE = "personal_simulation"
 DECISION_SET_SCHEMA_V2 = "p12.decision-set.v2"
@@ -116,7 +119,7 @@ def build_replay_request(
     """
     if (
         not isinstance(raw_history, Mapping)
-        or raw_history.get("schema_version") != RAW_HISTORY_SCHEMA
+        or raw_history.get("schema_version") not in (RAW_HISTORY_SCHEMA, RAW_HISTORY_SCHEMA_V2)
     ):
         raise FactError(
             HISTORY_INPUTS_UNAVAILABLE,
@@ -220,7 +223,7 @@ class E1ReplayRunner:
         raw_history = request.raw_history
         if (
             not isinstance(raw_history, dict)
-            or raw_history.get("schema_version") != RAW_HISTORY_SCHEMA
+            or raw_history.get("schema_version") not in (RAW_HISTORY_SCHEMA, RAW_HISTORY_SCHEMA_V2)
         ):
             raise FactError(
                 HISTORY_INPUTS_UNAVAILABLE,

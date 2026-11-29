@@ -567,7 +567,7 @@ class P11FormalProductionRunner:
         raw_history = request.raw_history
         if (
             not isinstance(raw_history, dict)
-            or raw_history.get("schema_version") != "p11.raw-history-input.v1"
+            or raw_history.get("schema_version") not in ("p11.raw-history-input.v1", "p11.raw-history-input.v2")
         ):
             raise FactError(
                 HISTORY_INPUTS_UNAVAILABLE,
@@ -642,12 +642,25 @@ class P11FormalProductionRunner:
                     "three-way anchor is the only completeness proof), so "
                     "the input gate refuses by name",
                 )
+            # Coverage version-visibility selection instant (chief-planner
+            # product ruling on the launch-intervention smoke chain): under
+            # the declared historical_replay_as_observed context the
+            # artifact's sign/visibility/receive/read/verify clocks are the
+            # real consumption instants, so the version is selected as of
+            # THIS run's actual clock; content validity (event/window/term
+            # effective times) still resolves against the T cutoff.  The
+            # strict daily path declares no historical context, passes no
+            # override, and stays byte-identical.
+            _selection_as_of = None
+            if self._config.get("historical_replay_input") is not None:
+                _selection_as_of = datetime.now(SHANGHAI)
             resolution = resolve_registered_coverage(
                 index_path=registration_decl["index_path"],
                 batch_id=str(registration_decl.get("batch_id") or ""),
                 decision_cutoff=request.decision_cutoff,
                 core_manifest_sha256=str(request.snapshot.core_manifest_sha256),
                 receipt_path=receipt_path,
+                selection_as_of=_selection_as_of,
             )
             try:
                 # Addendum-1 item 1 (P11 disposition 098b9888 item 3): the

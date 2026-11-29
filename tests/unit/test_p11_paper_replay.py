@@ -479,7 +479,9 @@ def test_request_rejects_final_day_inside_window():
 def test_envelope_bounds_bars_to_le_t_and_61_window():
     request = load_replay_request(_request(market_dates=(T1,)))
     envelope, excluded, window_info, cov = build_replay_envelope(request, T1)
-    assert envelope["schema_version"] == "p11.raw-history-input.v1"
+    # v2 envelope contract (ruling FULLPOOL-SEAMS-DECISION sha256 46a504f2,
+    # item D1 plan a): composite package::member identity everywhere.
+    assert envelope["schema_version"] == "p11.raw-history-input.v2"
     assert envelope["decision_cutoff"] == replay_decision_at(T1).isoformat()
     sec = envelope["securities"][0]
     # Window is the bound sessions, not the delivered row count.

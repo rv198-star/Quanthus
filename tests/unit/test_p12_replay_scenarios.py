@@ -128,9 +128,12 @@ for _d in SESSIONS:
     BARS[_d] = {
         # 600000: fills at the OPEN on S1 (open 10.05 <= cap 10.30)
         "600000": _bar("600000", _d, "10.05", "10.60", "9.95", "10.40"),
-        # 600001: fills AT THE LIMIT on S1 (open 10.30 > cap 10.10,
-        # low 10.00 <= 10.10 - the declared day-touch assumption)
-        "600001": _bar("600001", _d, "10.30", "10.50", "10.00", "10.20"),
+        # 600001: fills AT THE LIMIT on the settle day (open 10.05 <= cap
+        # 10.10 so the D4 high-open rule does not fire, low 10.00 <= 10.10 -
+        # the declared day-touch assumption; before the D4 supplement this bar
+        # opened at 10.30 above the cap and still filled, which the ruling now
+        # forbids - the open is lowered to keep the limit-touch chain intact)
+        "600001": _bar("600001", _d, "10.05", "10.50", "10.00", "10.20"),
         # 600002: never touches the cap on S1 (low 10.10 > cap 9.90)
         "600002": _bar("600002", _d, "10.30", "10.60", "10.10", "10.50"),
         # 600004: quiet filler bars (its candidate is input-unqualified)
@@ -143,6 +146,12 @@ for _d in SESSIONS:
         "600007": _bar("600007", _d, "15.00", "15.40", "14.80", "15.20"),
         # 600010: universe filler without any candidate
         "600010": _bar("600010", _d, "30.00", "30.50", "29.80", "30.20"),
+        # 600011: D4 supplement case - published on S1 with cap 10.10, the
+        # settle-day open 10.30 stays ABOVE the cap all day even though the low
+        # 10.00 touches it: the written T+1 rule leaves it unfilled with the
+        # named HIGH_OPEN_EXCEEDS_CAP reason (before the supplement this same
+        # shape filled at the limit touch)
+        "600011": _bar("600011", _d, "10.30", "10.50", "10.00", "10.20"),
     }
 # 600003 amplitude ladder: S0/S1 close 10.00; S2 keeps the flat-close
 # fill-in day (its candidate is confirmed pre-open of S3); S3/S4 are
@@ -198,6 +207,7 @@ CANDIDATES_BY_DAY: dict[date, tuple] = {
     ),
     S1: (
         _cand("600001", S1, "10.10", "10.00"),
+        _cand("600011", S1, "10.10", "10.00"),
     ),
     S2: (
         _cand("600002", S2, "9.90", "10.00"),
@@ -1028,7 +1038,9 @@ def run_replay_loop(work: Path) -> dict:
     )
     plans1 = {p["security_code"]: p for p in open_buy_plans(engine)}
     plan_600001 = (plans1.get("600001") or {}).get("plan_id")
+    plan_600011 = (plans1.get("600011") or {}).get("plan_id")
     check("P1 carries the 600001 entry plan", plan_600001 is not None, sorted(plans1))
+    check("P1 carries the 600011 D4-case entry plan", plan_600011 is not None, sorted(plans1))
     # Version-chain registration on the second package: the day-2 entry
     # plan is registered READY after its first authoritative read - the
     # exact chain the freeze blocked before the fix.
@@ -1065,10 +1077,16 @@ def run_replay_loop(work: Path) -> dict:
     # (pre-open), after the double-run evidence is complete.
     engine.set_now(_sh(S1, 23, 55))
     pre_touch = engine.confirm(plan_600001)
+    pre_d4 = engine.confirm(plan_600011)
     check(
         "600001 intent registered pre-open",
         pre_touch.get("status") == "intent_registered",
         pre_touch,
+    )
+    check(
+        "600011 intent registered pre-open",
+        pre_d4.get("status") == "intent_registered",
+        pre_d4,
     )
     day_snapshots["eod-" + S1.isoformat()] = snapshot_account("eod-" + S1.isoformat())
 
@@ -1087,6 +1105,19 @@ def run_replay_loop(work: Path) -> dict:
         rec_600001,
     )
     ev["scenarios"]["restart"]["settle_outcomes"]["600001"] = rec_600001
+    # D4 supplement: the 600011 plan opens above its signed cap at the same
+    # settle open - it stays unfilled with the named reason, zero orders, and
+    # the plan itself remains on the books (retained, not cancelled).
+    rec_600011 = engine._confirm_records.get(plan_600011) or {}
+    check(
+        "600011 T+1 open above cap - unfilled with the named D4 reason",
+        rec_600011.get("status") == "not_marketable"
+        and rec_600011.get("reason") == "HIGH_OPEN_EXCEEDS_CAP"
+        and rec_600011.get("session_open") == "10.30"
+        and rec_600011.get("limit") == "10.10",
+        rec_600011,
+    )
+    ev["scenarios"]["restart"]["settle_outcomes"]["600011"] = rec_600011
     # Ruling chain part 2: the next qualified day's plan confirmed
     # independently and filled on the SAME ledger (reconcile-to-next-day
     # is the day_snapshots/carry chain plus the final chain reconciliation).

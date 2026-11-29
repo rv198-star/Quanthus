@@ -1,0 +1,131 @@
+"""Lane wiring proof: real chain fixtures plus frequency-scoped StageRunner.
+
+Runs inside the pinned Linux container (CPython 3.10 x86_64) because the
+materializers require /proc/self/statm.  Everything is the repository's own
+synthetic fixture bytes - no market data, no production paths.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from quanthus.pipelines.securities_warehouse.base22_bounded import BoundedError, Budget
+from quanthus.pipelines.securities_warehouse.base26_frequency import (
+    census_projection,
+    frequency_materialization_stages,
+    frequency_view,
+    lane_filter_layout,
+)
+from quanthus.pipelines.securities_warehouse.base_build_freeze import freeze
+from quanthus.pipelines.securities_warehouse.base_build_inputs import identity
+from quanthus.pipelines.securities_warehouse.base_build_pair import materialization_stages
+from quanthus.pipelines.securities_warehouse.base_build_period import VerifiedInputs, prepare_period
+from quanthus.pipelines.securities_warehouse.base_build_profile import delivery_contract
+from quanthus.pipelines.securities_warehouse.base_build_stages import Stage, StageRunner
+from tests.base_build_full_fixture import source_pair, standard_next_inputs
+from tests.test_base_build_composition import limits
+from tests.unit.test_base24_ods_image import source_closure
+from tests.unit.test_native5m_daily_source import original
+
+
+def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeypatch):
+    first = tmp_path / "first"
+    first.mkdir()
+    ods, dwd, receipt, contract0, _ = source_pair(first, source_closure, original, monkeypatch)
+    selection, roots, configuration = standard_next_inputs(tmp_path / "nextbase", ods, dwd, "a" * 40)
+    frozen = freeze(selection, roots)
+    inputs = VerifiedInputs.verify(frozen, roots)
+
+    # census diagnostic over the versioned closed-day configuration
+    proj = census_projection(selection, configuration["closed_days"])
+    assert proj["diagnostic_only"] and proj["uncovered_or_conflicting"] == 0
+    assert proj["trading"] == len(selection["expected_days"])
+
+    config_root = Path("config/pipelines")
+    load = lambda p: json.loads(p.read_bytes())
+    rules = load(config_root / "base22-independent-image.v1.json")
+    model = load(config_root / "dwd-domain-model.v1.json")
+    extension = load(config_root / "dwd-domain-model.v1.1-extension.json")
+    from quanthus.pipelines.securities_warehouse.base23_native_image import image_schemas
+    schemas = image_schemas(model, extension)
+
+    c = delivery_contract(
+        load(config_root / "base24-delivery.v1.json"),
+        version="2.6", predecessor_version="2.5", through="2026-10-13",
+    )
+    binding = {
+        "predecessor_manifest_sha256": next(p["manifest_sha256"] for p in selection["packages"] if p["role"] == "dwd"),
+        "frozen_input_identity": inputs.verified_identity,
+        "code_revision": "a" * 40,
+        "policy_identity": identity(c),
+        "predecessor_through": "2026-10-09",
+        "through_date": "2026-10-13",
+        "target_version": "2.6",
+    }
+    stage_configuration = {k: configuration[k] for k in ("source_evidence_id", "closed_days", "calendar_reference")}
+
+    def period_build(output, dependencies):
+        with Budget(output, [Path(v) for v in roots.values()], limits()) as budget:
+            result = prepare_period(
+                inputs=inputs, binding=binding, rules=rules, schemas=schemas,
+                output=output / "period", budget=budget, **stage_configuration,
+            )
+        return {"admission_identity": result["identity"], "security_days": result["new_windows"]}
+
+    def period_verify(output, result):
+        if not (output / "period/ADMISSION.json").is_file():
+            raise BoundedError("PERIOD_MISSING")
+
+    view = frequency_view(selection, "1d", verified_input_identity=inputs.verified_identity)
+    lane_stages = frequency_materialization_stages(
+        materialization_stages(inputs=inputs, binding=binding, contract=c, config_root=config_root, limits=limits()),
+        "1d", view=view,
+    )
+    # wiring contract: lane stages carry the frequency scope inside existing configuration
+    for s in lane_stages:
+        assert s.configuration["frequency_scope"]["frequency"] == "1d"
+        assert s.configuration["frequency_scope"]["verified_input_identity"] == inputs.verified_identity
+    stages = [Stage("period", (), period_build, period_verify, configuration=stage_configuration)] + lane_stages
+    runner_binding = {
+        "input_identity": inputs.verified_identity,
+        "code_revision": "a" * 40,
+        "environment_identity": "sha256:" + "e" * 64,
+        "policy_identity": identity(c),
+        "scope": {"predecessor_through": binding["predecessor_through"], "through_date": binding["through_date"], "target_version": "2.6"},
+    }
+    runner = StageRunner(root=tmp_path / "job", sources=[Path(v) for v in roots.values()], binding=runner_binding, stages=stages, limits=limits())
+    completed = runner.execute()
+    assert not any(r["reused"] for r in completed.values())
+    assert completed["period"]["receipt"]["security_days"] >= 1
+
+    # identical rerun reuses every stage, including lane-wired ones
+    runner2 = StageRunner(root=tmp_path / "job", sources=[Path(v) for v in roots.values()], binding=runner_binding, stages=stages, limits=limits())
+    completed2 = runner2.execute()
+    assert all(r["reused"] for r in completed2.values())
+
+    # lane layout projection on the REAL materialized output: today's shared
+    # build legitimately emits both intervals - the projection measures purity
+    dwd_record = json.loads((completed["dwd"]["path"] / "MATERIALIZATION.json").read_bytes())
+    proj2 = lane_filter_layout(dwd_record, "1d")
+    foreign = sum(t["foreign_interval_members"] for t in proj2["tables"].values())
+    own = sum(t["own_interval_members"] for t in proj2["tables"].values())
+    assert own >= 1
+    # lane guard: foreign members in lane output are rejected...
+    lane_dwd = [s for s in lane_stages if s.name == "dwd"][0]
+    if foreign:
+        with pytest.raises(BoundedError, match="BASE26_FREQUENCY_FOREIGN_MEMBER_PRESENT"):
+            lane_dwd.verify(completed["dwd"]["path"].parent, completed["dwd"]["receipt"])
+    # ...and a lane-pure layout passes
+    pure_dir = tmp_path / "pure"
+    (pure_dir / "DWD").mkdir(parents=True)
+    (pure_dir / "DWD/MATERIALIZATION.json").write_text(json.dumps({"layout": {"t": {"files": [{"path": "interval_size=1d/p.parquet"}]}}}))
+    lane_dwd.verify(pure_dir, {"x": 1})
+
+    # tail input identity change invalidates stage keys (runner-level control)
+    changed = dict(runner_binding, input_identity="sha256:" + "9" * 64)
+    runner3 = StageRunner(root=tmp_path / "job3", sources=[Path(v) for v in roots.values()], binding=changed, stages=stages, limits=limits())
+    completed3 = runner3.execute()
+    assert not any(r["reused"] for r in completed3.values()), "different input identity must rebuild"
+    assert completed3["dwd"]["path"] != completed["dwd"]["path"]

@@ -19,12 +19,23 @@ from .base22_bounded import BoundedError
 from .base_build_inputs import file_sha, identity, member
 
 LOCK_SHA = "sha256:54fc4729e4b4ca32116e33107a6eb8da66c4195db3358564f55c55753219b892"
+LOCK_SHA_ARM64 = "sha256:374a9348e04b7ae299f428f8482d34488a53940e6dd6137810068385b16054c1"
+LOCK_PLATFORM_SHAS = {
+    "x86_64": LOCK_SHA,
+    "aarch64": LOCK_SHA_ARM64,
+}
+LOCK_SHAS = frozenset(LOCK_PLATFORM_SHAS.values())
 
 
 def load_lock(path: Path) -> dict[str, Any]:
-    if file_sha(path) != LOCK_SHA:
+    lock_sha = file_sha(path)
+    if lock_sha not in LOCK_SHAS:
         raise BoundedError("BUILD_ENVIRONMENT_LOCK_UNSUPPORTED_OR_CHANGED")
-    return json.loads(path.read_bytes())
+    configuration = json.loads(path.read_bytes())
+    machine = configuration.get("platform", {}).get("machine")
+    if LOCK_PLATFORM_SHAS.get(machine) != lock_sha:
+        raise BoundedError("BUILD_ENVIRONMENT_LOCK_PLATFORM_BINDING_INVALID")
+    return configuration
 
 
 def _version(value: str) -> tuple[int, ...]:
@@ -146,7 +157,7 @@ def check_environment(*, lock: Path, wheelhouse: Path, include_restore: bool = T
         decoder = {"command": "zstd", "version": match[1],
                    "scope": "restore_only_verified_uncompressed_members"}
     result = {"kind": configuration["contract"], "status": "OFFLINE_ENVIRONMENT_VERIFIED",
-              "lock_sha256": LOCK_SHA, "observed": actual,
+              "lock_sha256": file_sha(lock), "observed": actual,
               "installed_wheel_payloads": packages, "native_probe": native_probe,
               "restore_decoder": decoder,
               "data_acceptance": False}

@@ -1,0 +1,4 @@
+# Linux ARM64 CPython 3.10, binary-only offline installation.
+duckdb==1.5.6 --hash=sha256:95a6b91bb9149950baeb5d02466c006550d0ea98b9d10f15f7d614a8eb32e174
+pyarrow==23.0.1 --hash=sha256:d0744403adabef53c985a7f8a082b502a368510c40d184df349a0a8754533258
+tzdata==2026.5 --hash=sha256:b683bd1b6659ddcd810ff02ad09ba821d4bf1065072805063eb35c49617905ac

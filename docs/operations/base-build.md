@@ -401,6 +401,55 @@ PyArrow 23.0.1 and tzdata 2026.5 binary wheels. Prepare the three named wheels w
 sizes/SHA256 before disconnecting; other interpreter/architecture combinations are not admitted.
 No source build or unpinned dependency resolution is part of the build.
 
+### Dedicated container runtime and Linux ARM64 lock extension
+
+`ops/data/base-build-image/Dockerfile` is the dedicated Base ODS/DWD build runtime. It carries
+only the pinned CPython base image, Debian snapshot git/zstd toolchain, exact hash-locked wheels
+and the two environment declarations. Source, market data, credentials, controls and outputs stay
+outside the image; a Job bind-mounts the clean GitHub checkout and frozen inputs read-only and a
+separate work root writable. Build the image from a minimal generated context:
+
+```sh
+ops/bin/build-base-build-image \
+  --image quanthus-base-build:<revision> \
+  --revision "$(git rev-parse HEAD)"
+```
+
+The existing x86_64 lock remains byte-for-byte unchanged and continues to use
+`ops/data/base-build-environment.v1.json` with `ops/data/base-build-runtime.lock`.
+`ops/data/base-build-environment.arm64.v1.json` and `ops/data/base-build-runtime.arm64.lock` are a
+separate explicit extension for native Linux ARM64 (`aarch64`). The admission module recognizes
+exactly those two lock byte identities and binds each to its declared machine. A byte-changed lock,
+a lock copied to the wrong architecture, or any other platform remains fail-closed. This extension
+does not loosen the original x86_64 admission and does not itself grant data, training or release
+authority. Remove the ARM64 lock from the admission registry if its platform evidence or wheel
+identity can no longer be reproduced; the x86_64 lock and image path continue unchanged.
+
+The shortest reusable invocation is `ops/bin/run-base-build-container`. It mounts host paths at
+the same absolute paths, disables networking, drops capabilities, uses a read-only root and tmpfs
+`/tmp`, mounts the pinned checkout and all frozen input roots kernel-read-only, and mounts only
+the Job work root writable. For a linked worktree it also mounts the referenced real gitdir and
+common gitdir read-only, because the CLI must prove the checkout is clean and exactly at
+`builder_revision`:
+
+```sh
+ops/bin/run-base-build-container materialize \
+  --image quanthus-base-build:<revision> \
+  --source /path/to/pinned-quanthus-checkout \
+  --job /path/to/job-lane-dual.json \
+  --contract /path/to/contract.json
+```
+
+Run `freeze` first for a new Job, then `prepare-period`, then `materialize`; rerunning the same
+action against the same work root exercises the existing verified stage-reuse path. A first freeze
+may write only the frozen receipt's parent directory. The image entrypoint remains the existing
+`python -m quanthus.pipelines.securities_warehouse.base_build` CLI; containerization does not add
+a second build implementation. Fixture preparation may use the same image with
+`--entrypoint python` and `scripts/base26_cli_fixture_driver.py`, writing outside the read-only
+source mount. Existing audit/build controls, publication gates and formal Base acceptance remain
+separate.
+
+### Host virtual environment runtime
 Create a dedicated venv with Python 3.10 on a filesystem that permits native library execution
 (for example `/opt/quanthus/venvs` on CN02). The CN02 data disk is mounted `noexec`; keep wheels,
 inputs, output and TMP there, but not installed `.so` libraries. Then install:

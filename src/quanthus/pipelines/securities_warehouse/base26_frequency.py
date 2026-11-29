@@ -1046,21 +1046,37 @@ def verify_hist1d_v2_input(
         raise BoundedError("BASE26_HIST1D_MEMBERS_REQUIRED")
     seen = set()
     total = 0
+    normalized: dict[str, dict[str, Any]] = {}
     for record in members:
         if (not isinstance(record, dict)
                 or not isinstance(record.get("path"), str)
                 or not isinstance(record.get("sha256"), str)
-                or not record["sha256"].startswith("sha256:")
                 or not isinstance(record.get("bytes"), int)):
+            raise BoundedError("BASE26_HIST1D_MEMBER_RECORD_INVALID")
+        # The sealed upstream Hist-1D v2 manifest spells member digests as bare
+        # 64-lowercase-hex while this pipeline's canonical spelling carries the
+        # sha256: prefix.  Normalize the spelling at read comparison time only;
+        # the archived source bytes are never rewritten, and any other shape
+        # (uppercase, wrong length, wrong alphabet, foreign prefix) still fails
+        # closed with the exact same record-invalid reason.
+        digest_value = record["sha256"]
+        if re.fullmatch(r"[0-9a-f]{64}", digest_value):
+            digest_value = "sha256:" + digest_value
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest_value):
             raise BoundedError("BASE26_HIST1D_MEMBER_RECORD_INVALID")
         path = member(root, record["path"])
         if record["path"] in seen or record["path"] == "manifest.json":
             raise BoundedError("BASE26_HIST1D_MEMBER_DUPLICATE_OR_SHADOW")
         if not path.is_file():
             raise BoundedError("BASE26_HIST1D_MEMBER_MISSING")
-        if file_sha(path) != record["sha256"] or path.stat().st_size != record["bytes"]:
+        if file_sha(path) != digest_value or path.stat().st_size != record["bytes"]:
             raise BoundedError("BASE26_HIST1D_MEMBER_BYTES_CHANGED")
         seen.add(record["path"])
+        normalized[record["path"]] = {
+            "path": record["path"],
+            "sha256": digest_value,
+            "size_bytes": record["bytes"],
+        }
         total += record["bytes"]
     actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
     if actual != seen | {"manifest.json"}:
@@ -1071,12 +1087,60 @@ def verify_hist1d_v2_input(
         "manifest_sha256": expected_manifest_sha256,
         "members": len(seen),
         "bytes": total,
+        "digest_spelling": "upstream bare 64-hex normalized to sha256: at read comparison time; source bytes immutable",
+        "normalized_members_identity": identity(sorted(normalized.values(), key=lambda r: r["path"])),
         "duplicate_boundary": "no repeated/escaped/shadowing member paths; tree is exactly the declared set",
         "range_note": "modern-segment coverage of this lineage is a separate input-range decision; this receipt binds bytes and structure only",
         "consumer_admission": "NOT_GRANTED",
     }
     receipt["identity"] = identity(receipt)
     return receipt
+
+
+def hist1d_member_declarations(root: Path) -> list[dict[str, Any]]:
+    """Read the upstream manifest and return canonically spelled member rows.
+
+    Read-time normalization only: bare 64-hex digests gain the sha256: prefix;
+    any other spelling fails closed.  The manifest itself is included as a
+    member row (its digest is the file's own hash) so the declaration set can
+    exactly cover the package tree.  No file bytes are read here - byte
+    equality is enforced by verify_hist1d_v2_input or the frozen-input
+    inventory before consumption.
+    """
+    root = Path(root)
+    manifest_path = member(root, "manifest.json")
+    if not manifest_path.is_file():
+        raise BoundedError("BASE26_HIST1D_MANIFEST_MISSING")
+    import json as _json
+    manifest = _json.loads(manifest_path.read_bytes())
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != HIST1D_MANIFEST_SCHEMA:
+        raise BoundedError("BASE26_HIST1D_MANIFEST_SCHEMA_CHANGED")
+    members = manifest.get("members")
+    if not isinstance(members, list) or not members:
+        raise BoundedError("BASE26_HIST1D_MEMBERS_REQUIRED")
+    rows = []
+    seen = set()
+    for record in members:
+        if (not isinstance(record, dict)
+                or not isinstance(record.get("path"), str)
+                or not isinstance(record.get("sha256"), str)
+                or not isinstance(record.get("bytes"), int)):
+            raise BoundedError("BASE26_HIST1D_MEMBER_RECORD_INVALID")
+        digest_value = record["sha256"]
+        if re.fullmatch(r"[0-9a-f]{64}", digest_value):
+            digest_value = "sha256:" + digest_value
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest_value):
+            raise BoundedError("BASE26_HIST1D_MEMBER_RECORD_INVALID")
+        if record["path"] in seen or record["path"] == "manifest.json":
+            raise BoundedError("BASE26_HIST1D_MEMBER_DUPLICATE_OR_SHADOW")
+        seen.add(record["path"])
+        rows.append({"path": record["path"], "sha256": digest_value, "size_bytes": record["bytes"]})
+    rows.append({
+        "path": "manifest.json",
+        "sha256": file_sha(manifest_path),
+        "size_bytes": manifest_path.stat().st_size,
+    })
+    return sorted(rows, key=lambda r: r["path"])
 
 
 # --- lane materialization wiring -------------------------------------------------
@@ -1354,7 +1418,13 @@ def lane_project_composition(
         empty_placeholder = entry["rows"] == 0
         new_files = []
         for idx, item in enumerate(entry["files"]):
-            source_root = predecessor if item["source_id"] == "predecessor" else delta
+            declared_root = (
+                (plan.get("sources") or {}).get(item["source_id"]) or {}
+            ).get("root")
+            if declared_root is not None:
+                source_root = Path(declared_root)
+            else:
+                source_root = predecessor if item["source_id"] == "predecessor" else delta
             source_path = member(source_root, item["path"])
             key = table + "-" + str(idx)
             parquet = pq.ParquetFile(source_path)
@@ -1537,6 +1607,28 @@ def materialize_dwd_lane(
         binding=binding,
         budget=budget,
     )
+    selection = inputs.frozen["content"]["selection"]
+    hist_entries = [
+        entry for entry in selection.get("evidence", [])
+        if entry.get("purpose") == "historical_input"
+    ]
+    if hist_entries:
+        if frequency != "1d":
+            # The pinned Hist-1D v2 input is daily-only.  A 5m lane that
+            # encounters it inside the input closure consumes nothing - the
+            # evidence bytes are frozen once and stay archive/1d classified -
+            # but it never silently participates in the composition.
+            pass
+        else:
+            from .base26_formal_inputs import inject_hist1d_composition
+
+            plan = inject_hist1d_composition(
+                plan,
+                inputs=inputs,
+                binding=binding,
+                frequency=frequency,
+                budget=budget,
+            )
     projection_root = budget.destination(output.parent / (output.name + "-lane_projection-inputs"))
     lane_plan = lane_project_composition(
         predecessor=predecessor,

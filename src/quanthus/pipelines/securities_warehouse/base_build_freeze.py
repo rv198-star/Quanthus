@@ -31,7 +31,12 @@ KINDS = {
     "dwd": "dwd_base24_native_1d5m_purpose_qualified_candidate_v1",
     "daily": "cn02_base24_daily_1d_native5m_v1",
 }
-EVIDENCE_PURPOSES = {"calendar_reference", "daily_source_evidence", "historical_quality"}
+EVIDENCE_PURPOSES = {
+    "calendar_reference",
+    "daily_source_evidence",
+    "historical_quality",
+    "historical_input",
+}
 
 
 def _version(value: Any) -> tuple[int, ...]:

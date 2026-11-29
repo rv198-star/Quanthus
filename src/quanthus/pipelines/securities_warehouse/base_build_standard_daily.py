@@ -31,6 +31,108 @@ from .standard_daily import _sources, inspect, verify
 MODE = "@standard-calendar-day-deliveries-v1"
 
 
+def _fold_reference_versions(
+    tables: dict[str, list[Path]],
+    contributions: dict[str, list[dict[str, Any]]],
+    schemas: dict[str, Any],
+    output: Path,
+    budget: Budget,
+) -> dict[str, Any]:
+    """Fold byte-identical same-version reference rows at the period merge entry.
+
+    Each daily replay re-mints a target-day listing overlay row for an identity
+    still absent from the fixed predecessor, so consecutive deliveries repeat the
+    same knowledge version byte-for-byte.  Only a version appearing exactly once
+    inside every contributing delivery is folded, comparing the complete typed
+    row including lineage and knowledge clocks; anything else passes through so
+    the shared normalize_versions guards (same-package duplicates, same-key
+    conflicting values, unauthorized revisions, closed intervals) still rule.
+    The retained copy follows the earliest delivery in stable day order, and the
+    evidence pins every contributing delivery manifest and replay member.
+    """
+    pa = importlib.import_module("pyarrow")
+    pq = importlib.import_module("pyarrow.parquet")
+    evidence: dict[str, Any] = {}
+    output.mkdir(exist_ok=True)
+    for table in sorted(REFERENCE_TABLES):
+        entries = contributions.get(table, [])
+        files = [entry["path"] for entry in entries]
+        if tables.get(table) != files or len(entries) < 2:
+            evidence[table] = {"files": len(entries), "folded": 0, "groups": []}
+            continue
+        budget.begin_stage("standard-reference-merge-" + table)
+        schema = schemas[table]
+        columns = schema.names
+        per_file = []
+        for entry in entries:
+            rows = pq.ParquetFile(entry["path"]).read().to_pylist()
+            per_file.append(rows)
+        counts_in_file: dict[tuple, int] = {}
+        file_count: dict[tuple, int] = {}
+        for rows in per_file:
+            seen: dict[tuple, int] = {}
+            for row in rows:
+                key = tuple(row.get(name) for name in columns)
+                seen[key] = seen.get(key, 0) + 1
+            for key, count in seen.items():
+                file_count[key] = file_count.get(key, 0) + 1
+                counts_in_file[key] = max(counts_in_file.get(key, 0), count)
+        foldable = {
+            key
+            for key, files_with_key in file_count.items()
+            if files_with_key >= 2 and counts_in_file[key] == 1
+        }
+        emitted: set[tuple] = set()
+        merged = []
+        folded_groups: dict[tuple, dict[str, Any]] = {}
+        rows_before = 0
+        for entry, rows in zip(entries, per_file, strict=True):
+            rows_before += len(rows)
+            for row_index, row in enumerate(rows):
+                key = tuple(row.get(name) for name in columns)
+                if key in foldable:
+                    group = folded_groups.setdefault(
+                        key,
+                        {
+                            "fingerprint": identity(
+                                [table, [str(value) for value in key]]
+                            ),
+                            "copies": 0,
+                            "days": [],
+                            "replay_members": [],
+                            "parent_dailies": [],
+                        },
+                    )
+                    group["copies"] += 1
+                    group["days"].append(entry["day"])
+                    group["replay_members"].append(
+                        entry["path"].as_posix() + "#row=" + str(row_index)
+                    )
+                    if entry["parent_daily"] not in group["parent_dailies"]:
+                        group["parent_dailies"].append(entry["parent_daily"])
+                    if key in emitted:
+                        continue
+                    emitted.add(key)
+                merged.append(row)
+        groups = sorted(
+            folded_groups.values(), key=lambda group: group["fingerprint"]
+        )
+        evidence[table] = {
+            "files": len(entries),
+            "rows_before": rows_before,
+            "rows_after": len(merged),
+            "folded": rows_before - len(merged),
+            "groups": groups,
+        }
+        if rows_before == len(merged):
+            continue
+        relative = output / table / "part-00000.parquet"
+        relative.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.Table.from_pylist(merged, schema=schema), relative)
+        tables[table] = [relative]
+    return evidence
+
+
 def _coalesce_events(
     tables: dict[str, list[Path]], schemas: dict[str, Any], output: Path, budget: Budget
 ) -> None:
@@ -234,14 +336,21 @@ def prepare(
     output.mkdir()
     tables: dict[str, list[Path]] = {t: [] for t in UPDATED_TABLES | REFERENCE_TABLES}
     ledger, admissions = [], []
+    reference_contributions: dict[str, list[dict[str, Any]]] = {
+        t: [] for t in REFERENCE_TABLES
+    }
     for _sid, root, body in selected:
         day = body["market_date"]
         budget.begin_stage("standard-daily-replay-" + day)
         replay = verify(root, parent=parent, budget=budget, output=output / "source-replay" / day)
+        day_manifest_sha256 = file_sha(root / "manifest.json")
         for table, paths in replay.tables.items():
             tables[table].extend(paths)
         for table, path in replay.references.items():
             tables[table].append(path)
+            reference_contributions[table].append(
+                {"day": day, "path": path, "parent_daily": day_manifest_sha256}
+            )
         for row in replay.master:
             scope = {
                 "contract": LEDGER_CONTRACT,
@@ -256,19 +365,26 @@ def prepare(
                     **{k: v for k, v in scope.items() if k not in {"contract", "intervals"}},
                     "status": "completed",
                     "disposition": replay.native_grades[row["stock_code"]]["quality_grade"],
-                    "parent_daily_manifest_sha256": file_sha(root / "manifest.json"),
+                    "parent_daily_manifest_sha256": day_manifest_sha256,
                 }
             )
         admissions.append(
             {
                 "day": day,
                 "kind": body["day_kind"],
-                "parent_daily": file_sha(root / "manifest.json"),
+                "parent_daily": day_manifest_sha256,
                 "source_manifests": replay.source_manifests,
                 "held_disclosures": 0,
                 "ods_only_artifacts": replay.ods_only,
             }
         )
+    reference_merge = _fold_reference_versions(
+        tables,
+        reference_contributions,
+        schemas,
+        output / "merged-reference",
+        budget,
+    )
     _coalesce_events(tables, schemas, output / "event-observations", budget)
     pa, pq = importlib.import_module("pyarrow"), importlib.import_module("pyarrow.parquet")
     for table in REFERENCE_TABLES:
@@ -302,6 +418,7 @@ def prepare(
         "calendar_sha256": file_sha(calendar_path),
         "calendar_source_union": calendar_union,
         "daily": admissions,
+        "reference_merge": reference_merge,
         "delta_identity": delta["identity"],
         "delta_relative_path": "delta",
         "new_window_contract": LEDGER_CONTRACT,

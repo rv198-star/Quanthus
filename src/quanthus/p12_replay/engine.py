@@ -559,7 +559,10 @@ class ReplayEngine:
                     "provider-" + str(label) if isinstance(label, str) and label
                     else "provider-native"
                 )
-                for extra_key in ("upper_limit_price", "lower_limit_price", "derivation", "regime_version", "st_state"):
+                for extra_key in (
+                    "upper_limit_price", "lower_limit_price", "derivation",
+                    "regime_version", "st_state",
+                ):
                     if isinstance(value, dict) and extra_key in value:
                         out[extra_key] = value[extra_key]
             if reference is not None:
@@ -1421,7 +1424,8 @@ class ReplayEngine:
                         str(rule["reference"]) if rule["reference"] is not None else None
                     ),
                     "limit_rule_upper": (
-                        str(rule["upper_limit_price"]) if rule.get("upper_limit_price") is not None else None
+                        str(rule["upper_limit_price"])
+    if rule.get("upper_limit_price") is not None else None
                     ),
                     "limit_rule_derivation": (
                         rule.get("derivation") if isinstance(rule.get("derivation"), dict) else None
@@ -1695,7 +1699,8 @@ class ReplayEngine:
                 str(rule["reference"]) if rule["reference"] is not None else None
             ),
             "limit_rule_upper": (
-                str(rule["upper_limit_price"]) if rule.get("upper_limit_price") is not None else None
+                str(rule["upper_limit_price"])
+    if rule.get("upper_limit_price") is not None else None
             ),
             "limit_rule_derivation": (
                 rule.get("derivation") if isinstance(rule.get("derivation"), dict) else None

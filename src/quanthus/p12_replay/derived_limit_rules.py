@@ -18,10 +18,11 @@ mismatch stops the round and is reported before consumption (per the dispatch).
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 DERIVED_LIMIT_SCHEMA = "p10.derived-limit-rules.v1"
 
@@ -59,7 +60,7 @@ def load_derived_limit_rules(path) -> dict:
         )
     rows: dict[tuple[str, str], dict] = {}
     for index, item in enumerate(raw.get("rows") or ()):
-        label = "rows[%d]" % index
+        label = f"rows[{index}]"
         if not isinstance(item, Mapping):
             raise ValueError(label + " must be an object")
         code = str(item.get("security_code") or "")
@@ -226,7 +227,7 @@ def load_v3_limit_ledger(path) -> dict:
     stats = {"ledger_rows": table.num_rows, "unpriced_skipped": 0,
              "duplicate_rejected": 0, "priced": 0}
     for i in range(table.num_rows):
-        label = "v3.rows[%d]" % i
+        label = f"v3.rows[{i}]"
         rec = {name: columns[name][i] for name in columns}
         code = str(rec.get("listing_code") or "")
         day = _day(rec.get("execution_date"))

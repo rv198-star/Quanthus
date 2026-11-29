@@ -1138,7 +1138,8 @@ def load_v2_records(path) -> list:
         _fail("v2 coverage records file does not exist: " + str(path))
     try:
         if str(path).endswith(".gz"):
-            text = gzip.open(path, "rt", encoding="utf-8").read()
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                text = fh.read()
         else:
             text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -1198,7 +1199,7 @@ def compose_v2_coverage_input(
     dropped_roster = 0
     seen_codes: set = set()
     for index, rec in enumerate(records):
-        label = "v2.records[%d]" % index
+        label = f"v2.records[{index}]"
         if not isinstance(rec, Mapping):
             _fail(label + " must be an object")
         if str(rec.get("T") or "") != market_iso:

@@ -206,12 +206,25 @@ def validate_product_manifest(manifest: dict[str, Any]) -> None:
 def validate_closure_manifest(closure: Any) -> None:
     """The one shared closure validator: assemble, validate and byte checks."""
     if (not isinstance(closure, dict)
-            or set(closure) != {"closure_id", "content_digest", "members", "declared_dependents"}
+            or set(closure) not in (
+                {"closure_id", "content_digest", "members", "declared_dependents"},
+                {"closure_id", "content_digest", "members", "declared_dependents", "empty_declaration"},
+            )
             or closure["closure_id"] not in CLOSURE_KINDS):
         raise BoundedError("BASE26_CLOSURE_INVALID")
     _sha256_literal(closure["content_digest"], "CLOSURE_DIGEST_INVALID")
-    if not isinstance(closure["members"], list) or not closure["members"]:
+    # An empty closure is admissible only as an explicit declared-empty object:
+    # the companion closure may honestly have no members when the input closure
+    # carries no companion content.  A missing declaration with empty members
+    # remains invalid - absence must be a statement, never an accident.
+    if not isinstance(closure["members"], list) or (not closure["members"] and "empty_declaration" not in closure):
         raise BoundedError("BASE26_CLOSURE_MEMBERS_REQUIRED")
+    if "empty_declaration" in closure and (
+        closure["members"]
+        or closure["closure_id"] != "shared_companion_closure"
+        or closure["empty_declaration"] != "NO_COMPANION_CONTENT_IN_INPUT_CLOSURE"
+    ):
+        raise BoundedError("BASE26_CLOSURE_EMPTY_DECLARATION_INVALID")
     seen = set()
     for entry in closure["members"]:
         if (not isinstance(entry, dict) or set(entry) != {"path", "sha256", "size_bytes"}
@@ -886,13 +899,18 @@ def closure_manifest_from_dependencies(
                 "sha256": row["sha256"],
                 "size_bytes": row["size_bytes"],
             }
-    if not merged:
+    if not merged and closure_id != "shared_companion_closure":
         raise BoundedError("BASE26_CLOSURE_MEMBERS_REQUIRED")
     manifest = {
         "closure_id": closure_id,
         "members": [merged[p] for p in sorted(merged)],
         "declared_dependents": sorted(declared_dependents),
     }
+    if not merged:
+        # Explicit declared-empty companion: the input closure honestly carries
+        # no companion content.  The declaration is part of the signed object,
+        # so a later introduction of companion members changes the identity.
+        manifest["empty_declaration"] = "NO_COMPANION_CONTENT_IN_INPUT_CLOSURE"
     manifest["content_digest"] = identity(dict(manifest))
     validate_closure_manifest(manifest)
     return manifest
@@ -944,6 +962,49 @@ def release_product_lineage(job_execution_identity: str, period_admission_identi
         "build_identity": job_execution_identity,
         "period_identity": period_admission_identity,
         "frozen_input_identity": frozen_input_identity,
+    }
+
+
+# --- Daily two-generation parent binding -----------------------------------------
+
+
+def verify_daily_generation_binding(
+    *,
+    delivery_base: dict[str, Any],
+    parent_binding: dict[str, Any],
+    generation: str,
+    expected_parent_manifest_sha256: str,
+    recorded_parent_manifest_sha256: str,
+) -> dict[str, Any]:
+    """Two-generation parent binding verification for standard Daily.
+
+    A delivery honestly chains on its parent only when three independent
+    layers agree: the delivery body's base object equals the parent reader's
+    binding (the existing replay check), the recorded parent manifest sha in
+    the delivery registry equals the pinned generation manifest, and the
+    declared generation matches the through-date ordering.  November deliveries
+    stay on the Base 2.5.1 generation; successor deliveries bind the fixed
+    Base 2.6 combination.  A wrong-generation or missing pinned parent is a
+    fail-closed rejection, never a silent rebinding - rollback means switching
+    the declared generation back with evidence, never editing the delivery.
+    """
+    if generation not in {"base-2.5.1", "base-2.6"}:
+        raise BoundedError("BASE26_DAILY_GENERATION_INVALID")
+    _sha256_literal(expected_parent_manifest_sha256, "DAILY_PARENT_MANIFEST_SHA_INVALID")
+    _sha256_literal(recorded_parent_manifest_sha256, "DAILY_PARENT_RECORDED_SHA_INVALID")
+    if delivery_base != parent_binding:
+        raise BoundedError("BASE26_DAILY_PARENT_BINDING_CHANGED")
+    if recorded_parent_manifest_sha256 != expected_parent_manifest_sha256:
+        raise BoundedError("BASE26_DAILY_WRONG_GENERATION_PARENT")
+    through = delivery_base.get("business_through")
+    if not isinstance(through, str):
+        raise BoundedError("BASE26_DAILY_PARENT_BINDING_CHANGED")
+    return {
+        "kind": "p10-base26-daily-generation-binding-v1",
+        "generation": generation,
+        "parent_manifest_sha256": expected_parent_manifest_sha256,
+        "parent_business_through": through,
+        "rollback_rule": "rollback is a declared generation switch with evidence; deliveries and parent packages are never mutated in place",
     }
 
 

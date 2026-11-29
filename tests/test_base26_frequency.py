@@ -762,3 +762,96 @@ def test_hist1d_v2_admission_and_negatives(tmp_path):
     with pytest.raises(BoundedError, match="BASE26_HIST1D_MEMBER_SET_CHANGED"):
         verify_hist1d_v2_input(root, expected_manifest_sha256=manifest_sha, expected_revision=revision)
 
+
+
+def test_daily_two_generation_binding(tmp_path):
+    from quanthus.pipelines.securities_warehouse.base26_frequency import verify_daily_generation_binding
+
+    parent_binding = {"business_through": "2026-10-31", "base_version": "2.5.1", "kind": "x"}
+    delivery_base = dict(parent_binding)
+    old_sha = "sha256:8cd966be87fce02168c54e77c23e05f491c4afb204c4cbace42a2024eee1cdef"
+
+    # November chain on base-2.5.1 passes with the pinned old parent
+    ok = verify_daily_generation_binding(
+        delivery_base=delivery_base,
+        parent_binding=dict(parent_binding),
+        generation="base-2.5.1",
+        expected_parent_manifest_sha256=old_sha,
+        recorded_parent_manifest_sha256=old_sha,
+    )
+    assert ok["generation"] == "base-2.5.1"
+
+    # successor generation binds the fixed 2.6 combination - same mechanism,
+    # different pinned identity
+    new_sha = "sha256:" + "a" * 64
+    ok2 = verify_daily_generation_binding(
+        delivery_base=delivery_base,
+        parent_binding=dict(parent_binding),
+        generation="base-2.6",
+        expected_parent_manifest_sha256=new_sha,
+        recorded_parent_manifest_sha256=new_sha,
+    )
+    assert ok2["generation"] == "base-2.6"
+
+    # wrong generation: recorded parent is not the pinned generation parent
+    with pytest.raises(BoundedError, match="BASE26_DAILY_WRONG_GENERATION_PARENT"):
+        verify_daily_generation_binding(
+            delivery_base=delivery_base,
+            parent_binding=dict(parent_binding),
+            generation="base-2.6",
+            expected_parent_manifest_sha256=new_sha,
+            recorded_parent_manifest_sha256=old_sha,
+        )
+
+    # missing/changed parent binding object fails first layer
+    with pytest.raises(BoundedError, match="BASE26_DAILY_PARENT_BINDING_CHANGED"):
+        verify_daily_generation_binding(
+            delivery_base=dict(delivery_base, business_through="2026-10-30"),
+            parent_binding=dict(parent_binding),
+            generation="base-2.5.1",
+            expected_parent_manifest_sha256=old_sha,
+            recorded_parent_manifest_sha256=old_sha,
+        )
+
+    # unknown generation fails closed
+    with pytest.raises(BoundedError, match="BASE26_DAILY_GENERATION_INVALID"):
+        verify_daily_generation_binding(
+            delivery_base=delivery_base,
+            parent_binding=dict(parent_binding),
+            generation="base-2.7",
+            expected_parent_manifest_sha256=old_sha,
+            recorded_parent_manifest_sha256=old_sha,
+        )
+
+
+
+def test_empty_companion_closure_declared_variant(tmp_path):
+    from quanthus.pipelines.securities_warehouse.base26_frequency import (
+        closure_manifest_from_dependencies,
+        lane_ods_member_selection,
+        validate_closure_manifest,
+    )
+    rows, doc = _ods_members(tmp_path)
+    members = [{"path": r["path"], "sha256": r["sha256"], "size_bytes": r["size_bytes"]} for r in rows]
+    # strip companion members from the closure so none classify as companion
+    companion_free = [m for m in members if "info_archive" not in m["path"]]
+    entries = [e for e in doc["entries"] if "info_archive" not in e["path"]]
+    doc2 = dict(doc, entries=entries)
+    sel1 = lane_ods_member_selection(companion_free, doc2, "1d")
+    sel5 = lane_ods_member_selection(companion_free, doc2, "5m")
+    closure = closure_manifest_from_dependencies(
+        closure_id="shared_companion_closure", selections=[sel1, sel5],
+        declared_dependents=["base-2.6/1d/ODS"],
+    )
+    assert closure["members"] == []
+    assert closure["empty_declaration"] == "NO_COMPANION_CONTENT_IN_INPUT_CLOSURE"
+    validate_closure_manifest(closure)
+    # undeclared empty members remain invalid
+    bad = {k: v for k, v in closure.items() if k != "empty_declaration"}
+    with pytest.raises(BoundedError, match="BASE26_CLOSURE"):
+        validate_closure_manifest(bad)
+    # declared-empty on a non-empty closure is a contradiction
+    contradict = dict(closure, members=[{"path": "x", "sha256": SHA, "size_bytes": 1}])
+    with pytest.raises(BoundedError, match="BASE26_CLOSURE"):
+        validate_closure_manifest(contradict)
+

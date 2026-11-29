@@ -1,0 +1,1399 @@
+"""Base 2.6 frequency-scoped input views and release-set validation (repaired).
+
+Repair round for the independent review of the first slice.  Contract facts:
+
+- Month-end completeness authority lives in the existing freeze/cold_verify and
+  standard prepare-period path (observed-calendar union, closed-day config
+  equality, calendar coverage).  This module offers only a diagnostic
+  projection over already validated inputs - never a second gate, and never
+  any date inference from evidence id strings.
+- Frequency views bind the canonical selection and the VerifiedInputs frozen
+  identity; cache/stage invalidation stays with the existing StageRunner
+  binding (input_identity plus configuration).  No parallel cache registry.
+- RELEASE-SET assembly, validation and byte verification share one closure
+  validator; wrong combinations are rejected before consumption.
+- Frequency admission reads real parquet members; path/byte helpers here are
+  integrity checks only, never semantic admission evidence.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+from .base22_bounded import BoundedError
+from .base_build_freeze import validate_selection
+from .base_build_inputs import file_sha, identity, member
+from .base22_bounded import Budget
+
+RELEASE_SET_KIND = "p10-base26-release-set-v1"
+FREQUENCY_VALUES = frozenset({"1d", "5m"})
+LAYER_VALUES = frozenset({"ODS", "DWD"})
+CLOSURE_KINDS = frozenset({"common_reference_closure", "shared_companion_closure"})
+INTERVAL_COLUMN = "interval_size"
+
+
+def _sha256_literal(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
+        raise BoundedError("BASE26_" + label)
+    return value
+
+
+def period_days(predecessor_through: str, through_date: str) -> list[str]:
+    start = date.fromisoformat(predecessor_through)
+    end = date.fromisoformat(through_date)
+    if start >= end:
+        raise BoundedError("BASE26_PERIOD_INVALID")
+    out = []
+    day = start + timedelta(days=1)
+    while day <= end:
+        out.append(day.isoformat())
+        day += timedelta(days=1)
+    return out
+
+
+def census_projection(selection: dict[str, Any], closed_days: list[dict[str, Any]]) -> dict[str, Any]:
+    """Diagnostic day coverage projection over ALREADY VALIDATED inputs.
+
+    The closed_days argument is the versioned job configuration the existing
+    prepare path itself derives and compares from real inspected delivery
+    bodies (BUILD_STANDARD_CLOSED_DELIVERY_CONFIGURATION_CHANGED).  This
+    projection changes nothing about admission: it only makes day-by-day
+    coverage visible for review.  Gates remain freeze/cold_verify plus
+    prepare-period.
+    """
+    validate_selection(selection)
+    if not isinstance(closed_days, list):
+        raise BoundedError("BASE26_CLOSED_CONFIG_INVALID")
+    closed_map: dict[str, dict[str, Any]] = {}
+    for row in closed_days:
+        if (not isinstance(row, dict) or not isinstance(row.get("day"), str)
+                or not isinstance(row.get("evidence_id"), str)):
+            raise BoundedError("BASE26_CLOSED_CONFIG_INVALID")
+        day = row["day"]
+        date.fromisoformat(day)
+        if day in closed_map:
+            raise BoundedError("BASE26_CLOSED_CONFIG_DUPLICATE")
+        closed_map[day] = row
+    daily_roles = {}
+    for row in selection["packages"]:
+        if row["role"] == "daily":
+            daily_roles[row["day"]] = row["id"]
+    rows = []
+    missing = 0
+    for day in period_days(selection["predecessor_through"], selection["through_date"]):
+        deliveries = []
+        if day in daily_roles:
+            deliveries.append(("trading", daily_roles[day]))
+        if day in closed_map:
+            deliveries.append(("closed", closed_map[day]["evidence_id"]))
+        if len(deliveries) != 1:
+            missing += 1
+            rows.append({"day": day, "status": "MISSING" if not deliveries else "CONFLICT"})
+        else:
+            rows.append({"day": day, "status": deliveries[0][0], "id": deliveries[0][1]})
+    expected = selection["expected_days"]
+    return {
+        "kind": "p10-base26-day-coverage-projection-v1",
+        "diagnostic_only": True,
+        "authority_note": "admission authority is the existing freeze/cold_verify plus prepare-period observed-calendar path; this projection never gates",
+        "days": rows,
+        "trading": sum(1 for r in rows if r["status"] == "trading"),
+        "closed": sum(1 for r in rows if r["status"] == "closed"),
+        "uncovered_or_conflicting": missing,
+        "expected_trading_days_match": sorted(daily_roles) == sorted(expected),
+    }
+
+
+def frequency_view(
+    selection: dict[str, Any],
+    frequency: str,
+    *,
+    verified_input_identity: str | None = None,
+) -> dict[str, Any]:
+    """Frequency scope bound to the canonical selection and frozen identity.
+
+    The view identity covers the complete canonical selection bytes and, once
+    frozen, the VerifiedInputs identity; substituting any package manifest or
+    evidence byte therefore changes the view.  Cache and stage invalidation
+    remain with the existing StageRunner binding - this view is configuration
+    input, never a cache key of its own.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    validate_selection(selection)
+    selection_identity = identity(selection)
+    view = {
+        "kind": "p10-base26-frequency-selection-view-v2",
+        "frequency": frequency,
+        "selection_identity": selection_identity,
+        "verified_input_identity": verified_input_identity,
+        "source_contract": selection["contract"],
+        "predecessor_version": selection["predecessor_version"],
+        "target_version": selection["target_version"],
+        "predecessor_through": selection["predecessor_through"],
+        "through_date": selection["through_date"],
+        "interval_scope": [frequency],
+        "forbidden_intervals": sorted(FREQUENCY_VALUES - {frequency}),
+    }
+    view["identity"] = identity(view)
+    return view
+
+
+def validate_frequency_view(view: dict[str, Any], frequency: str) -> None:
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    if not isinstance(view, dict) or view.get("kind") != "p10-base26-frequency-selection-view-v2":
+        raise BoundedError("BASE26_FREQUENCY_VIEW_INVALID")
+    if view.get("frequency") != frequency or frequency in view.get("forbidden_intervals", []):
+        raise BoundedError("BASE26_FREQUENCY_SCOPE_MISMATCH")
+    if view.get("identity") != identity({k: v for k, v in view.items() if k != "identity"}):
+        raise BoundedError("BASE26_FREQUENCY_VIEW_IDENTITY_CHANGED")
+
+
+def frequency_stage_configuration(view: dict[str, Any], frequency: str) -> dict[str, Any]:
+    """Lane scope carried inside the existing stage configuration.
+
+    The StageRunner already invalidates stages when their configuration or
+    dependency identities change; placing this object there reuses exactly
+    that invalidation path instead of inventing a second cache registry.
+    """
+    validate_frequency_view(view, frequency)
+    return {
+        "frequency_scope": {
+            "frequency": frequency,
+            "interval_scope": list(view["interval_scope"]),
+            "forbidden_intervals": list(view["forbidden_intervals"]),
+            "view_identity": view["identity"],
+            "verified_input_identity": view.get("verified_input_identity"),
+        }
+    }
+
+
+def validate_product_manifest(manifest: dict[str, Any]) -> None:
+    keys = {"product_id", "frequency", "layer", "content_digest", "through_date", "members", "lineage"}
+    if not isinstance(manifest, dict) or set(manifest) != keys:
+        raise BoundedError("BASE26_PRODUCT_MANIFEST_SCHEMA")
+    if not re.fullmatch(r"base-2\.6/(1d|5m)/(ODS|DWD)", str(manifest["product_id"])):
+        raise BoundedError("BASE26_PRODUCT_ID_INVALID")
+    if manifest["frequency"] not in FREQUENCY_VALUES or manifest["layer"] not in LAYER_VALUES:
+        raise BoundedError("BASE26_PRODUCT_SCOPE_INVALID")
+    if manifest["product_id"] != "base-2.6/" + manifest["frequency"] + "/" + manifest["layer"]:
+        raise BoundedError("BASE26_PRODUCT_ID_SCOPE_INCONSISTENT")
+    _sha256_literal(manifest["content_digest"], "PRODUCT_DIGEST_INVALID")
+    date.fromisoformat(manifest["through_date"])
+    lineage = manifest["lineage"]
+    if (not isinstance(lineage, dict)
+            or set(lineage) != {"build_identity", "period_identity", "frozen_input_identity"}
+            or any(not isinstance(lineage[k], str) or not lineage[k] for k in lineage)):
+        raise BoundedError("BASE26_PRODUCT_LINEAGE_INVALID")
+    if not isinstance(manifest["members"], list) or not manifest["members"]:
+        raise BoundedError("BASE26_PRODUCT_MEMBERS_REQUIRED")
+    seen = set()
+    for entry in manifest["members"]:
+        if (not isinstance(entry, dict) or set(entry) != {"path", "sha256", "size_bytes"}
+                or not isinstance(entry["path"], str) or entry["path"].startswith("/")
+                or ".." in entry["path"].split("/")
+                or not isinstance(entry["size_bytes"], int) or entry["size_bytes"] < 0):
+            raise BoundedError("BASE26_PRODUCT_MEMBER_INVALID")
+        _sha256_literal(entry["sha256"], "PRODUCT_MEMBER_SHA_INVALID")
+        if entry["path"] in seen:
+            raise BoundedError("BASE26_PRODUCT_MEMBER_DUPLICATE")
+        seen.add(entry["path"])
+
+
+def validate_closure_manifest(closure: Any) -> None:
+    """The one shared closure validator: assemble, validate and byte checks."""
+    if (not isinstance(closure, dict)
+            or set(closure) != {"closure_id", "content_digest", "members", "declared_dependents"}
+            or closure["closure_id"] not in CLOSURE_KINDS):
+        raise BoundedError("BASE26_CLOSURE_INVALID")
+    _sha256_literal(closure["content_digest"], "CLOSURE_DIGEST_INVALID")
+    if not isinstance(closure["members"], list) or not closure["members"]:
+        raise BoundedError("BASE26_CLOSURE_MEMBERS_REQUIRED")
+    seen = set()
+    for entry in closure["members"]:
+        if (not isinstance(entry, dict) or set(entry) != {"path", "sha256", "size_bytes"}
+                or not isinstance(entry["path"], str) or entry["path"].startswith("/")
+                or ".." in entry["path"].split("/")
+                or not isinstance(entry["size_bytes"], int) or entry["size_bytes"] < 0):
+            raise BoundedError("BASE26_CLOSURE_MEMBER_INVALID")
+        _sha256_literal(entry["sha256"], "CLOSURE_MEMBER_SHA_INVALID")
+        if entry["path"] in seen:
+            raise BoundedError("BASE26_CLOSURE_MEMBER_DUPLICATE")
+        seen.add(entry["path"])
+    if not isinstance(closure["declared_dependents"], list):
+        raise BoundedError("BASE26_CLOSURE_DEPENDENTS_INVALID")
+    for dependent in closure["declared_dependents"]:
+        if not re.fullmatch(r"base-2\.6/(1d|5m)/(ODS|DWD)", str(dependent)):
+            raise BoundedError("BASE26_CLOSURE_DEPENDENT_INVALID")
+
+
+def _validate_manifest_set(products: list[dict[str, Any]], closures: list[dict[str, Any]]) -> None:
+    """Shared exact-set validation used by both assembly and read validation."""
+    if len(products) != 4:
+        raise BoundedError("BASE26_RELEASE_PRODUCT_SET_INCOMPLETE")
+    for product in products:
+        validate_product_manifest(product)
+    if sorted((p["frequency"], p["layer"]) for p in products) != sorted(
+        [(f, l) for f in sorted(FREQUENCY_VALUES) for l in sorted(LAYER_VALUES)]
+    ):
+        raise BoundedError("BASE26_RELEASE_PRODUCT_SET_INCOMPLETE")
+    if len(closures) != len(CLOSURE_KINDS):
+        raise BoundedError("BASE26_CLOSURE_SET_INCOMPLETE")
+    ids = [c["closure_id"] if isinstance(c, dict) else None for c in closures]
+    if len(set(ids)) != len(ids):
+        raise BoundedError("BASE26_CLOSURE_DUPLICATE")
+    if set(ids) != CLOSURE_KINDS:
+        raise BoundedError("BASE26_CLOSURE_SET_INCOMPLETE")
+    for closure in closures:
+        validate_closure_manifest(closure)
+    for freq in FREQUENCY_VALUES:
+        pair = [p for p in products if p["frequency"] == freq]
+        lineages = {tuple(sorted(p["lineage"].items())) for p in pair}
+        if len(lineages) != 1:
+            raise BoundedError("BASE26_PRODUCT_LINEAGE_MISMATCH")
+    frozen_inputs = {p["lineage"]["frozen_input_identity"] for p in products}
+    if len(frozen_inputs) != 1:
+        raise BoundedError("BASE26_RELEASE_FROZEN_INPUT_MISMATCH")
+
+
+def assemble_release_set(
+    *,
+    products: list[dict[str, Any]],
+    closures: list[dict[str, Any]],
+    release_id: str,
+) -> dict[str, Any]:
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", release_id):
+        raise BoundedError("BASE26_RELEASE_ID_INVALID")
+    _validate_manifest_set(products, closures)
+    result = {
+        "kind": RELEASE_SET_KIND,
+        "release_id": release_id,
+        "products": sorted(products, key=lambda p: p["product_id"]),
+        "closures": sorted(closures, key=lambda c: c["closure_id"]),
+        "compatibility": {
+            "minimum_common_through_date": min(p["through_date"] for p in products),
+            "per_product_through_dates": {p["product_id"]: p["through_date"] for p in products},
+        },
+    }
+    result["identity"] = identity(result)
+    return result
+
+
+def validate_release_set(document: dict[str, Any]) -> None:
+    """Read-side validation: exact validated combination plus identity."""
+    if not isinstance(document, dict) or document.get("kind") != RELEASE_SET_KIND:
+        raise BoundedError("BASE26_RELEASE_SET_INVALID")
+    products = document.get("products", [])
+    closures = document.get("closures", [])
+    _validate_manifest_set(products, closures)
+    compat = document.get("compatibility")
+    if (not isinstance(compat, dict)
+            or compat.get("minimum_common_through_date") != min(p["through_date"] for p in products)
+            or compat.get("per_product_through_dates") != {p["product_id"]: p["through_date"] for p in products}):
+        raise BoundedError("BASE26_RELEASE_SET_COMPATIBILITY_CHANGED")
+    canonical_view = {
+        "kind": RELEASE_SET_KIND,
+        "release_id": document.get("release_id"),
+        "products": sorted(products, key=lambda p: p["product_id"]),
+        "closures": sorted(closures, key=lambda c: c["closure_id"]),
+        "compatibility": compat,
+    }
+    if document.get("identity") != identity(canonical_view):
+        raise BoundedError("BASE26_RELEASE_SET_IDENTITY_CHANGED")
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", str(document.get("release_id"))):
+        raise BoundedError("BASE26_RELEASE_ID_INVALID")
+
+
+def resolve_frequency(document: dict[str, Any], frequency: str) -> dict[str, Any]:
+    validate_release_set(document)
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    products = [p for p in document["products"] if p["frequency"] == frequency]
+    if len(products) != 2 or {p["layer"] for p in products} != set(LAYER_VALUES):
+        raise BoundedError("BASE26_FREQUENCY_PRODUCT_PAIR_MISSING")
+    ods = next(p for p in products if p["layer"] == "ODS")
+    dwd = next(p for p in products if p["layer"] == "DWD")
+    through = min(ods["through_date"], dwd["through_date"])
+    return {
+        "kind": "p10-base26-frequency-resolution-v1",
+        "release_id": document["release_id"],
+        "frequency": frequency,
+        "ods": ods,
+        "dwd": dwd,
+        "closures": list(document["closures"]),
+        "common_through_date": through,
+        "per_product_through_dates": {ods["product_id"]: ods["through_date"], dwd["product_id"]: dwd["through_date"]},
+        "through_date_rule": "minimum common through date; a consumer requiring a later per-product end must declare it explicitly",
+    }
+
+
+def binding_dependencies(resolution: dict[str, Any], frequency: str) -> dict[str, Any]:
+    """Machine-readable closure binding requirements; malformed input fails closed."""
+    if resolution.get("kind") != "p10-base26-frequency-resolution-v1":
+        raise BoundedError("BASE26_RESOLUTION_INVALID")
+    if resolution.get("frequency") != frequency:
+        raise BoundedError("BASE26_FREQUENCY_SCOPE_MISMATCH")
+    ids = [c.get("closure_id") for c in resolution.get("closures", []) if isinstance(c, dict)]
+    if sorted(ids) != sorted(CLOSURE_KINDS) or len(set(ids)) != len(ids):
+        raise BoundedError("BASE26_CLOSURE_SET_INCOMPLETE")
+    out = {}
+    for closure in resolution["closures"]:
+        validate_closure_manifest(closure)
+        dependents = closure.get("declared_dependents", [])
+        required = any(
+            dependent.startswith("base-2.6/" + frequency + "/") for dependent in dependents
+        )
+        out[closure["closure_id"]] = {
+            "content_digest": closure["content_digest"],
+            "required_for_frequency": bool(required or not dependents),
+            "member_count": len(closure["members"]),
+        }
+    return out
+
+
+def assert_frequency_isolation(product: dict[str, Any], frequency: str) -> None:
+    """Byte/path integrity negative assertion only - NOT semantic admission.
+
+    Catches foreign interval partition paths inside a product tree.  Semantic
+    admission is validate_frequency_members against real parquet contents.
+    """
+    validate_product_manifest(product)
+    if frequency not in FREQUENCY_VALUES or product["frequency"] != frequency:
+        raise BoundedError("BASE26_FREQUENCY_SCOPE_MISMATCH")
+    other = next(iter(FREQUENCY_VALUES - {frequency}))
+    needle = "interval_size=" + other
+    for entry in product["members"]:
+        if needle in entry["path"]:
+            raise BoundedError("BASE26_FREQUENCY_FOREIGN_MEMBER_PRESENT")
+
+
+def verify_members_on_disk(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    """Byte identity verification for product or closure members.
+
+    Integrity evidence only; mixed-frequency bytes inside a correctly hashed
+    file are NOT excluded here - use validate_frequency_members for semantics.
+    """
+    root = Path(root)
+    if "product_id" in manifest:
+        validate_product_manifest(manifest)
+    elif "closure_id" in manifest:
+        validate_closure_manifest(manifest)
+    else:
+        raise BoundedError("BASE26_MANIFEST_KIND_UNKNOWN")
+    checked = 0
+    for entry in manifest["members"]:
+        path = member(root, entry["path"])
+        if not path.is_file():
+            raise BoundedError("BASE26_MEMBER_MISSING")
+        if file_sha(path) != entry["sha256"] or path.stat().st_size != entry["size_bytes"]:
+            raise BoundedError("BASE26_MEMBER_BYTES_CHANGED")
+        checked += 1
+    return {"members_verified": checked, "semantic_admission": False}
+
+
+def verify_release_set_members(document: dict[str, Any], roots: dict[str, Any]) -> dict[str, Any]:
+    """Physical byte verification for every product and closure member (M6).
+
+    validate_release_set is declaration validation only: a schema-valid but
+    re-signed manifest whose member hashes no longer match the bytes passes it.
+    Admission/restore MUST compose declaration validation with this physical
+    pass.  Roots are caller-supplied actual restore/staging locations keyed by
+    product_id / closure_id; a missing root or member fails closed.  Returns a
+    machine-checkable receipt; semantics (frequency rows) remain with
+    validate_frequency_members per product.
+    """
+    validate_release_set(document)
+    if not isinstance(roots, dict):
+        raise BoundedError("BASE26_RELEASE_ROOTS_INVALID")
+    verified = {"products": {}, "closures": {}}
+    total = 0
+    for product in document["products"]:
+        root = roots.get(product["product_id"])
+        if root is None or not Path(root).is_dir():
+            raise BoundedError("BASE26_RELEASE_PRODUCT_ROOT_MISSING")
+        result = verify_members_on_disk(Path(root), product)
+        verified["products"][product["product_id"]] = result["members_verified"]
+        total += result["members_verified"]
+    for closure in document["closures"]:
+        root = roots.get(closure["closure_id"])
+        if root is None or not Path(root).is_dir():
+            raise BoundedError("BASE26_CLOSURE_ROOT_MISSING")
+        result = verify_members_on_disk(Path(root), closure)
+        verified["closures"][closure["closure_id"]] = result["members_verified"]
+        total += result["members_verified"]
+    return {
+        "kind": "p10-base26-release-byte-verification-v1",
+        "release_id": document["release_id"],
+        "members_verified": total,
+        "per_object": verified,
+        "note": "byte identity only; semantic admission stays with validate_frequency_members and per-table validators",
+    }
+
+
+def validate_frequency_members(
+    root: Path,
+    manifest: dict[str, Any],
+    frequency: str,
+    *,
+    column: str = INTERVAL_COLUMN,
+    max_rows_per_member: int = 1_000_000,
+    require_interval_members: bool = False,
+    schema_absent_validator: str | None = None,
+) -> dict[str, Any]:
+    """Semantic frequency admission over real parquet member contents.
+
+    Every parquet member whose schema carries the interval column must have
+    every row in the declared frequency; one foreign-interval row fails the
+    product closed.  Members without the column are schema-absent and owned by
+    their upstream table validators - recorded here, never guessed.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    validate_product_manifest(manifest)
+    if manifest["frequency"] != frequency:
+        raise BoundedError("BASE26_FREQUENCY_SCOPE_MISMATCH")
+    import pyarrow.parquet as pq
+
+    root = Path(root)
+    if schema_absent_validator is not None and not isinstance(schema_absent_validator, str):
+        raise BoundedError("BASE26_SCHEMA_ABSENT_VALIDATOR_INVALID")
+    scanned, skipped, rows_seen = [], [], 0
+    for entry in manifest["members"]:
+        if not entry["path"].endswith(".parquet"):
+            skipped.append({"path": entry["path"], "reason": "non-parquet member"})
+            continue
+        path = member(root, entry["path"])
+        if not path.is_file():
+            raise BoundedError("BASE26_MEMBER_MISSING")
+        if file_sha(path) != entry["sha256"]:
+            raise BoundedError("BASE26_MEMBER_BYTES_CHANGED")
+        parquet = pq.ParquetFile(path)
+        if column not in parquet.schema_arrow.names:
+            if schema_absent_validator is None:
+                raise BoundedError("BASE26_FREQUENCY_INTERVAL_COLUMN_MISSING")
+            skipped.append({"path": entry["path"], "reason": "interval column absent", "upstream_validator": schema_absent_validator})
+            continue
+        rows = 0
+        for batch in parquet.iter_batches(batch_size=65536, columns=[column]):
+            rows += batch.num_rows
+            if rows > max_rows_per_member:
+                raise BoundedError("BASE26_FREQUENCY_SCAN_LIMIT")
+            values = batch.column(0).to_pylist()
+            bad = {str(v) for v in values if str(v) != frequency}
+            if bad:
+                raise BoundedError("BASE26_FREQUENCY_FOREIGN_INTERVAL_ROWS")
+        rows_seen += rows
+        scanned.append({"path": entry["path"], "rows": rows})
+    if require_interval_members and not scanned:
+        raise BoundedError("BASE26_FREQUENCY_ADMISSION_VACUOUS")
+    return {
+        "kind": "p10-base26-frequency-admission-v1",
+        "frequency": frequency,
+        "members_scanned": len(scanned),
+        "rows": rows_seen,
+        "members_schema_absent": len(skipped),
+        "schema_absent_validator": schema_absent_validator,
+        "require_interval_members": require_interval_members,
+        "scanned": scanned,
+        "skipped": skipped,
+    }
+
+
+# --- lane ODS projection ---------------------------------------------------------
+
+ODS_MEMBER_CLASSES = frozenset({"1d", "5m", "shared_reference", "other_domain_companion", "archive_only"})
+ODS_CLASSIFICATION_KIND = "p10-base26-ods-member-classification-v1"
+ODS_PROJECTION_KIND = "p10-base26-ods-lane-projection-v1"
+
+
+def validate_ods_classification(document: dict[str, Any]) -> None:
+    """Versioned per-member classification contract (O5 shape formalized).
+
+    Entries carry exact member paths with byte identity; class vocabulary is
+    closed.  Structural validation only - membership/byte equality against a
+    real ODS archive or frozen input closure is enforced by
+    verify_ods_classification_binding.  Unknown members never receive an
+    inferred class: they fail closed at projection time.
+    """
+    if not isinstance(document, dict) or document.get("kind") != ODS_CLASSIFICATION_KIND:
+        raise BoundedError("BASE26_ODS_CLASSIFICATION_INVALID")
+    entries = document.get("entries")
+    if not isinstance(entries, list) or not entries:
+        raise BoundedError("BASE26_ODS_CLASSIFICATION_ENTRIES_REQUIRED")
+    seen = set()
+    for entry in entries:
+        if (not isinstance(entry, dict)
+                or set(entry) - {"path", "sha256", "size_bytes", "classification", "evidence", "dependency"}
+                or not isinstance(entry.get("path"), str)
+                or entry["path"].startswith("/")
+                or ".." in entry["path"].split("/")
+                or entry.get("classification") not in ODS_MEMBER_CLASSES):
+            raise BoundedError("BASE26_ODS_CLASSIFICATION_ENTRY_INVALID")
+        _sha256_literal(entry.get("sha256"), "ODS_CLASSIFICATION_MEMBER_SHA_INVALID")
+        if not isinstance(entry.get("size_bytes"), int) or entry["size_bytes"] < 0:
+            raise BoundedError("BASE26_ODS_CLASSIFICATION_ENTRY_INVALID")
+        if entry["path"] in seen:
+            raise BoundedError("BASE26_ODS_CLASSIFICATION_DUPLICATE_PATH")
+        seen.add(entry["path"])
+
+
+def ods_classification_identity(document: dict[str, Any]) -> str:
+    validate_ods_classification(document)
+    canonical = {k: v for k, v in document.items() if k != "identity"}
+    return identity(canonical)
+
+
+def verify_ods_classification_binding(
+    document: dict[str, Any],
+    members: list[dict[str, Any]],
+    *,
+    require_total_coverage: bool = True,
+) -> dict[str, Any]:
+    """Bind a classification document to actual archive/input members.
+
+    Every classified entry must exist with identical path+sha256+size in the
+    real member closure; unclassified members are reported and, when total
+    coverage is required, fail closed.  This is the wrong-classification and
+    unknown-member negative surface: a stale or foreign classification can
+    never silently project members it does not describe.
+    """
+    validate_ods_classification(document)
+    actual = {}
+    for row in members:
+        path = row.get("path")
+        if not isinstance(path, str):
+            raise BoundedError("BASE26_ODS_MEMBER_ROW_INVALID")
+        if path in actual:
+            raise BoundedError("BASE26_ODS_MEMBER_DUPLICATE_IN_CLOSURE")
+        actual[path] = row
+    declared = {entry["path"]: entry for entry in document["entries"]}
+    for path, entry in declared.items():
+        row = actual.get(path)
+        if (row is None
+                or row.get("sha256") != entry["sha256"]
+                or row.get("size_bytes") != entry["size_bytes"]):
+            raise BoundedError("BASE26_ODS_CLASSIFICATION_BINDING_MISMATCH")
+    unknown = sorted(path for path in actual if path not in declared)
+    if unknown and require_total_coverage:
+        raise BoundedError("BASE26_ODS_CLASSIFICATION_UNKNOWN_MEMBER")
+    return {
+        "classified": len(declared),
+        "unknown_members": unknown,
+        "coverage_complete": not unknown,
+    }
+
+
+def lane_ods_member_selection(
+    members: list[dict[str, Any]],
+    document: dict[str, Any],
+    frequency: str,
+) -> dict[str, Any]:
+    """Project the member closure into one lane's physical/dependency split.
+
+    Physical members of the lane ODS: exactly the members classified to the
+    lane frequency.  Reference dependencies: shared_reference and
+    other_domain_companion members, listed by identity in the recovery
+    manifest but NOT copied into the lane product - they belong to the shared
+    closures (one physical copy per release-set).  archive_only members stay
+    with the archival range and are never in lane products.  Members of the
+    other frequency are excluded by classification, not by path guessing.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    binding = verify_ods_classification_binding(document, members)
+    declared = {entry["path"]: entry for entry in document["entries"]}
+    physical, reference, excluded = [], [], []
+    for row in sorted(members, key=lambda r: r["path"]):
+        entry = declared[row["path"]]
+        if entry["classification"] == frequency:
+            physical.append(dict(row, classification=frequency))
+        elif entry["classification"] in {"shared_reference", "other_domain_companion"}:
+            reference.append(dict(row, classification=entry["classification"]))
+        else:
+            excluded.append(dict(row, classification=entry["classification"]))
+    return {
+        "kind": ODS_PROJECTION_KIND,
+        "frequency": frequency,
+        "classification_identity": ods_classification_identity(document),
+        "physical_members": physical,
+        "reference_dependencies": reference,
+        "excluded_members": excluded,
+        "coverage_complete": binding["coverage_complete"],
+        "counts": {
+            "physical": len(physical),
+            "reference": len(reference),
+            "excluded": len(excluded),
+        },
+    }
+
+
+def ods_recovery_manifest(selection: dict[str, Any], *, product_id: str) -> dict[str, Any]:
+    """Recovery manifest for one lane ODS product.
+
+    Physical members restore from the product tree itself; reference
+    dependencies restore from the shared closure objects named in the release
+    set.  The restore of the lane product MUST succeed with the opposite
+    frequency's byte tree absent - that is the acceptance property this
+    manifest makes machine-checkable.
+    """
+    if selection.get("kind") != ODS_PROJECTION_KIND:
+        raise BoundedError("BASE26_ODS_PROJECTION_INVALID")
+    frequency = selection["frequency"]
+    if not re.fullmatch(r"base-2\.6/(1d|5m)/ODS", product_id):
+        raise BoundedError("BASE26_PRODUCT_ID_INVALID")
+    if product_id != "base-2.6/" + frequency + "/ODS":
+        raise BoundedError("BASE26_PRODUCT_ID_SCOPE_INCONSISTENT")
+    return {
+        "kind": "p10-base26-ods-recovery-manifest-v1",
+        "product_id": product_id,
+        "frequency": frequency,
+        "classification_identity": selection["classification_identity"],
+        "restore_members": [
+            {"path": row["path"], "sha256": row["sha256"], "size_bytes": row["size_bytes"],
+             "source": "product_tree"}
+            for row in selection["physical_members"]
+        ],
+        "reference_dependencies": [
+            {"path": row["path"], "sha256": row["sha256"], "size_bytes": row["size_bytes"],
+             "classification": row["classification"],
+             "restore_from": "shared_closure_reference"}
+            for row in selection["reference_dependencies"]
+        ],
+        "opposite_frequency_absence_required": sorted(FREQUENCY_VALUES - {frequency}),
+        "restore_rule": "restore succeeds with the opposite frequency byte tree entirely absent; reference dependencies verify against shared closure bytes, never against the opposite lane product",
+    }
+
+
+def verify_ods_recovery(
+    product_root: Path,
+    manifest: dict[str, Any],
+    *,
+    reference_roots: dict[str, Path] | None = None,
+) -> dict[str, Any]:
+    """Restore admission for one lane ODS product.
+
+    Verifies every physical member byte-for-byte inside the product tree.
+    Reference dependencies are checked only for declared presence when their
+    shared closure roots are supplied; absence of those roots is NOT a failure
+    of the lane product restore itself (they belong to separate closure
+    objects), but any supplied root must match bytes exactly.  Members of the
+    opposite frequency classification must not be required - by construction
+    they are absent from the manifest.
+    """
+    if manifest.get("kind") != "p10-base26-ods-recovery-manifest-v1":
+        raise BoundedError("BASE26_ODS_RECOVERY_MANIFEST_INVALID")
+    product_root = Path(product_root)
+    verified = 0
+    for row in manifest["restore_members"]:
+        path = member(product_root, row["path"])
+        if not path.is_file():
+            raise BoundedError("BASE26_MEMBER_MISSING")
+        if file_sha(path) != row["sha256"] or path.stat().st_size != row["size_bytes"]:
+            raise BoundedError("BASE26_MEMBER_BYTES_CHANGED")
+        verified += 1
+    reference_checked = 0
+    for row in manifest["reference_dependencies"]:
+        roots = reference_roots or {}
+        closure_root = roots.get(row["classification"])
+        if closure_root is None:
+            continue
+        path = member(Path(closure_root), row["path"])
+        if not path.is_file():
+            raise BoundedError("BASE26_MEMBER_MISSING")
+        if file_sha(path) != row["sha256"] or path.stat().st_size != row["size_bytes"]:
+            raise BoundedError("BASE26_MEMBER_BYTES_CHANGED")
+        reference_checked += 1
+    return {
+        "product_id": manifest["product_id"],
+        "physical_members_verified": verified,
+        "reference_dependencies_verified": reference_checked,
+        "reference_dependencies_deferred": len(manifest["reference_dependencies"]) - reference_checked,
+        "restore_without_opposite_tree": True,
+    }
+
+
+def materialize_lane_ods(
+    *,
+    inputs: Any,
+    classification: dict[str, Any],
+    frequency: str,
+    output: Path,
+    budget: Any,
+) -> dict[str, Any]:
+    """Materialize one lane ODS product from the frozen input closure.
+
+    Physical members are byte-copied from the same frozen inputs the shared
+    ODS archive copies (the archive is byte-identical by construction), so the
+    lane product carries exact source bytes with their frozen identity.  The
+    output layout is members/<source-id>/<original relative path>, identical
+    to the archive namespace, so consumers see one stable member addressing
+    scheme.  Shared reference/companion members are never copied - they are
+    pinned by identity in the recovery manifest against the shared closures.
+    The full member closure must be classified: one unknown member fails
+    closed before any copy (BASE26_ODS_CLASSIFICATION_UNKNOWN_MEMBER).
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    frozen = inputs.frozen
+    content = frozen["content"]
+    closure_rows: list[dict[str, Any]] = []
+    for sid, package in sorted(content["packages"].items()):
+        for row in package["content"]["files"]:
+            closure_rows.append({
+                "path": "members/" + sid + "/" + row["path"],
+                "sha256": row["sha256"],
+                "size_bytes": row["size_bytes"],
+                "source_id": sid,
+                "source_relative": row["path"],
+            })
+    selection = lane_ods_member_selection(
+        [{k: row[k] for k in ("path", "sha256", "size_bytes")} for row in closure_rows],
+        classification,
+        frequency,
+    )
+    output = budget.destination(output)
+    if output.exists():
+        raise BoundedError("BASE26_LANE_ODS_OUTPUT_EXISTS_PRESERVED")
+    output.mkdir(parents=True)
+    copied = []
+    for row in selection["physical_members"]:
+        source_row = next(r for r in closure_rows if r["path"] == row["path"])
+        source = member(Path(inputs.roots[source_row["source_id"]]), source_row["source_relative"])
+        target = member(output, row["path"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if file_sha(source) != row["sha256"]:
+            raise BoundedError("BASE26_ODS_SOURCE_MEMBER_CHANGED")
+        import shutil
+        shutil.copyfile(source, target)
+        if file_sha(target) != row["sha256"] or target.stat().st_size != row["size_bytes"]:
+            raise BoundedError("BASE26_ODS_PRODUCT_MEMBER_COPY_CHANGED")
+        copied.append({"path": row["path"], "sha256": row["sha256"], "size_bytes": row["size_bytes"]})
+    manifest = ods_recovery_manifest(selection, product_id="base-2.6/" + frequency + "/ODS")
+    import json as _json
+    manifest_path = output / "RECOVERY-MANIFEST.json"
+    manifest_path.write_text(_json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
+    record = {
+        "kind": "p10-base26-ods-lane-product-v1",
+        "product_id": "base-2.6/" + frequency + "/ODS",
+        "frequency": frequency,
+        "input_identity": frozen["identity"],
+        "classification_identity": selection["classification_identity"],
+        "counts": selection["counts"],
+        "physical_members": copied,
+        "recovery_manifest_sha256": file_sha(manifest_path),
+        "reference_dependency_note": "shared_reference/other_domain_companion members are pinned in RECOVERY-MANIFEST.json against shared closures; they are never duplicated into the lane product",
+        "consumer_admission": "NOT_GRANTED",
+        "READY": False,
+    }
+    record["identity"] = identity(record)
+    (output / "MATERIALIZATION.json").write_text(_json.dumps(record, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
+    return record
+
+
+# --- lane materialization wiring -------------------------------------------------
+
+
+def validate_lane_intervals(table: str, paths: list, frequency: str) -> None:
+    """Lane-scoped replacement for the dual-interval default validator.
+
+    The shared dual-frequency product requires exactly {1d, 5m} in the bar
+    table; a lane product can never satisfy that contract by construction.
+    The lane rule is strictly stronger in the lane dimension: any observed
+    foreign-interval value in any interval-carrying table fails closed.  Null
+    or absent values remain owned by the existing schema/global-key checks,
+    exactly as in the dual-frequency validator.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    import importlib
+    pq = importlib.import_module("pyarrow.parquet")
+    for path in paths:
+        parquet = pq.ParquetFile(path)
+        if INTERVAL_COLUMN not in parquet.schema_arrow.names:
+            continue
+        observed: set[str] = set()
+        for batch in parquet.iter_batches(columns=[INTERVAL_COLUMN], batch_size=65536):
+            observed.update(str(x.as_py()) for x in batch.column(0).unique() if x.is_valid)
+        if not observed <= {frequency}:
+            raise BoundedError("BASE26_FREQUENCY_FOREIGN_INTERVAL_ROWS")
+
+
+def lane_dwd_profile(contract: dict[str, Any], frequency: str):
+    """Versioned lane DWD profile over the existing shared profile seam.
+
+    Identical engine, contract validation, scan factory and cutoff semantics;
+    only the interval-set validator and the materialization record kind are
+    lane-scoped, so a lane output can never be mistaken for the dual-frequency
+    product at the record level.  Retire condition: when the dual-frequency
+    shared build is itself replaced by native per-lane assembly, this profile
+    collapses back into the standard one - the regression proof is that the
+    legacy non-frequency path (materialize_dwd) is untouched and its tests
+    keep passing unchanged.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    import dataclasses
+    from functools import partial
+    from .base_build_profile import profile as standard_profile
+
+    base = standard_profile(contract)
+    fields = [
+        ("lane_interval_scope", [frequency]),
+        ("lane_forbidden_intervals", sorted(FREQUENCY_VALUES - {frequency})),
+        ("one_minute_disposition", dict(base.manifest_fields).get("one_minute_disposition")),
+    ]
+    return dataclasses.replace(
+        base,
+        kind="quanthus_dwd_base26_lane_" + frequency + "_v1",
+        validate_table=partial(validate_lane_intervals, frequency=frequency),
+        manifest_fields=tuple(fields),
+    )
+
+
+def frequency_materialization_stages(
+    stages: list,
+    frequency: str,
+    *,
+    view: dict[str, Any],
+    inputs: Any | None = None,
+    enforce_lane_purity: bool = True,
+) -> list:
+    """Wire the frequency scope into existing materialization stages.
+
+    The shared period/windows stages are reused untouched - they are built once
+    per job regardless of lanes.  Lane stages keep their existing builders and
+    verifiers; this wrapper (a) attaches the validated frequency scope to each
+    lane stage configuration so the existing StageRunner invalidation covers
+    input tail changes exactly as before, and (b) composes the DWD verifier
+    with the real parquet frequency admission over the lane output.  No second
+    run entry, no cache registry, no change to the legacy non-frequency path.
+    """
+    from .base_build_stages import Stage
+
+    validate_frequency_view(view, frequency)
+    if inputs is not None:
+        frozen_identity = getattr(inputs, "verified_identity", None)
+        if not isinstance(frozen_identity, str) or not frozen_identity:
+            raise BoundedError("BASE26_FREQUENCY_INPUT_IDENTITY_UNAVAILABLE")
+        if view.get("verified_input_identity") != frozen_identity:
+            raise BoundedError("BASE26_FREQUENCY_INPUT_BINDING_MISMATCH")
+    scope = frequency_stage_configuration(view, frequency)["frequency_scope"]
+    out = []
+    for stage in stages:
+        if stage.name not in {"ods", "dwd"}:
+            out.append(stage)
+            continue
+        configuration = dict(stage.configuration or {})
+        configuration["frequency_scope"] = scope
+        inner_verify = stage.verify
+
+        if stage.name == "dwd":
+            def verify(output, result, *, _inner=inner_verify, _frequency=frequency, _enforce=enforce_lane_purity):
+                _inner(output, result)
+                # Lane admission: the lane DWD output must not admit rows of the
+                # other frequency.  Enforcement is explicit: while lane row
+                # filtering inside composition remains the deferred change, a
+                # shared legacy build legitimately emits both intervals and the
+                # caller must say so by disabling purity enforcement rather
+                # than weakening the guard silently.
+                materialization = output / "DWD" / "MATERIALIZATION.json"
+                if not materialization.is_file():
+                    raise BoundedError("BASE26_LANE_MATERIALIZATION_MISSING")
+                import json as _json
+                record = _json.loads(materialization.read_bytes())
+                foreign = next(iter(FREQUENCY_VALUES - {_frequency}))
+                needle = "interval_size=" + foreign
+                for table, entry in (record.get("layout") or {}).items():
+                    for f in entry.get("files", []):
+                        if _enforce and needle in str(f.get("path", "")):
+                            raise BoundedError("BASE26_FREQUENCY_FOREIGN_MEMBER_PRESENT")
+
+            out.append(Stage(stage.name, stage.dependencies, stage.run, verify, configuration=configuration))
+        else:
+            out.append(Stage(stage.name, stage.dependencies, stage.run, inner_verify, configuration=configuration))
+    return out
+
+
+def lane_filter_layout(record: dict[str, Any], frequency: str) -> dict[str, Any]:
+    """Compute the lane view of one materialization layout without rewriting it.
+
+    Read-only analysis over a DWD MATERIALIZATION.json-shaped record: counts
+    members per interval partition per table.  Lane filtering of actual bytes
+    is the deferred composition change; this projection makes the current lane
+    purity of any real or fixture output machine-checkable today.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    other = next(iter(FREQUENCY_VALUES - {frequency}))
+    tables = {}
+    tables = {}
+    for table, entry in (record.get("layout") or {}).items():
+        o_count = f_count = u_count = 0
+        for f in entry.get("files", []):
+            path = str(f.get("path", ""))
+            if "interval_size=" + frequency in path:
+                o_count += 1
+            elif "interval_size=" + other in path:
+                f_count += 1
+            else:
+                u_count += 1
+        tables[table] = {"own_interval_members": o_count, "foreign_interval_members": f_count, "unpartitioned_members": u_count}
+    return {
+        "kind": "p10-base26-lane-layout-projection-v1",
+        "frequency": frequency,
+        "lane_pure": all(t["foreign_interval_members"] == 0 for t in tables.values()),
+        "tables": tables,
+    }
+
+
+def project_lane_input_files(
+    plan_files: list[dict[str, Any]],
+    frequency: str,
+    *,
+    work_dir: Path,
+    table: str,
+) -> list[dict[str, Any]]:
+    """Physically project input parquet members to lane rows only.
+
+    Each input item keeps its upstream identity in the record; the projected
+    file is a job-local filtered copy whose rows all satisfy the lane interval.
+    Schema is byte-identical; rows and byte size are recomputed honestly.
+    Members whose schema lacks the interval column pass through unprojected -
+    they carry no frequency rows to filter (calendar/reference style tables).
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for index, item in enumerate(plan_files):
+        source = Path(item["source_path"])
+        parquet = pq.ParquetFile(source)
+        if INTERVAL_COLUMN not in parquet.schema_arrow.names:
+            projected = dict(item)
+            projected["lane_projection"] = "pass_through_no_interval_column"
+            out.append(projected)
+            continue
+        batches = []
+        total = 0
+        for batch in parquet.iter_batches(batch_size=65536):
+            mask = [str(v) == frequency for v in batch.column(INTERVAL_COLUMN).to_pylist()]
+            filtered = batch.filter(pa.array(mask))
+            if filtered.num_rows:
+                batches.append(filtered)
+                total += filtered.num_rows
+        target = work_dir / (table + "-" + str(index) + ".parquet")
+        if batches:
+            table_data = pa.Table.from_batches(batches, schema=parquet.schema_arrow)
+        else:
+            table_data = pa.Table.from_batches([], schema=parquet.schema_arrow)
+        pq.write_table(table_data, target, compression="zstd")
+        projected = dict(item)
+        projected.update({
+            "path": str(target),
+            "rows": total,
+            "size_bytes": target.stat().st_size,
+            "lane_projection": "filtered_to_" + frequency,
+            "upstream_path": str(source),
+            "upstream_rows": item.get("rows"),
+        })
+        out.append(projected)
+    return out
+
+
+def lane_project_composition(
+    *,
+    predecessor: Path,
+    delta: Path,
+    plan: dict[str, Any],
+    frequency: str,
+    projection_root: Path,
+    rules: dict[str, Any],
+) -> dict[str, Any]:
+    """Produce a lane-pure composition plan with physically filtered inputs.
+
+    Reads the plan the existing build_composition_plan produced, filters every
+    interval-carrying parquet input (predecessor lineage and period delta) to
+    the lane rows, writes the filtered copies under the job-local projection
+    root, and rewrites the file items honestly: new sha256/size/rows, upstream
+    identity preserved.  Interval-free inputs pass through by reference.  The
+    rewritten plan uses a single job-local lane source so the existing native
+    assembler can consume it without any engine change.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    import json as _json
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    predecessor = Path(predecessor)
+    delta = Path(delta)
+    projection_root = Path(projection_root)
+    projection_root.mkdir(parents=True, exist_ok=True)
+
+    def filter_file(source: Path, table: str, key: str) -> dict[str, Any]:
+        parquet = pq.ParquetFile(source)
+        batches = []
+        total = 0
+        for batch in parquet.iter_batches(batch_size=65536):
+            mask = [str(v) == frequency for v in batch.column(INTERVAL_COLUMN).to_pylist()]
+            filtered = batch.filter(pa.array(mask))
+            if filtered.num_rows:
+                batches.append(filtered)
+                total += filtered.num_rows
+        target = projection_root / table / (key + ".parquet")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if batches:
+            data = pa.Table.from_batches(batches, schema=parquet.schema_arrow)
+        else:
+            data = pa.Table.from_batches([], schema=parquet.schema_arrow)
+        pq.write_table(data, target, compression="zstd")
+        return {
+            "rows": total,
+            "size_bytes": target.stat().st_size,
+            "sha256": file_sha(target),
+            "path": target.relative_to(projection_root).as_posix(),
+        }
+
+    lane_plan = _json.loads(_json.dumps(plan))
+    lane_plan["lane_frequency"] = frequency
+    lane_plan["lane_projection_note"] = "job-local filtered copies of predecessor/period inputs; upstream identities preserved per item"
+    for table, entry in lane_plan["tables"].items():
+        empty_placeholder = entry["rows"] == 0
+        new_files = []
+        for idx, item in enumerate(entry["files"]):
+            source_root = predecessor if item["source_id"] == "predecessor" else delta
+            source_path = member(source_root, item["path"])
+            key = table + "-" + str(idx)
+            parquet = pq.ParquetFile(source_path)
+            if INTERVAL_COLUMN not in parquet.schema_arrow.names or empty_placeholder:
+                # Interval-free input, or the single canonical empty-table
+                # placeholder: copying bytes verbatim keeps the empty partition
+                # identity unchanged (rewriting would rename/rehash a file that
+                # carries no frequency rows at all).
+                target = projection_root / table / (key + ".parquet")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                import shutil
+                shutil.copyfile(source_path, target)
+                new_files.append({
+                    "path": target.relative_to(projection_root).as_posix(),
+                    "table": item["table"],
+                    "partition": item["partition"],
+                    "rows": item["rows"],
+                    "size_bytes": item["size_bytes"],
+                    "sha256": file_sha(target),
+                    "source_id": "lane_projection",
+                    "lane_projection": "verbatim_empty_placeholder" if empty_placeholder else "verbatim_no_interval_column",
+                    "upstream_source_id": item["source_id"],
+                    "upstream_path": item["path"],
+                    "upstream_sha256": item["sha256"],
+                })
+                continue
+            result = filter_file(source_path, table, key)
+            new_files.append({
+                "path": result["path"],
+                "table": item["table"],
+                "partition": item["partition"],
+                "rows": result["rows"],
+                "size_bytes": result["size_bytes"],
+                "sha256": result["sha256"],
+                "source_id": "lane_projection",
+                "lane_projection": "filtered_to_" + frequency,
+                "upstream_source_id": item["source_id"],
+                "upstream_path": item["path"],
+                "upstream_sha256": item["sha256"],
+                "upstream_rows": item["rows"],
+            })
+        empty_candidates: list[dict[str, Any]] = []
+        if not empty_placeholder:
+            # The native contract forbids zero-row partitions inside a non-empty
+            # table.  A foreign-interval partition that filtered to nothing is
+            # removed entirely - including its census entry - while a zero-row
+            # member of a partition that still carries lane rows is retained as
+            # honest evidence of the projection.  Filtered zero-row members are
+            # remembered: if every frequency row disappears from the table they
+            # are the only schema-carrying candidates for the canonical empty
+            # placeholder below.
+            per_partition = {}
+            for item in new_files:
+                per_partition[item["partition"]] = per_partition.get(item["partition"], 0) + item["rows"]
+            kept = []
+            for item in new_files:
+                interval_free = INTERVAL_COLUMN not in pq.ParquetFile(projection_root / item["path"]).schema_arrow.names
+                if per_partition.get(item["partition"], 0) > 0 or interval_free:
+                    kept.append(item)
+                elif item["rows"] == 0 and item.get("lane_projection", "").startswith("filtered_to_"):
+                    empty_candidates.append(item)
+            if len(kept) != len(new_files):
+                new_files = kept
+        counts = {}
+        for item in new_files:
+            counts[item["partition"]] = counts.get(item["partition"], 0) + item["rows"]
+        if not empty_placeholder:
+            counts = {part: rows for part, rows in counts.items() if rows > 0}
+        entry["files"] = new_files
+        entry["source_ids"] = ["lane_projection"]
+        entry["expected_partition_rows"] = counts
+        entry["rows"] = sum(counts.values())
+        if not empty_placeholder and entry["rows"] == 0 and (new_files or empty_candidates):
+            # Every interval-carrying member filtered to nothing: the lane table
+            # is honestly empty.  The native contract admits exactly one empty
+            # partition per empty table, so the first filtered zero-row member
+            # becomes that canonical placeholder; the rest of the empty members
+            # are dropped rather than renamed.
+            source_item = new_files[0] if new_files else empty_candidates[0]
+            placeholder = dict(source_item)
+            placeholder["partition"] = "empty"
+            placeholder["lane_projection"] = "filtered_empty_placeholder_to_" + frequency
+            entry["files"] = [placeholder]
+            entry["expected_partition_rows"] = {"empty": 0}
+            entry["rows"] = 0
+    lane_plan["sources"] = {
+        "lane_projection": {
+            "root": str(projection_root),
+            "descriptor": "LANE-PROJECTION.json",
+            "descriptor_sha256": "PENDING",
+            "role": "qualified_domain_output",
+            "quality_gate": "QUALIFIED_FOR_GOVERNANCE_RETENTION",
+        }
+    }
+    # The projection descriptor enumerates every filtered member with hashes.
+    descriptor = {
+        "kind": "p10-base26-lane-projection-v1",
+        "frequency": frequency,
+        "members": {
+            item["path"]: {"sha256": item["sha256"], "size_bytes": item["size_bytes"], "rows": item["rows"]}
+            for entry in lane_plan["tables"].values()
+            for item in entry["files"]
+        },
+        "upstream": {
+            "predecessor": str(predecessor),
+            "period_delta": str(delta),
+        },
+    }
+    import json as _json2
+    desc_path = projection_root / "LANE-PROJECTION.json"
+    desc_path.write_text(_json2.dumps(descriptor, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
+    lane_plan["sources"]["lane_projection"]["descriptor_sha256"] = file_sha(desc_path)
+    return lane_plan
+
+
+def materialize_dwd_lane(
+    *,
+    frequency: str,
+    view: dict[str, Any],
+    inputs: Any,
+    period: Path,
+    windows: Path,
+    ods: Path,
+    binding: dict[str, Any],
+    contract: dict[str, Any],
+    rules: dict[str, Any],
+    model: dict[str, Any],
+    extension: dict[str, Any],
+    config_root: Path,
+    output: Path,
+    budget: Any,
+) -> dict[str, Any]:
+    """Lane-scoped DWD materialization: same engine, lane-pure physical inputs.
+
+    Reuses base_build_pair.materialize_dwd's binding/verification chain by
+    delegation where possible.  The lane delta is exactly one composition-plan
+    transformation: after the plan binds predecessor/period honestly, inputs
+    are physically projected to lane rows (lane_project_composition) and the
+    native assembler consumes the projected closure.  Output members therefore
+    carry only lane rows while partition layout, lineage, evidence and the
+    unsealed-stage verification shape stay identical to the shared build.
+    """
+    from .base_build_composition import build_composition_plan
+    from .base_build_inputs import identity, member
+    from .base_build_inputs import file_sha as _fs
+    from .base_build_windows import audit_windows
+    from .base_build_pair import load_list
+    from .base23_native_image import materialize_native_image
+    from .base_build_profile import profile as _profile
+    from .base_build_pair import predecessor_root
+    import json as _json
+
+    validate_frequency_view(view, frequency)
+    if view.get("verified_input_identity") and view["verified_input_identity"] != binding.get("frozen_input_identity"):
+        raise BoundedError("BASE26_FREQUENCY_INPUT_BINDING_MISMATCH")
+
+    admission = _json.loads(member(period, "ADMISSION.json").read_bytes())
+    if admission.get("binding") != binding or admission.get("identity") != identity(
+        {k: v for k, v in admission.items() if k != "identity"}
+    ):
+        raise BoundedError("BUILD_PAIR_PERIOD_BINDING_CHANGED")
+    window_receipt = audit_windows(windows, budget)
+    if _json.loads((windows / "PLAN.json").read_bytes())["period_admission_identity"] != admission["identity"]:
+        raise BoundedError("BUILD_PAIR_WINDOW_BINDING_CHANGED")
+    ods_record = _json.loads(member(ods, "MATERIALIZATION.json").read_bytes())
+    if (
+        ods_record.get("input_identity") != binding["frozen_input_identity"]
+        or ods_record.get("period_admission_identity") != admission["identity"]
+        or ods_record.get("window_identity") != window_receipt["identity"]
+        or ods_record.get("identity") != identity({k: v for k, v in ods_record.items() if k != "identity"})
+    ):
+        raise BoundedError("BUILD_PAIR_ODS_MATERIALIZATION_BINDING_CHANGED")
+
+    predecessor = predecessor_root(inputs, "dwd")
+    plan = build_composition_plan(
+        predecessor=predecessor,
+        delta=member(period, "delta"),
+        rules=rules,
+        contract=contract,
+        binding=binding,
+        budget=budget,
+    )
+    projection_root = budget.destination(output.parent / (output.name + "-lane_projection-inputs"))
+    lane_plan = lane_project_composition(
+        predecessor=predecessor,
+        delta=member(period, "delta"),
+        plan=plan,
+        frequency=frequency,
+        projection_root=projection_root,
+        rules=rules,
+    )
+    old = _json.loads(member(predecessor, "MATERIALIZATION.json").read_bytes())
+    limitations = load_list(member(predecessor, "evidence/limitations.json"))
+    evidence = {}
+    for limitation in limitations:
+        for relative in limitation["evidence_paths"]:
+            path = member(predecessor, relative)
+            if old.get("evidence", {}).get(relative) != _fs(path):
+                raise BoundedError("BUILD_PAIR_INHERITED_LIMITATION_EVIDENCE_CHANGED")
+            evidence[relative] = path
+    for relative in old.get("evidence", {}):
+        evidence["evidence/predecessor-control/" + relative] = member(predecessor, relative)
+    evidence["evidence/predecessor-control/manifest.json"] = member(predecessor, "manifest.json")
+    evidence["evidence/predecessor-control/MATERIALIZATION.json"] = member(predecessor, "MATERIALIZATION.json")
+    evidence["evidence/build/ADMISSION.json"] = member(period, "ADMISSION.json")
+    evidence["evidence/build/CONFIG.json"] = member(period, "CONFIG.json")
+    evidence["evidence/build/ODS-MATERIALIZATION.json"] = member(ods, "MATERIALIZATION.json")
+    for name in ("PLAN.json", "CHECKPOINT.json", "WINDOWS.parquet"):
+        evidence["evidence/build/windows/" + name] = member(windows, name)
+    return materialize_native_image(
+        plan=lane_plan,
+        rules=rules,
+        contract=contract,
+        model=model,
+        extension=extension,
+        limitations=limitations,
+        local_evidence=evidence,
+        output=budget.destination(output),
+        allocated_limit=budget.limits.allocated_bytes,
+        free_floor=budget.limits.free_floor_bytes,
+        rss_limit=budget.limits.rss_bytes,
+        wall_seconds=budget.limits.wall_seconds,
+        config_root=config_root,
+        profile=lane_dwd_profile(contract, frequency),
+    )
+
+
+def lane_dwd_stage_builder(
+    *,
+    frequency: str,
+    view: dict[str, Any],
+    inputs: Any,
+    binding: dict[str, Any],
+    contract: dict[str, Any],
+    config_root: Path,
+    limits: Any,
+):
+    """Build a lane DWD stage compatible with the existing materialization DAG.
+
+    Returns a Stage-shaped triple (build, verify) usable in place of the
+    existing dwd stage in materialization_stages: the build delegates to
+    materialize_dwd_lane with physically projected lane inputs; verify is the
+    existing unsealed-stage image check composed with strict lane purity and
+    real parquet member admission over the lane output.
+    """
+    from .base_build_stages import Stage
+    from .base_build_pair import load as _load_json
+
+    validate_frequency_view(view, frequency)
+    # Binding misalignment is a construction failure: the stage must not exist
+    # when the lane view carries a different frozen-input identity than the job
+    # binding, so the mismatch can never reach execution or dependency reads.
+    if view.get("verified_input_identity") and view["verified_input_identity"] != binding.get("frozen_input_identity"):
+        raise BoundedError("BASE26_FREQUENCY_INPUT_BINDING_MISMATCH")
+    scope = frequency_stage_configuration(view, frequency)["frequency_scope"]
+
+    def build(output, dependencies):
+        period = member(dependencies["period"], "period")
+        windows = member(dependencies["windows"], "windows")
+        ods = member(dependencies["ods"], "ODS")
+        with Budget(output, [period, windows, ods], limits) as budget:
+            record = materialize_dwd_lane(
+                frequency=frequency,
+                view=view,
+                inputs=inputs,
+                period=period,
+                windows=windows,
+                ods=ods,
+                binding=binding,
+                contract=contract,
+                rules=_load_json(config_root / "base22-independent-image.v1.json"),
+                model=_load_json(config_root / "dwd-domain-model.v1.json"),
+                extension=_load_json(config_root / "dwd-domain-model.v1.1-extension.json"),
+                config_root=config_root,
+                output=output / "DWD",
+                budget=budget,
+            )
+        return {
+            "materialization_sha256": file_sha(output / "DWD/MATERIALIZATION.json"),
+            "tables": len(record["layout"]),
+            "formal_READY": False,
+            "lane_frequency": frequency,
+            "rows_by_table": {
+                t: sum(r["rows"] for r in entry["files"]) for t, entry in record["layout"].items()
+            },
+            "resources": dict(budget.peak),
+        }
+
+    def verify(output, result):
+        root = member(output, "DWD")
+        if (
+            (root / "READY").exists()
+            or (root / "manifest.json").exists()
+            or file_sha(root / "MATERIALIZATION.json") != result["materialization_sha256"]
+        ):
+            raise BoundedError("BUILD_PAIR_UNSEALED_STAGE_CHANGED")
+        # strict lane purity on the real output, then real parquet admission
+        import json as _json
+        record = _json.loads((root / "MATERIALIZATION.json").read_bytes())
+        foreign = next(iter(FREQUENCY_VALUES - {frequency}))
+        needle = "interval_size=" + foreign
+        for table, entry in (record.get("layout") or {}).items():
+            for f in entry.get("files", []):
+                if needle in str(f.get("path", "")):
+                    raise BoundedError("BASE26_FREQUENCY_FOREIGN_MEMBER_PRESENT")
+        members = []
+        for table, entry in (record.get("layout") or {}).items():
+            for f in entry.get("files", []):
+                members.append({"path": f["path"], "sha256": f["sha256"], "size_bytes": f["size_bytes"]})
+        manifest = {
+            "product_id": "base-2.6/" + frequency + "/DWD",
+            "frequency": frequency,
+            "layer": "DWD",
+            "content_digest": result["materialization_sha256"],
+            "through_date": binding["through_date"],
+            "members": members,
+            "lineage": {
+                "build_identity": result["materialization_sha256"],
+                "period_identity": binding["frozen_input_identity"],
+                "frozen_input_identity": binding["frozen_input_identity"],
+            },
+        }
+        verify_members_on_disk(root, manifest)
+        admission = validate_frequency_members(root, manifest, frequency, require_interval_members=True, schema_absent_validator="dwd-table-validators-native-image")
+        if admission["rows"] < 0:
+            raise BoundedError("BASE26_FREQUENCY_ADMISSION_VACUOUS")
+
+    return Stage("dwd", ("period", "windows", "ods"), build, verify, configuration={"frequency_scope": scope})

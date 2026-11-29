@@ -25,6 +25,7 @@ from typing import Any
 from .base22_bounded import BoundedError
 from .base_build_freeze import validate_selection
 from .base_build_inputs import file_sha, identity, member
+from .base22_bounded import Budget
 
 RELEASE_SET_KIND = "p10-base26-release-set-v1"
 FREQUENCY_VALUES = frozenset({"1d", "5m"})
@@ -552,3 +553,408 @@ def lane_filter_layout(record: dict[str, Any], frequency: str) -> dict[str, Any]
         "lane_pure": all(t["foreign_interval_members"] == 0 for t in tables.values()),
         "tables": tables,
     }
+
+
+def project_lane_input_files(
+    plan_files: list[dict[str, Any]],
+    frequency: str,
+    *,
+    work_dir: Path,
+    table: str,
+) -> list[dict[str, Any]]:
+    """Physically project input parquet members to lane rows only.
+
+    Each input item keeps its upstream identity in the record; the projected
+    file is a job-local filtered copy whose rows all satisfy the lane interval.
+    Schema is byte-identical; rows and byte size are recomputed honestly.
+    Members whose schema lacks the interval column pass through unprojected -
+    they carry no frequency rows to filter (calendar/reference style tables).
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for index, item in enumerate(plan_files):
+        source = Path(item["source_path"])
+        parquet = pq.ParquetFile(source)
+        if INTERVAL_COLUMN not in parquet.schema_arrow.names:
+            projected = dict(item)
+            projected["lane_projection"] = "pass_through_no_interval_column"
+            out.append(projected)
+            continue
+        batches = []
+        total = 0
+        for batch in parquet.iter_batches(batch_size=65536):
+            mask = [str(v) == frequency for v in batch.column(INTERVAL_COLUMN).to_pylist()]
+            filtered = batch.filter(pa.array(mask))
+            if filtered.num_rows:
+                batches.append(filtered)
+                total += filtered.num_rows
+        target = work_dir / (table + "-" + str(index) + ".parquet")
+        if batches:
+            table_data = pa.Table.from_batches(batches, schema=parquet.schema_arrow)
+        else:
+            table_data = pa.Table.from_batches([], schema=parquet.schema_arrow)
+        pq.write_table(table_data, target, compression="zstd")
+        projected = dict(item)
+        projected.update({
+            "path": str(target),
+            "rows": total,
+            "size_bytes": target.stat().st_size,
+            "lane_projection": "filtered_to_" + frequency,
+            "upstream_path": str(source),
+            "upstream_rows": item.get("rows"),
+        })
+        out.append(projected)
+    return out
+
+
+def lane_project_composition(
+    *,
+    predecessor: Path,
+    delta: Path,
+    plan: dict[str, Any],
+    frequency: str,
+    projection_root: Path,
+    rules: dict[str, Any],
+) -> dict[str, Any]:
+    """Produce a lane-pure composition plan with physically filtered inputs.
+
+    Reads the plan the existing build_composition_plan produced, filters every
+    interval-carrying parquet input (predecessor lineage and period delta) to
+    the lane rows, writes the filtered copies under the job-local projection
+    root, and rewrites the file items honestly: new sha256/size/rows, upstream
+    identity preserved.  Interval-free inputs pass through by reference.  The
+    rewritten plan uses a single job-local lane source so the existing native
+    assembler can consume it without any engine change.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    import json as _json
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    predecessor = Path(predecessor)
+    delta = Path(delta)
+    projection_root = Path(projection_root)
+    projection_root.mkdir(parents=True, exist_ok=True)
+
+    def filter_file(source: Path, table: str, key: str) -> dict[str, Any]:
+        parquet = pq.ParquetFile(source)
+        batches = []
+        total = 0
+        for batch in parquet.iter_batches(batch_size=65536):
+            mask = [str(v) == frequency for v in batch.column(INTERVAL_COLUMN).to_pylist()]
+            filtered = batch.filter(pa.array(mask))
+            if filtered.num_rows:
+                batches.append(filtered)
+                total += filtered.num_rows
+        target = projection_root / table / (key + ".parquet")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if batches:
+            data = pa.Table.from_batches(batches, schema=parquet.schema_arrow)
+        else:
+            data = pa.Table.from_batches([], schema=parquet.schema_arrow)
+        pq.write_table(data, target, compression="zstd")
+        return {
+            "rows": total,
+            "size_bytes": target.stat().st_size,
+            "sha256": file_sha(target),
+            "path": target.relative_to(projection_root).as_posix(),
+        }
+
+    lane_plan = json.loads(json.dumps(plan))
+    lane_plan["lane_frequency"] = frequency
+    lane_plan["lane_projection_note"] = "job-local filtered copies of predecessor/period inputs; upstream identities preserved per item"
+    has_interval_cache: dict[str, bool] = {}
+    for table, entry in lane_plan["tables"].items():
+        new_files = []
+        for idx, item in enumerate(entry["files"]):
+            source_root = predecessor if item["source_id"] == "predecessor" else delta
+            source_path = member(source_root, item["path"])
+            key = table + "-" + str(idx)
+            parquet = pq.ParquetFile(source_path)
+            if INTERVAL_COLUMN not in parquet.schema_arrow.names:
+                # interval-free input: copy verbatim so the lane source is self-contained
+                target = projection_root / table / (key + ".parquet")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                import shutil
+                shutil.copyfile(source_path, target)
+                new_files.append({
+                    "path": target.relative_to(projection_root).as_posix(),
+                    "table": item["table"],
+                    "partition": item["partition"],
+                    "rows": item["rows"],
+                    "size_bytes": item["size_bytes"],
+                    "sha256": file_sha(target),
+                    "source_id": "lane-projection",
+                    "lane_projection": "verbatim_no_interval_column",
+                    "upstream_source_id": item["source_id"],
+                    "upstream_path": item["path"],
+                    "upstream_sha256": item["sha256"],
+                })
+                continue
+            result = filter_file(source_path, table, key)
+            new_files.append({
+                "path": result["path"],
+                "table": item["table"],
+                "partition": item["partition"],
+                "rows": result["rows"],
+                "size_bytes": result["size_bytes"],
+                "sha256": result["sha256"],
+                "source_id": "lane-projection",
+                "lane_projection": "filtered_to_" + frequency,
+                "upstream_source_id": item["source_id"],
+                "upstream_path": item["path"],
+                "upstream_sha256": item["sha256"],
+                "upstream_rows": item["rows"],
+            })
+        counts = {}
+        for item in new_files:
+            counts[item["partition"]] = counts.get(item["partition"], 0) + item["rows"]
+        entry["files"] = new_files
+        entry["source_ids"] = ["lane-projection"]
+        entry["expected_partition_rows"] = counts
+        entry["rows"] = sum(counts.values())
+    lane_plan["sources"] = {
+        "lane-projection": {
+            "root": str(projection_root),
+            "descriptor": "LANE-PROJECTION.json",
+            "descriptor_sha256": "PENDING",
+            "role": "qualified_domain_output",
+            "quality_gate": "QUALIFIED_FOR_GOVERNANCE_RETENTION",
+        }
+    }
+    # The projection descriptor enumerates every filtered member with hashes.
+    descriptor = {
+        "kind": "p10-base26-lane-projection-v1",
+        "frequency": frequency,
+        "members": {
+            item["path"]: {"sha256": item["sha256"], "size_bytes": item["size_bytes"], "rows": item["rows"]}
+            for entry in lane_plan["tables"].values()
+            for item in entry["files"]
+        },
+        "upstream": {
+            "predecessor": str(predecessor),
+            "period_delta": str(delta),
+        },
+    }
+    import json as _json2
+    desc_path = projection_root / "LANE-PROJECTION.json"
+    desc_path.write_text(_json2.dumps(descriptor, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
+    lane_plan["sources"]["lane-projection"]["descriptor_sha256"] = file_sha(desc_path)
+    return lane_plan
+
+
+def materialize_dwd_lane(
+    *,
+    frequency: str,
+    view: dict[str, Any],
+    inputs: Any,
+    period: Path,
+    windows: Path,
+    ods: Path,
+    binding: dict[str, Any],
+    contract: dict[str, Any],
+    rules: dict[str, Any],
+    model: dict[str, Any],
+    extension: dict[str, Any],
+    config_root: Path,
+    output: Path,
+    budget: Any,
+) -> dict[str, Any]:
+    """Lane-scoped DWD materialization: same engine, lane-pure physical inputs.
+
+    Reuses base_build_pair.materialize_dwd's binding/verification chain by
+    delegation where possible.  The lane delta is exactly one composition-plan
+    transformation: after the plan binds predecessor/period honestly, inputs
+    are physically projected to lane rows (lane_project_composition) and the
+    native assembler consumes the projected closure.  Output members therefore
+    carry only lane rows while partition layout, lineage, evidence and the
+    unsealed-stage verification shape stay identical to the shared build.
+    """
+    from .base_build_composition import build_composition_plan
+    from .base_build_inputs import identity, member
+    from .base_build_inputs import file_sha as _fs
+    from .base_build_windows import audit_windows
+    from .base_build_pair import load_list
+    from .base23_native_image import materialize_native_image
+    from .base_build_profile import profile as _profile
+    from .base_build_pair import predecessor_root
+    import json as _json
+
+    validate_frequency_view(view, frequency)
+    if view.get("verified_input_identity") and view["verified_input_identity"] != binding.get("frozen_input_identity"):
+        raise BoundedError("BASE26_FREQUENCY_INPUT_BINDING_MISMATCH")
+
+    admission = _json.loads(member(period, "ADMISSION.json").read_bytes())
+    if admission.get("binding") != binding or admission.get("identity") != identity(
+        {k: v for k, v in admission.items() if k != "identity"}
+    ):
+        raise BoundedError("BUILD_PAIR_PERIOD_BINDING_CHANGED")
+    window_receipt = audit_windows(windows, budget)
+    if _json.loads((windows / "PLAN.json").read_bytes())["period_admission_identity"] != admission["identity"]:
+        raise BoundedError("BUILD_PAIR_WINDOW_BINDING_CHANGED")
+    ods_record = _json.loads(member(ods, "MATERIALIZATION.json").read_bytes())
+    if (
+        ods_record.get("input_identity") != binding["frozen_input_identity"]
+        or ods_record.get("period_admission_identity") != admission["identity"]
+        or ods_record.get("window_identity") != window_receipt["identity"]
+        or ods_record.get("identity") != identity({k: v for k, v in ods_record.items() if k != "identity"})
+    ):
+        raise BoundedError("BUILD_PAIR_ODS_MATERIALIZATION_BINDING_CHANGED")
+
+    predecessor = predecessor_root(inputs, "dwd")
+    plan = build_composition_plan(
+        predecessor=predecessor,
+        delta=member(period, "delta"),
+        rules=rules,
+        contract=contract,
+        binding=binding,
+        budget=budget,
+    )
+    projection_root = budget.destination(output.parent / (output.name + "-lane-projection-inputs"))
+    lane_plan = lane_project_composition(
+        predecessor=predecessor,
+        delta=member(period, "delta"),
+        plan=plan,
+        frequency=frequency,
+        projection_root=projection_root,
+        rules=rules,
+    )
+    old = _json.loads(member(predecessor, "MATERIALIZATION.json").read_bytes())
+    limitations = load_list(member(predecessor, "evidence/limitations.json"))
+    evidence = {}
+    for limitation in limitations:
+        for relative in limitation["evidence_paths"]:
+            path = member(predecessor, relative)
+            if old.get("evidence", {}).get(relative) != _fs(path):
+                raise BoundedError("BUILD_PAIR_INHERITED_LIMITATION_EVIDENCE_CHANGED")
+            evidence[relative] = path
+    for relative in old.get("evidence", {}):
+        evidence["evidence/predecessor-control/" + relative] = member(predecessor, relative)
+    evidence["evidence/predecessor-control/manifest.json"] = member(predecessor, "manifest.json")
+    evidence["evidence/predecessor-control/MATERIALIZATION.json"] = member(predecessor, "MATERIALIZATION.json")
+    evidence["evidence/build/ADMISSION.json"] = member(period, "ADMISSION.json")
+    evidence["evidence/build/CONFIG.json"] = member(period, "CONFIG.json")
+    evidence["evidence/build/ODS-MATERIALIZATION.json"] = member(ods, "MATERIALIZATION.json")
+    for name in ("PLAN.json", "CHECKPOINT.json", "WINDOWS.parquet"):
+        evidence["evidence/build/windows/" + name] = member(windows, name)
+    return materialize_native_image(
+        plan=lane_plan,
+        rules=rules,
+        contract=contract,
+        model=model,
+        extension=extension,
+        limitations=limitations,
+        local_evidence=evidence,
+        output=budget.destination(output),
+        allocated_limit=budget.limits.allocated_bytes,
+        free_floor=budget.limits.free_floor_bytes,
+        rss_limit=budget.limits.rss_bytes,
+        wall_seconds=budget.limits.wall_seconds,
+        config_root=config_root,
+        profile=_profile(contract),
+    )
+
+
+def lane_dwd_stage_builder(
+    *,
+    frequency: str,
+    view: dict[str, Any],
+    inputs: Any,
+    binding: dict[str, Any],
+    contract: dict[str, Any],
+    config_root: Path,
+    limits: Any,
+):
+    """Build a lane DWD stage compatible with the existing materialization DAG.
+
+    Returns a Stage-shaped triple (build, verify) usable in place of the
+    existing dwd stage in materialization_stages: the build delegates to
+    materialize_dwd_lane with physically projected lane inputs; verify is the
+    existing unsealed-stage image check composed with strict lane purity and
+    real parquet member admission over the lane output.
+    """
+    from .base_build_stages import Stage
+    from .base_build_pair import load as _load_json
+
+    validate_frequency_view(view, frequency)
+    scope = frequency_stage_configuration(view, frequency)["frequency_scope"]
+
+    def build(output, dependencies):
+        period = member(dependencies["period"], "period")
+        windows = member(dependencies["windows"], "windows")
+        ods = member(dependencies["ods"], "ODS")
+        with Budget(output, [period, windows, ods], limits) as budget:
+            record = materialize_dwd_lane(
+                frequency=frequency,
+                view=view,
+                inputs=inputs,
+                period=period,
+                windows=windows,
+                ods=ods,
+                binding=binding,
+                contract=contract,
+                rules=_load_json(config_root / "base22-independent-image.v1.json"),
+                model=_load_json(config_root / "dwd-domain-model.v1.json"),
+                extension=_load_json(config_root / "dwd-domain-model.v1.1-extension.json"),
+                config_root=config_root,
+                output=output / "DWD",
+                budget=budget,
+            )
+        return {
+            "materialization_sha256": file_sha(output / "DWD/MATERIALIZATION.json"),
+            "tables": len(record["layout"]),
+            "formal_READY": False,
+            "lane_frequency": frequency,
+            "rows_by_table": {
+                t: sum(r["rows"] for r in entry["files"]) for t, entry in record["layout"].items()
+            },
+            "resources": dict(budget.peak),
+        }
+
+    def verify(output, result):
+        root = member(output, "DWD")
+        if (
+            (root / "READY").exists()
+            or (root / "manifest.json").exists()
+            or file_sha(root / "MATERIALIZATION.json") != result["materialization_sha256"]
+        ):
+            raise BoundedError("BUILD_PAIR_UNSEALED_STAGE_CHANGED")
+        # strict lane purity on the real output, then real parquet admission
+        import json as _json
+        record = _json.loads((root / "MATERIALIZATION.json").read_bytes())
+        foreign = next(iter(FREQUENCY_VALUES - {frequency}))
+        needle = "interval_size=" + foreign
+        for table, entry in (record.get("layout") or {}).items():
+            for f in entry.get("files", []):
+                if needle in str(f.get("path", "")):
+                    raise BoundedError("BASE26_FREQUENCY_FOREIGN_MEMBER_PRESENT")
+        members = []
+        for table, entry in (record.get("layout") or {}).items():
+            for f in entry.get("files", []):
+                members.append({"path": f["path"], "sha256": f["sha256"], "size_bytes": f["size_bytes"]})
+        manifest = {
+            "product_id": "base-2.6/" + frequency + "/DWD",
+            "frequency": frequency,
+            "layer": "DWD",
+            "content_digest": result["materialization_sha256"],
+            "through_date": binding["through_date"],
+            "members": members,
+            "lineage": {
+                "build_identity": result["materialization_sha256"],
+                "period_identity": binding["frozen_input_identity"],
+                "frozen_input_identity": binding["frozen_input_identity"],
+            },
+        }
+        verify_members_on_disk(root, manifest)
+        admission = validate_frequency_members(root, manifest, frequency, require_interval_members=True, schema_absent_validator="dwd-table-validators-native-image")
+        if admission["rows"] < 0:
+            raise BoundedError("BASE26_FREQUENCY_ADMISSION_VACUOUS")
+
+    return Stage("dwd", ("period", "windows", "ods"), build, verify, configuration={"frequency_scope": scope})

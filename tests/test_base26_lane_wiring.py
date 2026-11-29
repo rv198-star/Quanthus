@@ -102,9 +102,14 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
         "1d", view=view,
     )
     # wiring contract: lane stages carry the frequency scope inside existing configuration
+    lane_names = {"ods", "dwd"}
     for s in lane_stages:
-        assert s.configuration["frequency_scope"]["frequency"] == "1d"
-        assert s.configuration["frequency_scope"]["verified_input_identity"] == inputs.verified_identity
+        if s.name in lane_names:
+            assert s.configuration["frequency_scope"]["frequency"] == "1d"
+            assert s.configuration["frequency_scope"]["verified_input_identity"] == inputs.verified_identity
+        else:
+            # shared period/windows prerequisites are lane-neutral by design
+            assert "frequency_scope" not in s.configuration
     stages = [Stage("period", (), period_build, period_verify, configuration=stage_configuration)] + lane_stages
     runner_binding = {
         "input_identity": inputs.verified_identity,

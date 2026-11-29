@@ -99,7 +99,10 @@ def test_wire_pre_expert_exclusion_layer_with_coexisting_qualified(tmp_path):
     assert rows, "wire must project the per-security exclusion rows"
     row = rows[0]
     assert row["reason_code"] == "feature_projection_invalid"
-    assert row["member_or_field"] == "price_bound"
+    # the projection-issues contract names every genuinely-invalid field
+    # verbatim: a sub-tick close invalidates mark_price AND the derived
+    # price_bound together, so the member field is the combined list.
+    assert "price_bound" in str(row["member_or_field"]).split("|")
     assert row["scope"] == "new_entry"
     assert row["at"]
     # the receipt-level exclusions now transport the same evidence end to end

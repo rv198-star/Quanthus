@@ -156,11 +156,13 @@ class Receipt:
         return digest(self)
 
 
-def _clock(batch: BatchKey, trigger: Trigger) -> datetime:
+def _clock(batch: BatchKey, trigger: Trigger, policy: Policy) -> datetime:
     tz = ZoneInfo("Asia/Shanghai")
     if trigger is Trigger.WARMUP:
         return datetime.combine(batch.trade_date, time(22, 30), tz)
-    clock = time(6, 30) if trigger is Trigger.OVERNIGHT else time(9, 5)
+    clock = (
+        time.fromisoformat(policy.overnight_clock) if trigger is Trigger.OVERNIGHT else time(9, 5)
+    )
     return datetime.combine(batch.next_trade_date, clock, tz)
 
 
@@ -170,7 +172,7 @@ def _validate(inp: TriggerInput, prior: Receipt | None, policy: Policy) -> None:
         not isinstance(inp.trigger, Trigger)
         or not aware(inp.cutoff)
         or (
-            inp.cutoff != _clock(inp.batch, inp.trigger)
+            inp.cutoff != _clock(inp.batch, inp.trigger, policy)
             or inp.cutoff < inp.batch.knowledge_cutoff
             or inp.batch.signal_close.astimezone(ZoneInfo("Asia/Shanghai")).date()
             != inp.batch.trade_date

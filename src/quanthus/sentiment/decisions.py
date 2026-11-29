@@ -100,6 +100,7 @@ class PublicCase:
     clean_text: str
     topics: tuple[str, ...] = ()
     amount_band: str = "AMOUNT_SCALE_UNAVAILABLE"
+    known_material: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,15 @@ def batch_request(model: str, cases: tuple[PublicCase, ...]) -> DecisionRequest:
         if case.tree == "news":
             payload[slot]["topics"] = list(case.topics)
             atoms = _NEWS
+            if case.known_material is not None:
+                payload[slot]["known_material"] = list(case.known_material)
+                atoms = (
+                    replace(
+                        _NEWS[0],
+                        instructions="相对给定的已知材料，这条消息是否新增实质事实？排除重复报道和盘评。",
+                    ),
+                    *_NEWS[1:],
+                )
         else:
             payload[slot]["amount_band"] = case.amount_band
             atoms = _DISCLOSURE

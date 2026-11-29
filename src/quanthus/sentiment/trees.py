@@ -40,6 +40,7 @@ class Policy:
     preopen_max_age_seconds: int
     thresholds: Mapping[str, Decimal]
     clusters: Mapping[str, tuple[str | None, tuple[str, ...]]]
+    overnight_clock: str = "06:30"
 
     @classmethod
     def load(cls, path: Path) -> Policy:
@@ -62,6 +63,7 @@ class Policy:
             raw["preopen_max_age_seconds"],
             MappingProxyType(thresholds),
             MappingProxyType(clusters),
+            raw.get("overnight_clock", "06:30"),
         )
 
     def t(self, name: str) -> Decimal:

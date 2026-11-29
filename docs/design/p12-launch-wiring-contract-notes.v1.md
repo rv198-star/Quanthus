@@ -167,3 +167,82 @@ explanation with strategy/session/original/derived values verbatim.
 Round: launch-wiring-dev1-r1.  These notes are consumption-contract drafts -
 they do not authorize production consumption of real artifacts and do not
 change any signed or shared contract.
+
+## 4. Addendum (same round, supplemental input): real v3 artifact binding
+
+Per the coordinator supplemental input (P10 owner return sha256 `ffe50c39`):
+the accepted real artifacts are bound directly, no longer fixture-only.
+
+### 4.1 Coverage v3-terms-fixed composition conformance
+
+Real per-day gzip JSON record arrays compose through the production composer
+with zero adaptation changes beyond the two named seam facts:
+
+* **gzip carrier**: `load_v2_records` unpacks `.json.gz` transparently; the
+  schema of the records is identical to the v2 shape plus the terms-fixed
+  additions (`terms` as a b10-verbatim JSON string, `terms_present`,
+  `terms_undetermined`).
+* **terms unpacking**: the consumption layer reads typed keys at the event
+  level, so the composer unpacks the verbatim terms string onto event-level
+  keys it does not already carry (`cash_dividend_per_share_gross`,
+  `bonus_share_ratio`, `transfer_share_ratio`, currency/unit provenance keys);
+  an unparseable terms string on a verified event fails closed.
+
+Conformance evidence (`evidence/real-artifact-binding-probe.json`, 32/32 PASS):
+
+| day | gzip sha256 | pool after roster filter | roster-excluded | both-windows | unknown union | contiguous expansion |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2026-11-17 | dd7e0c14 | 5,189 | 38 | 4,926 | 263 | yes (61 sessions) |
+| 2026-11-18 | ffbfc598 | 5,189 | 38 | 4,926 | 263 | yes |
+| 2026-11-27 | 2b089d09 | 5,191 | 36 | 4,906 | 285 | yes |
+
+All three match the signed totals in the owner return verbatim.  One honest
+artifact exception: security 300176 carries a `terms_knowable=false` event
+whose notice day is not strictly before the ex date - this is the artifact's
+own named unknown family (35 such security-days per the owner return), not an
+ordering violation; it isolates as unknown coverage by contract.
+
+### 4.2 Limit ledger v3 binding
+
+The v3 parquet ledger (`limits-ledger-v3.parquet` sha256 c96e0ab9, key-days
+sha256 0ebf13e2) binds through `load_v3_limit_ledger` with the mechanical
+mappings recorded in the module header.  The v3 ledger carries **no explicit
+limit_ratio** - it is recovered by arithmetic re-expression of the artifact's
+own final prices `(upper-lower)/(2*reference)` quantized to 0.01; rows that
+cannot honestly recover are skipped and counted, never recomputed.  BSE rows
+are absent from the input per the artifact's own coverage declaration and
+resolve None like any absent security-day.  `exec_open`/`open_price_status`
+are provenance-only; fills consume the same-version warehouse bar rows.
+
+Engine-level acceptance families on the real provider (probe evidence):
+
+1. derived-limit fill: real row 002671/11-19 fills at the warehouse open 3.53,
+   fill receipt carries `limit_rule_source=provider-derived`,
+   `limit_rule_upper=3.87` and the verbatim derivation labels;
+2. absent security-day (999999): strict refusal `LIMIT_RULE_UNAVAILABLE`,
+   never a fallback amplitude;
+3. D4 high-open: cap 3.40 vs real open 3.53 stays unfilled with
+   `HIGH_OPEN_EXCEEDS_CAP` carrying session_open/limit verbatim.
+
+Fixture-level matrices (synthetic parquet/JSON) pin the loader fail-closed
+families: missing columns, duplicate keys, unknown source literals, unpriced
+rows skip-counted, malformed money, absent references.
+
+### 4.3 What remains P10-side before live consumption
+
+* the registration carrier (`quanthus.p12.726.coverage-registration.v1`)
+  must pin the COMPOSED v1 artifact bytes per day with honest visibility
+  evidence - per the run-sheet lineage, visibility and proven clocks ride
+  the registration layer while the composer reads the artifact's declared
+  cutoff semantics;
+* the per-window `proven_at` is an explicit composer input bound to the
+  artifact's declared decision cutoff (the P10-signed batch declares its
+  content usable-for-decision at the historical cutoff per its cutoff_rule;
+  the real signing/visibility clocks ride the registration evidence
+  separately - the two are never conflated);
+* the actual v3 ledger keys on execution_date (T+1): consumer run-sheets
+  bind signal-day candidates to the execution-day rows by the venue calendar.
+
+Round note: none of this authorizes production consumption; it fixes the
+consumption seam shape validated by the round fixtures and the read-only
+real-artifact probe.

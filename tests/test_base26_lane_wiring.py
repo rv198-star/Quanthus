@@ -125,7 +125,7 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
     runner = StageRunner(root=tmp_path / "job", sources=[Path(v) for v in roots.values()], binding=runner_binding, stages=stages, limits=limits())
     completed = runner.execute()
     assert not any(r["reused"] for r in completed.values())
-    assert completed["period"]["receipt"]["security_days"] >= 1
+    assert completed["period"]["receipt"]["content"]["result"]["security_days"] >= 1
 
     # identical rerun reuses every stage, including lane-wired ones
     runner2 = StageRunner(root=tmp_path / "job", sources=[Path(v) for v in roots.values()], binding=runner_binding, stages=stages, limits=limits())

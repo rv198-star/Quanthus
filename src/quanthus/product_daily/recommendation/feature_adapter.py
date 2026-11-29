@@ -31,7 +31,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Any
 
 from quanthus.backtest.baseline_research import (
@@ -389,6 +389,37 @@ def compute_security_feature_facts(
     feature_row = BaselineFeatureRow.from_mapping(signal_rows[0])
     full = signal_rows[0]  # for the excluded columns BaselineFeatureRow drops
 
+    # Round launch-wiring-dev1-r1 (P11 launch delivery price-cap section,
+    # verbatim): the entry price cap is the SAME-BATCH T-session unadjusted
+    # close of this listing's three keys - floor(Decimal(close)/tick)*tick
+    # at tick = 0.01 CNY/share, an exact tick multiple kept verbatim
+    # (10.237 -> 10.23).  It is assigned BEFORE the expert entry path, at
+    # this feature-projection assembly point.  An explicit identity-supplied
+    # bound keeps precedence (dead on the production surface where the
+    # constructors pin None; preserved for evidence-bound overrides).  A
+    # missing/non-finite close or a derived value below one tick stays None
+    # - the downstream feature_projection_invalid/price_bound exclusion
+    # names it, never a fabricated or fallback price.
+    _tick = Decimal("0.01")
+    derived_price_bound = identity.price_bound
+    price_bound_basis = None
+    if derived_price_bound is None:
+        _t_bar = next((b for b in bars if b.session_date == signal_date), None)
+        _t_close = _t_bar.close_price if _t_bar is not None else None
+        if _t_close is not None and _t_close.is_finite():
+            _floored = (_t_close / _tick).to_integral_value(rounding=ROUND_FLOOR) * _tick
+            if _floored >= _tick:
+                derived_price_bound = _floored
+                price_bound_basis = {
+                    "strategy": "p11-launch-t-close-tick-floor-v1",
+                    "price_basis": "unadjusted_close_same_batch_h1",
+                    "session": signal_date.isoformat(),
+                    "tick": str(_tick),
+                    "original_close": str(_t_close),
+                    "derived_price_bound": str(_floored),
+                    "source": "t_session_close",
+                }
+
     return SecurityFeatureFacts(
         security_code=identity.listing_code,
         signal_date=signal_date,
@@ -402,7 +433,7 @@ def compute_security_feature_facts(
         security_name=identity.security_name,
         industry_id=identity.industry_id,
         mark_price=feature_row.close_price,
-        price_bound=identity.price_bound,
+        price_bound=derived_price_bound,
         invalidations=identity.invalidations,
         depends_on_member_ids=identity.depends_on_member_ids,
         volume_ratio20=feature_row.volume_ratio20,
@@ -414,6 +445,7 @@ def compute_security_feature_facts(
         exception_active=bool(full["exception_active"]),
         unexplained_price_transition=bool(full["unexplained_price_transition"]),
         scope_continuity_excluded=bool(full["scope_continuity_excluded"]),
+        price_bound_basis=price_bound_basis,
     )
 
 

@@ -323,6 +323,9 @@ EXPLANATION_CODES = frozenset(
     {
         "REPLAY_ENTRY",
         "REPLAY_SIZING",
+        # Round launch-wiring-dev1-r1: the T-close tick-floor price-cap
+        # provenance explanation accompanying entry candidates.
+        "PRICE_BOUND_BASIS",
         "NO_QUALIFIED_ENTRY",
         "INPUT_CLOCK",
         "QUALIFICATION_EVIDENCE",

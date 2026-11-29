@@ -550,7 +550,18 @@ class ReplayEngine:
             reference = value.get("reference_price") if isinstance(value, dict) else None
             if ratio is not None:
                 out["ratio"] = Decimal(str(ratio))
-                out["source"] = "provider-native"
+                # Round launch-wiring-dev1-r1: the provider's own source label
+                # (native vs derived with its derivation evidence) is carried
+                # verbatim so the fill receipt can name where the rule came
+                # from; unknown labels stay provider-native verbatim.
+                label = value.get("source") if isinstance(value, dict) else None
+                out["source"] = (
+                    "provider-" + str(label) if isinstance(label, str) and label
+                    else "provider-native"
+                )
+                for extra_key in ("upper_limit_price", "lower_limit_price", "derivation", "regime_version", "st_state"):
+                    if isinstance(value, dict) and extra_key in value:
+                        out[extra_key] = value[extra_key]
             if reference is not None:
                 out["reference"] = Decimal(str(reference))
                 out["reference_overridden"] = True
@@ -1279,6 +1290,30 @@ class ReplayEngine:
                 match_kwargs = {}
                 if rule["ratio"] is not None:
                     match_kwargs["limit_ratio"] = rule["ratio"]
+                # Round launch-wiring-dev1-r1 (D4 supplement, verbatim): a T+1
+                # open ABOVE the signed plan cap never fills - the plan is
+                # retained with its actual unfilled reason.  The base matcher's
+                # limit_touch leg would otherwise fill a buy whose open
+                # crosses the cap from below, so the written rule is enforced
+                # here before the matcher runs.
+                if side == "buy" and bar.open > Decimal(str(plan["price_cap"])):
+                    outcome = {
+                        "plan_id": plan_id,
+                        "status": "not_marketable",
+                        "reason": "HIGH_OPEN_EXCEEDS_CAP",
+                        "detail": (
+                            "T+1 session open " + str(bar.open)
+                            + " exceeds the signed plan cap "
+                            + str(plan["price_cap"])
+                            + "; the plan stays open unfilled per the D4 rule"
+                        ),
+                        "session_open": str(bar.open),
+                        "limit": str(plan["price_cap"]),
+                        "fill_day": fill_day.isoformat(),
+                    }
+                    self._log("confirm", market_date=fill_day.isoformat(),
+                              plan_id=plan_id, outcome=outcome)
+                    return _ret(outcome)
                 match = match_limit_v4(
                     side,
                     Decimal(str(plan["price_cap"])),
@@ -1474,6 +1509,25 @@ class ReplayEngine:
         match_kwargs = {}
         if rule["ratio"] is not None:
             match_kwargs["limit_ratio"] = rule["ratio"]
+        # Round launch-wiring-dev1-r1 (D4 supplement, verbatim): a T+1 open
+        # ABOVE the signed plan cap never fills - see the settle path note.
+        if side == "buy" and bar.open > Decimal(str(plan["price_cap"])):
+            outcome = {
+                "plan_id": plan_id,
+                "status": "not_marketable",
+                "reason": "HIGH_OPEN_EXCEEDS_CAP",
+                "detail": (
+                    "T+1 session open " + str(bar.open)
+                    + " exceeds the signed plan cap " + str(plan["price_cap"])
+                    + "; the plan stays open unfilled per the D4 rule"
+                ),
+                "session_open": str(bar.open),
+                "limit": str(plan["price_cap"]),
+                "fill_day": fill_day.isoformat(),
+            }
+            self._log("confirm", market_date=fill_day.isoformat(),
+                      plan_id=plan_id, outcome=outcome)
+            return _ret(outcome)
         match = match_limit_v4(
             side,
             Decimal(str(plan["price_cap"])),

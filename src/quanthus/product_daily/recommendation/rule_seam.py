@@ -145,6 +145,12 @@ class SecurityFeatureFacts:
     exception_active: bool | None = None
     unexplained_price_transition: bool | None = None
     scope_continuity_excluded: bool | None = None
+    # Round launch-wiring-dev1-r1 (P11 launch delivery, price-cap section):
+    # additive provenance carrier for the derived T-close price bound -
+    # session/price basis/original close/derived bound/strategy reference.
+    # None means the bound was identity-supplied or absent; the wire record
+    # of it rides the decision's explanations, never a new schema key.
+    price_bound_basis: dict | None = None
 
     def __post_init__(self) -> None:
         require_text(self.security_code, "security_code")
@@ -999,6 +1005,31 @@ def seam_to_candidates(
                     "component_ref": f"{experts.ref_id}@{experts.version}",
                     "text": "sizing bounded by account cash, bucket budget and concentration caps",
                 },
+                *(
+                    (
+                        {
+                            "code": "PRICE_BOUND_BASIS",
+                            "use": USE_EXPLANATION,
+                            "component_ref": f"{experts.ref_id}@{experts.version}",
+                            "text": (
+                                "price_bound derived per "
+                                + str(features.price_bound_basis.get("strategy"))
+                                + "; session "
+                                + str(features.price_bound_basis.get("session"))
+                                + "; basis "
+                                + str(features.price_bound_basis.get("price_basis"))
+                                + "; close "
+                                + str(features.price_bound_basis.get("original_close"))
+                                + " -> bound "
+                                + str(features.price_bound_basis.get("derived_price_bound"))
+                                + "; source "
+                                + str(features.price_bound_basis.get("source"))
+                            ),
+                        },
+                    )
+                    if isinstance(features.price_bound_basis, dict)
+                    else ()
+                ),
             ),
             invalidations=features.invalidations,
             next_observation=f"next session after {item.security_code} close",

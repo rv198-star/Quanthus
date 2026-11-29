@@ -134,7 +134,7 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
 
     # lane layout projection on the REAL materialized output: today's shared
     # build legitimately emits both intervals - the projection measures purity
-    dwd_record = json.loads((completed["dwd"]["path"] / "MATERIALIZATION.json").read_bytes())
+    dwd_record = json.loads((completed["dwd"]["path"] / "DWD/MATERIALIZATION.json").read_bytes())
     proj2 = lane_filter_layout(dwd_record, "1d")
     foreign = sum(t["foreign_interval_members"] for t in proj2["tables"].values())
     own = sum(t["own_interval_members"] for t in proj2["tables"].values())
@@ -146,8 +146,8 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
     lenient_dwd = [s for s in lane_stages if s.name == "dwd"][0]
     if foreign:
         with pytest.raises(BoundedError, match="BASE26_FREQUENCY_FOREIGN_MEMBER_PRESENT"):
-            strict_dwd.verify(completed["dwd"]["path"].parent, completed["dwd"]["receipt"])
-    lenient_dwd.verify(completed["dwd"]["path"].parent, completed["dwd"]["receipt"])
+            strict_dwd.verify(completed["dwd"]["path"], completed["dwd"]["receipt"]["content"]["result"])
+    lenient_dwd.verify(completed["dwd"]["path"], completed["dwd"]["receipt"]["content"]["result"])
     # ...and a lane-pure layout passes
     pure_dir = tmp_path / "pure"
     (pure_dir / "DWD").mkdir(parents=True)

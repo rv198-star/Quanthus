@@ -584,15 +584,36 @@ def classify_daily_member(source_relative: str) -> str:
     if source_relative in {"DELIVERY.json", "READY", "config.json", "contract.json", "manifest.json"}:
         return "archive_only"
     if source_relative.startswith("projection/members/core/"):
-        return "1d"
+        # Core payload rows are the daily-lane input; reference rows are the
+        # cross-frequency identity/reference companions consumed by the period
+        # stage (folded same-version copies), and control/audit documents are
+        # archival evidence rather than lane payload.
+        if "/payload/" in source_relative:
+            return "1d"
+        if "/reference/" in source_relative:
+            return "shared_reference"
+        if source_relative.endswith(("/READY", "/audit.json", "/manifest.json", "/source-universe.json")):
+            return "archive_only"
+        raise BoundedError("BASE26_CLASSIFICATION_RULE_MISSING")
     if source_relative.startswith("projection/members/native5m/"):
-        return "5m"
+        # Minute payload rows are the 5m lane input; daily-reference and
+        # control documents ride along as archival evidence.
+        if source_relative.endswith(".parquet") or "/ods/raw/" in source_relative:
+            return "5m"
+        if source_relative.endswith(("/READY", "/daily-reference.json", "/manifest.json")):
+            return "archive_only"
+        raise BoundedError("BASE26_CLASSIFICATION_RULE_MISSING")
     if source_relative == "projection/payload/1d.parquet":
         return "1d"
     if source_relative == "projection/payload/5m.parquet":
         return "5m"
     if source_relative in {"projection/READY", "projection/manifest.json", "projection/config.json"}:
         return "archive_only"
+    if source_relative.startswith("reference/"):
+        # Delivery-level listing reference tables are frequency-neutral
+        # identity companions; the period stage consumes them through the
+        # folded reference versions, never per lane.
+        return "shared_reference"
     if source_relative.startswith("sources/market_daily_core/artifacts/"):
         name = source_relative.rsplit("/", 1)[-1]
         if name in _DAILY_1D_ARTIFACTS:

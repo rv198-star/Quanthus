@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -120,7 +121,13 @@ def main() -> int:
     roots.extend(path.resolve() for path in args.input_root)
 
     work_root = Path(job["work_root"]).resolve()
-    work_root.mkdir(parents=True, exist_ok=True)
+    if not work_root.exists():
+        work_root.mkdir(parents=True)
+    if os.geteuid() == 0:
+        # Docker control may be wrapped in noninteractive sudo.  The data
+        # process still runs as the fixed image user, so a newly created job
+        # root must be writable by that user rather than accidentally root-only.
+        os.chown(work_root, 995, 995)
     machine = platform.machine()
     expected_image_arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(machine)
     docker = docker_prefix()

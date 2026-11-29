@@ -429,6 +429,8 @@ The shortest reusable invocation is `ops/bin/run-base-build-container`. It mount
 checkout kernel-read-only at the image's canonical `/workspace` path and mounts control, input
 and output host paths at the same absolute paths. It runs the data process as the image's fixed
 unprivileged `995:995` user even when Docker control itself is wrapped in noninteractive sudo.
+A newly created job work root is assigned to that same user; existing work roots keep their
+ownership and remain subject to the CLI's write preflight.
 It disables networking, drops capabilities,
 uses a read-only root and tmpfs `/tmp`, mounts frozen input roots kernel-read-only, and mounts only
 the Job work root writable. For a linked worktree it also mounts the referenced real gitdir and

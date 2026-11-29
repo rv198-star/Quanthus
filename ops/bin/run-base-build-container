@@ -124,20 +124,20 @@ def main() -> int:
     # Dry-run is a pure render: it must not create, chown or otherwise touch
     # any host path.  Work-root provisioning happens only for a real run.
     if not args.dry_run:
+        created = False
         if not work_root.exists():
             work_root.mkdir(parents=True)
+            created = True
         elif not work_root.is_dir():
             raise SystemExit(f"work root exists and is not a directory: {work_root}")
-        if os.geteuid() == 0:
+        if os.geteuid() == 0 and created:
             # Docker control may be wrapped in noninteractive sudo.  The data
-            # process still runs as the fixed image user, so a newly created job
-            # root must be writable by that user rather than accidentally root-only.
-            # Ownership transfer applies only to a root this invocation created
-            # or one already owned by root - never silently claim a user's or
-            # another runtime user's existing directory.
-            stat = work_root.stat()
-            if stat.st_uid == 0:
-                os.chown(work_root, 995, 995)
+            # process still runs as the fixed image user, so a root-created job
+            # root must be writable by that user rather than accidentally
+            # root-only.  Ownership transfer is limited to directories this
+            # invocation created: an existing directory keeps its owner exactly
+            # as-is - it is someone else's artifact, never the launcher's to claim.
+            os.chown(work_root, 995, 995)
     machine = platform.machine()
     expected_image_arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(machine)
     docker = docker_prefix()

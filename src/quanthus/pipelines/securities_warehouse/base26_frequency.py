@@ -947,6 +947,77 @@ def release_product_lineage(job_execution_identity: str, period_admission_identi
     }
 
 
+# --- Hist-1D v2 input admission --------------------------------------------------
+
+HIST1D_MANIFEST_SCHEMA = "quanthus.hist-1d.manifest.v1"
+
+
+def verify_hist1d_v2_input(
+    root: Path,
+    *,
+    expected_manifest_sha256: str,
+    expected_revision: str,
+) -> dict[str, Any]:
+    """Admission port for the pinned Hist-1D v2 lineage into 1d inputs.
+
+    Verifies the external hist-1d candidate tree by its frozen manifest SHA256
+    and revision, reads back every member byte-for-byte, and enforces the
+    range/duplicate boundary: no member path may repeat, escape or shadow the
+    manifest itself, and the on-disk tree must be exactly the declared member
+    set.  Returns the admission receipt; it grants nothing about consumer use -
+    range coverage of the modern segment remains a separate gates decision.
+    """
+    _sha256_literal(expected_manifest_sha256, "HIST1D_MANIFEST_SHA_INVALID")
+    if not re.fullmatch(r"[0-9a-f]{40}", expected_revision):
+        raise BoundedError("BASE26_HIST1D_REVISION_INVALID")
+    root = Path(root)
+    manifest_path = member(root, "manifest.json")
+    if not manifest_path.is_file():
+        raise BoundedError("BASE26_HIST1D_MANIFEST_MISSING")
+    if file_sha(manifest_path) != expected_manifest_sha256:
+        raise BoundedError("BASE26_HIST1D_MANIFEST_IDENTITY_CHANGED")
+    import json as _json
+    manifest = _json.loads(manifest_path.read_bytes())
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != HIST1D_MANIFEST_SCHEMA:
+        raise BoundedError("BASE26_HIST1D_MANIFEST_SCHEMA_CHANGED")
+    members = manifest.get("members")
+    if not isinstance(members, list) or not members:
+        raise BoundedError("BASE26_HIST1D_MEMBERS_REQUIRED")
+    seen = set()
+    total = 0
+    for record in members:
+        if (not isinstance(record, dict)
+                or not isinstance(record.get("path"), str)
+                or not isinstance(record.get("sha256"), str)
+                or not record["sha256"].startswith("sha256:")
+                or not isinstance(record.get("bytes"), int)):
+            raise BoundedError("BASE26_HIST1D_MEMBER_RECORD_INVALID")
+        path = member(root, record["path"])
+        if record["path"] in seen or record["path"] == "manifest.json":
+            raise BoundedError("BASE26_HIST1D_MEMBER_DUPLICATE_OR_SHADOW")
+        if not path.is_file():
+            raise BoundedError("BASE26_HIST1D_MEMBER_MISSING")
+        if file_sha(path) != record["sha256"] or path.stat().st_size != record["bytes"]:
+            raise BoundedError("BASE26_HIST1D_MEMBER_BYTES_CHANGED")
+        seen.add(record["path"])
+        total += record["bytes"]
+    actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+    if actual != seen | {"manifest.json"}:
+        raise BoundedError("BASE26_HIST1D_MEMBER_SET_CHANGED")
+    receipt = {
+        "kind": "p10-base26-hist1d-v2-admission-v1",
+        "revision": expected_revision,
+        "manifest_sha256": expected_manifest_sha256,
+        "members": len(seen),
+        "bytes": total,
+        "duplicate_boundary": "no repeated/escaped/shadowing member paths; tree is exactly the declared set",
+        "range_note": "modern-segment coverage of this lineage is a separate input-range decision; this receipt binds bytes and structure only",
+        "consumer_admission": "NOT_GRANTED",
+    }
+    receipt["identity"] = identity(receipt)
+    return receipt
+
+
 # --- lane materialization wiring -------------------------------------------------
 
 

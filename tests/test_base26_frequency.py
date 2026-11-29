@@ -709,3 +709,56 @@ def test_release_set_assembly_from_real_lane_products(tmp_path):
                 declared_dependents=["base-2.6/1d/ODS"],
             )
 
+
+
+def test_hist1d_v2_admission_and_negatives(tmp_path):
+    import json as _json
+    from quanthus.pipelines.securities_warehouse.base26_frequency import verify_hist1d_v2_input
+
+    root = tmp_path / "hist1d"
+    (root / "tables").mkdir(parents=True)
+    (root / "tables" / "bars.parquet").write_bytes(b"hist-bytes-1")
+    (root / "meta.json").write_bytes(b"{}")
+    members = []
+    for rel in ("tables/bars.parquet", "meta.json"):
+        p = root / rel
+        members.append({"path": rel, "sha256": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest(), "bytes": p.stat().st_size})
+    manifest = {
+        "schema_version": "quanthus.hist-1d.manifest.v1",
+        "status": "CANDIDATE_PENDING_ACCEPTANCE",
+        "provenance": {"revision": "0f2d07c611b8914921448010dffcdb234bef38db"},
+        "members": members,
+    }
+    (root / "manifest.json").write_text(_json.dumps(manifest, indent=1) + "\n")
+    manifest_sha = "sha256:" + hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest()
+    revision = "0f2d07c611b8914921448010dffcdb234bef38db"
+
+    receipt = verify_hist1d_v2_input(root, expected_manifest_sha256=manifest_sha, expected_revision=revision)
+    assert receipt["members"] == 2
+    assert receipt["consumer_admission"] == "NOT_GRANTED"
+
+    # wrong pinned sha fails before opening members
+    with pytest.raises(BoundedError, match="BASE26_HIST1D_MANIFEST_IDENTITY_CHANGED"):
+        verify_hist1d_v2_input(root, expected_manifest_sha256="sha256:" + "9" * 64, expected_revision=revision)
+
+    # tampered member byte fails readback
+    victim = root / "tables" / "bars.parquet"
+    victim.write_bytes(victim.read_bytes() + b"x")
+    with pytest.raises(BoundedError, match="BASE26_HIST1D_MEMBER_BYTES_CHANGED"):
+        verify_hist1d_v2_input(root, expected_manifest_sha256=manifest_sha, expected_revision=revision)
+    victim.write_bytes(victim.read_bytes()[:-1])
+
+    # duplicate member path is rejected at the boundary
+    dup = _json.loads(_json.dumps(manifest))
+    dup["members"] = members + [dict(members[0])]
+    (root / "manifest.json").write_text(_json.dumps(dup, indent=1) + "\n")
+    dup_sha = "sha256:" + hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest()
+    with pytest.raises(BoundedError, match="BASE26_HIST1D_MEMBER_DUPLICATE_OR_SHADOW"):
+        verify_hist1d_v2_input(root, expected_manifest_sha256=dup_sha, expected_revision=revision)
+
+    # extra unlisted file breaks the exact-set boundary
+    (root / "manifest.json").write_text(_json.dumps(manifest, indent=1) + "\n")
+    (root / "stray.bin").write_bytes(b"x")
+    with pytest.raises(BoundedError, match="BASE26_HIST1D_MEMBER_SET_CHANGED"):
+        verify_hist1d_v2_input(root, expected_manifest_sha256=manifest_sha, expected_revision=revision)
+

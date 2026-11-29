@@ -151,8 +151,13 @@ def test_lane_wiring_over_real_chain(tmp_path, source_closure, original, monkeyp
     # ...and a lane-pure layout passes
     pure_dir = tmp_path / "pure"
     (pure_dir / "DWD").mkdir(parents=True)
-    (pure_dir / "DWD/MATERIALIZATION.json").write_text(json.dumps({"layout": {"t": {"files": [{"path": "interval_size=1d/p.parquet"}]}}}))
-    lenient_dwd.verify(pure_dir, {"x": 1})
+    pure_mat = pure_dir / "DWD/MATERIALIZATION.json"
+    pure_mat.write_text(json.dumps({"layout": {"t": {"files": [{"path": "interval_size=1d/p.parquet"}]}}}))
+    # verify_image inside the lane verifier compares the descriptor hash, so
+    # the control carries the real file hash like an actual build result
+    import hashlib as _hl
+    pure_result = {"materialization_sha256": "sha256:" + _hl.sha256(pure_mat.read_bytes()).hexdigest()}
+    lenient_dwd.verify(pure_dir, pure_result)
 
     # tail input identity change invalidates stage keys (runner-level control)
     changed = dict(runner_binding, input_identity="sha256:" + "9" * 64)

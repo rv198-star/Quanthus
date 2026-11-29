@@ -321,6 +321,36 @@ def _sessions_iso(win: WindowCoverage) -> tuple[str, ...]:
     return tuple(s["date"] for s in win.sessions)
 
 
+def window_cause_text(win: WindowCoverage) -> str:
+    """Typed per-security cause text for one unknown/unresolved window.
+
+    Launch-intervention coverage v2 (P11 delivery b83c1d50): the unknown
+    state carries ITS distinct causes verbatim - factor gaps or caliber
+    conflicts, undecidable P1 exceptions, roster/warehouse conflicts and
+    missing terms/time material are NEVER flattened into one opaque
+    'material absent'.  The v1 parse layer already preserves the window's
+    ``pending`` object verbatim; this helper renders the typed problem list
+    the P10 v2 records carry under pending.problems[] (and falls back to the
+    v1 missing/pending text when the artifact supplies no typed entries).
+    """
+    pending = win.pending if isinstance(win.pending, Mapping) else {}
+    problems = pending.get("problems")
+    parts: list[str] = []
+    if isinstance(problems, (list, tuple)):
+        for item in problems:
+            if not isinstance(item, Mapping):
+                continue
+            ptype = str(item.get("type") or "").strip()
+            pdetail = str(item.get("detail") or "").strip()
+            if ptype:
+                parts.append(ptype + (": " + pdetail if pdetail else ""))
+    if parts:
+        return "; ".join(parts)
+    missing = str(pending.get("missing") or "").strip()
+    if missing:
+        return missing
+    return "material absent"
+
 # --- H1 raw action-row normalization (original-clause route) ----------------
 #
 # The H1 envelope transports the warehouse dwd_corporate_action rows verbatim
@@ -906,11 +936,7 @@ def derive_admission(
                         if win.event_state == STATE_UNKNOWN
                         else REASON_UNRESOLVED,
                         wname + " event_state " + win.event_state
-                        + (
-                            " ("
-                            + str((win.pending or {}).get("missing") or "material absent")
-                            + ")"
-                        ),
+                        + " (" + window_cause_text(win) + ")",
                     )
                 continue
             if win.proven_at is not None and win.proven_at > cutoff:
@@ -1065,3 +1091,276 @@ def coverage_closure_evidence(
             }
         ),
     }
+
+
+# --- P10 v2 simulation-coverage consumption seam (launch-wiring round) -------
+#
+# Field-by-field authority: P11 launch-intervention delivery (sha256 b83c1d50,
+# coverage convention v2) against the actual signed artifact
+# D2-SIMULATION-COVERAGE-SIGNED.json (schema quanthus.p10.724.d2-simulation-
+# coverage.signed.v1).  The v2 family is NOT byte-consumable as a v1 input:
+# per-day records are separate gzip arrays with edge-compressed returns
+# windows, the code key is `code` not `security_code`, unknown causes ride
+# typed detail.problems[] entries, and no per-window proven clock exists.
+# Per the dispatch the adaptation stays on the P10-outward binding shape:
+# this composer turns the v2 records into the unchanged v1 artifact document
+# the strict parse/registration/consumption chain already governs - the
+# consumer semantics (verify_binding/derive_admission) are NOT modified.
+#
+# Honest-binding rules:
+# * proven_at is a REQUIRED explicit parameter.  The v2 records carry no
+#   per-window knowledge clock; the composing authority (P10-side binding)
+#   must supply the evidence-derived clock it signs for.  The composer never
+#   invents one and never copies the real signing instant into a historical
+#   window - the derivation layer judges the value against the cutoff.
+# * returns_window_edges are expanded against the authoritative venue open
+#   sessions supplied by the caller (P10 signed frozen calendar or the same
+#   H1 calendar rows); the consumer then re-verifies the expanded list
+#   against its own envelope calendar authority - expansion that cannot be
+#   made honestly (malformed edges, missing venue authority, end edge not
+#   the market date) fails closed here.
+# * rows flagged in_consumable_roster=False are the roster authority own
+#   exclusion (warehouse-only rows outside the signed pool) and are dropped
+#   from the composed pool with the count recorded in composition_stats;
+#   rows without the flag compose verbatim.
+# * notice_day maps to source_publication_date verbatim when present (the
+#   strictly-before-effective judgment stays in the consumption layer, per
+#   the oct09-r4 ruling); minute clocks are never synthesized.
+
+V2_RECORD_SCHEMA_FAMILY = "quanthus.p10.724.d2-simulation-coverage"
+
+
+def load_v2_records(path) -> list:
+    """Read one P10 v2 per-day coverage record array (.json or .json.gz)."""
+    import gzip
+    path = Path(path)
+    if not path.is_file():
+        _fail("v2 coverage records file does not exist: " + str(path))
+    try:
+        if str(path).endswith(".gz"):
+            text = gzip.open(path, "rt", encoding="utf-8").read()
+        else:
+            text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        _fail("v2 coverage records are not readable: " + str(exc))
+    try:
+        rows = json.loads(text)
+    except json.JSONDecodeError as exc:
+        _fail("v2 coverage records are not parseable JSON: " + str(exc))
+    if not isinstance(rows, list):
+        _fail("v2 coverage records must be a JSON array of per-security rows")
+    return rows
+
+
+def _v2_window_sessions(dates_iso):
+    return [{"session_id": "ses-" + d, "date": d} for d in dates_iso]
+
+
+def compose_v2_coverage_input(
+    records,
+    *,
+    market_date: date,
+    decision_cutoff: datetime,
+    core_manifest_sha256: str,
+    batch_id: str,
+    venue_open_sessions,
+    proven_at,
+    coverage_id: str,
+    signer: str,
+    signed_version: str,
+    original_sha256: str,
+    original_location: str = "",
+    pool_sha256: str | None = None,
+    h1_source_id: str = "p10-daily-core-base24",
+    h1_source_version: str = "daily-core-v1",
+) -> dict:
+    """Compose one v1 coverage-input artifact document from P10 v2 records.
+
+    records: the per-day row array (load_v2_records output) for market_date.
+    venue_open_sessions: venue_id -> authoritative open-session date tuple
+    (the signed frozen calendar or the H1 envelope calendar rows) used ONLY
+    to expand the edge-compressed returns windows; the consumer re-verifies
+    the expansion against its own envelope authority at binding.
+    Returns the v1 document; validate it through parse_coverage_input before
+    registration (the strict schema stays the single gate).
+    """
+    if proven_at is None:
+        _fail(
+            "compose_v2_coverage_input requires an explicit evidence-derived "
+            "proven_at - the v2 records carry no per-window knowledge clock "
+            "and the composer never invents one",
+        )
+    proven_iso = (
+        proven_at.isoformat() if isinstance(proven_at, datetime) else str(proven_at)
+    )
+    market_iso = market_date.isoformat()
+    pool_rows: list = []
+    dropped_roster = 0
+    seen_codes: set = set()
+    for index, rec in enumerate(records):
+        label = "v2.records[%d]" % index
+        if not isinstance(rec, Mapping):
+            _fail(label + " must be an object")
+        if str(rec.get("T") or "") != market_iso:
+            _fail(
+                label + " carries T " + repr(rec.get("T"))
+                + " != the composed market_date " + market_iso
+                + " - a mixed-day record file is a corrupt input",
+            )
+        if rec.get("in_consumable_roster") is False:
+            dropped_roster += 1
+            continue
+        code = str(rec.get("code") or "").strip()
+        if not code:
+            _fail(label + " carries no security code")
+        if code in seen_codes:
+            _fail(label + " duplicates security code " + code)
+        seen_codes.add(code)
+        venue = str(rec.get("venue_id") or "")
+        opens = tuple(venue_open_sessions.get(venue) or ())
+        windows: dict = {}
+        for wname, state_key, detail_key in (
+            (WINDOW_SCAN, "scan_state", "scan_detail"),
+            (WINDOW_RETURNS, "returns_state", "returns_detail"),
+        ):
+            state = str(rec.get(state_key) or "").strip()
+            if not state:
+                continue  # absent record = legitimate unknown coverage
+            if state not in (STATE_VERIFIED_NONE, STATE_VERIFIED_EVENT, STATE_UNKNOWN):
+                _fail(
+                    label + "." + state_key + " " + repr(state)
+                    + " is not a consumable v2 state",
+                )
+            detail = rec.get(detail_key)
+            detail = dict(detail) if isinstance(detail, Mapping) else {}
+            if wname == WINDOW_SCAN:
+                scan_edges = rec.get("scan_window")
+                if (
+                    not isinstance(scan_edges, list)
+                    or len(scan_edges) != 2
+                    or any(not isinstance(x, str) for x in scan_edges)
+                ):
+                    _fail(label + ".scan_window must be a two-date list")
+                sessions = _v2_window_sessions(scan_edges)
+            else:
+                edges = rec.get("returns_window_edges")
+                if (
+                    not isinstance(edges, list)
+                    or len(edges) != 2
+                    or any(not isinstance(x, str) for x in edges)
+                ):
+                    _fail(label + ".returns_window_edges must be a two-date list")
+                if edges[1] != market_iso:
+                    _fail(
+                        label + ".returns_window_edges end " + repr(edges[1])
+                        + " != the market date " + market_iso,
+                    )
+                if not opens:
+                    _fail(
+                        label + " venue " + repr(venue)
+                        + " has no authoritative open sessions supplied - the "
+                        "edge-compressed returns window cannot be expanded honestly",
+                    )
+                expanded = [
+                    d.isoformat() for d in opens
+                    if edges[0] <= d.isoformat() <= edges[1]
+                ]
+                if not expanded or expanded[0] != edges[0]:
+                    _fail(
+                        label + ".returns_window_edges start " + repr(edges[0])
+                        + " is not an authoritative open session for venue " + venue,
+                    )
+                sessions = _v2_window_sessions(expanded)
+            events_out = []
+            for event in detail.get("events") or ():
+                if not isinstance(event, Mapping):
+                    continue
+                mapped = dict(event)
+                ex = str(event.get("ex_date") or "").strip()
+                if ex and "effective_date" not in mapped:
+                    mapped["effective_date"] = ex
+                notice = event.get("notice_day")
+                if isinstance(notice, str) and len(notice.strip()) >= 10:
+                    day = notice.strip()[:10]
+                    try:
+                        date.fromisoformat(day)
+                    except ValueError:
+                        day = ""
+                    if day and "source_publication_date" not in mapped:
+                        mapped["source_publication_date"] = day
+                events_out.append(mapped)
+            win_doc: dict = {
+                "event_state": state,
+                "sessions": sessions,
+                "events": events_out,
+                "refs": [
+                    {
+                        "member": "v2/" + coverage_id + "/" + market_iso + "/" + code + "/" + wname,
+                        "row_ref": wname + ":" + code + ":" + market_iso,
+                        "sha256": str(original_sha256),
+                    }
+                ],
+            }
+            if state in VERIFIED_STATES:
+                win_doc["register_id"] = coverage_id + "/" + market_iso + "/" + wname
+                win_doc["proven_at"] = proven_iso
+            else:
+                pending: dict = {}
+                problems = detail.get("problems")
+                if isinstance(problems, list) and problems:
+                    pending["problems"] = [
+                        dict(p) for p in problems if isinstance(p, Mapping)
+                    ]
+                reason = str(detail.get("reason") or "").strip()
+                if reason:
+                    pending["missing"] = reason
+                if not pending:
+                    pending["missing"] = "coverage material absent (v2 record carries no detail)"
+                win_doc["pending"] = pending
+            windows[wname] = win_doc
+        pool_rows.append(
+            {
+                "security_code": code,
+                "security_id": str(rec.get("security_id") or ""),
+                "listing_id": str(rec.get("listing_id") or ""),
+                "venue_id": venue,
+                "windows": windows,
+            }
+        )
+    if not pool_rows:
+        _fail("no consumable v2 records remain after roster filtering")
+    doc = {
+        "schema_version": COVERAGE_INPUT_SCHEMA,
+        "signed_original": {
+            "coverage_id": coverage_id,
+            "signer": signer,
+            "signed_version": signed_version,
+            "original_location": original_location or ("v2://" + coverage_id + "/" + market_iso),
+            "original_sha256": original_sha256,
+            "member_register_version": signed_version,
+            "revision_basis": "p10 v2 simulation-grade signed batch (as-observed)",
+            "method_and_version": coverage_id,
+            "v2_batch_family": V2_RECORD_SCHEMA_FAMILY,
+        },
+        "batch_binding": {
+            "batch_id": batch_id,
+            "market_date": market_iso,
+            "decision_cutoff": decision_cutoff.isoformat()
+            if isinstance(decision_cutoff, datetime) else str(decision_cutoff),
+            "pool_sha256": pool_sha256 or canonical_digest(
+                [r["security_code"] for r in pool_rows]
+            ),
+            "h1": {
+                "core_manifest_sha256": core_manifest_sha256,
+                "source_id": h1_source_id,
+                "source_version": h1_source_version,
+            },
+        },
+        "pool": pool_rows,
+        "composition_stats": {
+            "v2_record_count": len(records),
+            "roster_excluded_count": dropped_roster,
+            "pool_count": len(pool_rows),
+        },
+    }
+    return doc

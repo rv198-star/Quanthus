@@ -1,11 +1,13 @@
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from quanthus.decision_api import request_digest
+from quanthus.sentiment.contracts import AnchorBar, AnchorSession, NewsItem, SourceClock
 from quanthus.sentiment.dag import Trigger, TriggerInput, run_trigger
-from quanthus.sentiment.decisions import PublicCase, batch_request
+from quanthus.sentiment.decisions import DecisionResult, Opinion, PublicCase, batch_request
 from quanthus.sentiment.runtime import ACTUAL, PUBLIC, SCHEMA, _clock, run, sha256_text
 from quanthus.sentiment.trees import Policy
 
@@ -179,6 +181,169 @@ def test_late_market_values_wait_for_market_window_and_do_not_form_price_shape()
     assert preopen["market"]["status"] == "INHERITED_NO_RECHECK"
     assert after_close["price"][0]["status"] == "ANCHOR_UNAVAILABLE"
     assert after_close["market"]["observations"][1]["direction"] == "UP"
+
+
+@pytest.mark.parametrize(
+    ("anchor", "text", "primary_side", "opposite_side", "prices", "confirmation"),
+    [
+        (
+            "SOX",
+            "芯片企业宣布收购一家设备供应商。",
+            "TAILWIND",
+            "HEADWIND",
+            ("101", "110", "100", "109", "100"),
+            "GENUINE_OVERNIGHT_BID",
+        ),
+        (
+            "CL",
+            "OPEC 批准提前恢复原油产量。",
+            "HEADWIND",
+            "TAILWIND",
+            ("99", "100", "91", "92", "100"),
+            "CONFIRMED_HEADWIND",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    (
+        "disagrees",
+        "horizon",
+        "bars_available",
+        "precision",
+        "release_hour",
+        "event_status",
+        "price_status",
+    ),
+    [
+        (False, 2, True, "EXACT", "22", "ACCEPTED", None),
+        (True, 2, True, "EXACT", "22", "EVENT_CONTESTED_BY_MODELS", "EVENT_NOT_QUALIFIED"),
+        (False, 1, True, "EXACT", "22", "MODEL_LOW_CONFIDENCE", "EVENT_NOT_QUALIFIED"),
+        (False, 2, False, "EXACT", "22", "ACCEPTED", "ANCHOR_UNAVAILABLE"),
+        (False, 2, True, "MINUTE", "22", "ACCEPTED", None),
+        (False, 2, True, "HOUR", "21", "ACCEPTED", None),
+        (False, 2, True, "HOUR", "22", "ACCEPTED", "ANCHOR_UNAVAILABLE"),
+    ],
+)
+def test_shadow_price_uses_dag_event_verdict_and_publication_clock(
+    batch,
+    envelope,
+    anchor,
+    text,
+    primary_side,
+    opposite_side,
+    prices,
+    confirmation,
+    disagrees,
+    horizon,
+    bars_available,
+    precision,
+    release_hour,
+    event_status,
+    price_status,
+):
+    class LocalAnswers:
+        primary = "primary"
+        online = None
+        replay = None
+
+        def classify(self, cases, *_args, review=False, **_kwargs):
+            opinion = Opinion(
+                Decimal("0.75"),
+                "OFFICIAL_CONFIRMED",
+                opposite_side if review and disagrees else primary_side,
+                Decimal("0.95" if review else "0.55"),
+                horizon,
+                "review" if review else "initial",
+            )
+            return tuple(DecisionResult(opinion, "OK") for _ in cases)
+
+    signal, target = batch.trade_date.isoformat(), batch.next_trade_date.isoformat()
+    release = f"{signal}T{release_hour}:00:00+08:00"
+    receipt = f"{signal}T23:00:00+08:00"
+    session_open = f"{signal}T22:30:00+08:00"
+    session_close = f"{target}T05:00:00+08:00"
+    bar_arrival = f"{target}T07:30:00+08:00"
+    policy = v26()
+    event = {
+        **row("event", release, received=receipt, precision=precision, kind="news"),
+        "title": text,
+        "content": text,
+        "content_sha256": sha256_text(text),
+    }
+    session = {
+        "instrument": anchor,
+        "session_open": session_open,
+        "session_close": session_close,
+    }
+    schedule = {
+        **row("schedule", bar_arrival, received=bar_arrival, kind="schedule"),
+        "market": {**session, "session_proof": True},
+    }
+    market = {
+        **row("bar", bar_arrival, received=bar_arrival, kind="market"),
+        "market": {
+            **session,
+            **dict(zip(("open", "high", "low", "close", "previous_close"), prices, strict=True)),
+            "volume_ratio": "1.5",
+            "previous_close_same_series": True,
+            "complete": True,
+        },
+    }
+    records = (event, schedule, market) if bars_available else (event, schedule)
+    inputs = {**package(*records), "signal_date": signal, "target_date": target}
+    warm, overnight, preopen = run(inputs, policy, ACTUAL, lane=LocalAnswers())["stages"]
+    assert not warm["cards"] and preopen["network_calls"] == 0
+    card = overnight["cards"][0]
+    price_status = price_status or confirmation
+    assert card["event_status"] == event_status
+    assert overnight["price"][0]["anchor"] == anchor
+    assert overnight["price"][0]["status"] == price_status
+    assert card["published_at"] == release and card["received_at"] == receipt
+
+    if precision == "EXACT":
+        open_at, close_at, received_at = map(_clock, (session_open, session_close, bar_arrival))
+        bars = (
+            (
+                AnchorBar(
+                    anchor,
+                    open_at,
+                    close_at,
+                    received_at,
+                    *map(Decimal, prices),
+                    "bars",
+                    volume_ratio=Decimal("1.5"),
+                ),
+            )
+            if bars_available
+            else ()
+        )
+        formal = run_trigger(
+            TriggerInput(
+                batch,
+                envelope,
+                Trigger.OVERNIGHT,
+                _clock(overnight["cutoff"]),
+                "COMPLETE",
+                news=(
+                    NewsItem(
+                        "event",
+                        text,
+                        text,
+                        SourceClock("issuer", "v1", _clock(release), _clock(receipt)),
+                        event["url"],
+                    ),
+                ),
+                anchors=bars,
+                anchor_sessions=(AnchorSession(anchor, open_at, close_at, received_at),),
+            ),
+            policy,
+            lane=LocalAnswers(),
+        )
+        assert formal.events[0].status == event_status
+        assert list(formal.events[0].decision_digests) == list(card["decision_digests"])
+        assert [sector.status for sector in formal.sectors] == (
+            [price_status] if event_status == "ACCEPTED" else []
+        )
 
 
 def test_date_only_actual_receipt_has_no_imputed_midnight_and_bad_neighbor_isolated():

@@ -63,6 +63,7 @@ SourceKey = tuple[str, str, str | None]
 VisibleRow = tuple[datetime, JsonRow, str]
 EvidenceRow = tuple[datetime, JsonRow, str, JsonRow]
 PendingNews = tuple[_NewsCase, JsonRow]
+EventKey = tuple[str, str, str]
 
 BASE_FIELDS = ("id", "revision", "source_id", "url", "precision", "published_at", "received_at")
 
@@ -281,9 +282,9 @@ def _news(
             )
         )
     text = text if original else text[: policy.max_text_chars]
-    clock = SourceClock(row["source_id"], row["revision"], visible, visible)
+    visibility_clock = SourceClock(row["source_id"], row["revision"], visible, visible)
     identity = row["source_id"] + ":" + row["id"] + ":" + row["revision"]
-    fp = fingerprint(row.get("track") or "news", identity, "", text, clock)
+    fp = fingerprint(row.get("track") or "news", identity, "", text, visibility_clock)
     if not original and is_duplicate(fp, fingerprints, policy):
         return {"status": "DUPLICATE", "topics": topics}, None
     fingerprints.append(fp)
@@ -297,6 +298,10 @@ def _news(
         "status": "MODEL_PENDING_756",
     }
     if not original:
+        # Visibility admits a row to the window; publication anchors the market reaction.
+        clock = SourceClock(
+            row["source_id"], row["revision"], _public_time(row), visible, row["precision"]
+        )
         return out, _NewsCase(NewsItem(row["id"], row["title"], text, clock, row["url"]), payload)
     if replay is not None:
         out["status"] = "MODEL_REPLAY_UNAVAILABLE"
@@ -317,9 +322,7 @@ def _run_news_batch(
     night: bool,
     deadline: float | None,
     exterior: Gauge,
-) -> None:
-    if not pending:
-        return
+) -> dict[EventKey, EventFinding]:
     primary = lane.classify(
         tuple(case.payload for case, _ in pending),
         policy,
@@ -345,6 +348,7 @@ def _run_news_batch(
         else ()
     )
     reviews = dict(zip(review_slots, review, strict=True))
+    events: dict[EventKey, EventFinding] = {}
     for index, ((case, card), result) in enumerate(zip(pending, primary, strict=True)):
         card.pop("request_sha256", None)
         checked = reviews.get(index)
@@ -355,10 +359,11 @@ def _run_news_batch(
         ]
         if receipts:
             card["batch_receipt_ids"] = receipts
+        event = _event(case, result, checked, policy, exterior)
+        events[(event.clock.source_id, event.item_id, event.clock.revision)] = event
         if result.opinion is None:
             card["status"] = result.reason
             continue
-        event = _event(case, result, checked, policy, exterior)
         card.update(
             status="REPLAYED_EXACT_REQUEST" if lane.replay is not None else event.status,
             opinion=json.loads(canonical(result.opinion)),
@@ -366,6 +371,7 @@ def _run_news_batch(
             event_direction=event.direction,
             decision_digests=event.decision_digests,
         )
+    return events
 
 
 def _revision_rank(incoming: JsonRow, current: JsonRow, orders: dict[str, int]) -> int | None:
@@ -567,6 +573,7 @@ def run(
     processed: set[tuple[str, str, str, str | None]] = set()
     fingerprints: list[Fingerprint] = []
     news: list[tuple[datetime, JsonRow, str, JsonRow]] = []
+    events: dict[EventKey, EventFinding] = {}
     disclosure_rows = [entry for entry in rows if entry[1]["kind"] in {"disclosure", "suspension"}]
     for trigger, cutoff in windows:
         preopen = trigger == "TRG-3"
@@ -665,14 +672,10 @@ def run(
         else:
             ext, internal, obs, bars, sessions = _market(visible_rows, cutoff, policy)
             if pending and lane is not None:
-                _run_news_batch(
-                    pending,
-                    lane,
-                    policy,
-                    signal,
-                    trigger == "TRG-2",
-                    window_deadline,
-                    ext,
+                events.update(
+                    _run_news_batch(
+                        pending, lane, policy, signal, trigger == "TRG-2", window_deadline, ext
+                    )
                 )
             stage["market"] = {
                 "external": ext.state,
@@ -682,6 +685,7 @@ def run(
                 "observations": obs,
             }
             stage["price"] = []
+            anchor_bars, anchor_sessions = tuple(bars), tuple(sessions)
             for visible, row, grade, result in news:
                 if (
                     result["status"] in {"DUPLICATE", "MARKET_BACKGROUND"}
@@ -689,42 +693,32 @@ def run(
                     != row["revision"]
                 ):
                     continue
+                event = events.get((row["source_id"], row["id"], row["revision"]))
                 for cluster in result["topics"]:
                     anchor = policy.clusters[cluster][0]
                     if not anchor:
                         continue
-                    opinion = result.get("opinion")
                     status = "ANCHOR_UNAVAILABLE"
-                    if opinion and result.get("event_status") == "ACCEPTED" and bars:
-                        clock = SourceClock(
-                            row["source_id"], row["revision"], _public_time(row), visible
-                        )
-                        status = price_tree(
-                            EventFinding(
-                                row["id"],
-                                row["title"],
-                                clock,
-                                row["url"],
-                                (cluster,),
-                                "ACCEPTED"
-                                if Decimal(opinion["probability"]) >= policy.t("shock_min")
-                                and Decimal(opinion["confidence"]) >= policy.t("model_confidence")
-                                else "NOT_EVALUATED",
-                                result.get("event_direction"),
-                            ),
-                            cluster,
-                            tuple(bars),
-                            cutoff,
-                            internal,
-                            policy,
-                            sessions=tuple(sessions),
-                        ).status
+                    reason = "完整会话、同码前收或合格事件方向须齐备"
+                    if event is not None:
+                        if event.status != "ACCEPTED":
+                            status, reason = "EVENT_NOT_QUALIFIED", event.status
+                        elif event.clock.precision in {"EXACT", "MINUTE", "HOUR"}:
+                            status = price_tree(
+                                event,
+                                cluster,
+                                anchor_bars,
+                                cutoff,
+                                internal,
+                                policy,
+                                sessions=anchor_sessions,
+                            ).status
                     stage["price"].append(
                         {
                             **_evidence(row, grade, mode, visible),
                             "anchor": anchor,
                             "status": status,
-                            "reason": "完整会话、同码前收或合格事件方向须齐备",
+                            "reason": reason,
                         }
                     )
         stage["sha256"] = digest((policy.policy_digest, mode, package["case"], stage))

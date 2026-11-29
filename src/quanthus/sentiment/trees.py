@@ -7,7 +7,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -271,11 +271,18 @@ def price_tree(
     sessions: tuple[AnchorSession, ...] = (),
 ) -> SectorFinding:
     anchor_id = policy.clusters[cluster_id][0]
-    if event.status != "ACCEPTED" or event.clock.check(cutoff) is not None:
+    clock = event.clock
+    reported_span = {"MINUTE": timedelta(minutes=1), "HOUR": timedelta(hours=1)}.get(
+        clock.precision
+    )
+    # Validate the reported clock's identity and visibility. Its original precision still
+    # determines whether the first full post-release session can be identified below.
+    checked_clock = replace(clock, precision="EXACT") if reported_span else clock
+    if event.status != "ACCEPTED" or checked_clock.check(cutoff) is not None:
         return SectorFinding(cluster_id, event, "EVENT_NOT_QUALIFIED", "UNVERIFIED_WATCH", None)
     if event.direction not in {"TAILWIND", "HEADWIND"}:
         return SectorFinding(cluster_id, event, "NO_DIRECTIONAL_CONFIRMATION", "CONTESTED", None)
-    if event.clock.precision != "EXACT":
+    if clock.precision != "EXACT" and reported_span is None:
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
     # The opening gap is meaningful only if the session starts at or after publication.
     # Keep the first scheduled session even when its price observation is missing.
@@ -285,7 +292,7 @@ def price_tree(
     expected = {
         (session.session_open, session.session_close)
         for session in relevant
-        if event.clock.published_at <= session.session_open
+        if clock.published_at <= session.session_open
     }
     if not expected:
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
@@ -293,18 +300,21 @@ def price_tree(
     first_sessions = {(start, end) for start, end in expected if end == first_close}
     if len(first_sessions) != 1:
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
+    first_session = next(iter(first_sessions))
+    if reported_span is not None and first_session[0] - clock.published_at < reported_span:
+        return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
     first = {
         row
         for row in bars
         if row.anchor_id == anchor_id
         and aware(row.session_open)
         and aware(row.session_close)
-        and (row.session_open, row.session_close) in first_sessions
+        and (row.session_open, row.session_close) == first_session
     }
     if len(first) != 1:
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
     row = next(iter(first))
-    if not _qualified_bar(row, event.clock.published_at, cutoff):
+    if not _qualified_bar(row, clock.published_at, cutoff):
         return SectorFinding(cluster_id, event, "ANCHOR_UNAVAILABLE", "UNVERIFIED_WATCH", None)
     t = policy.t
     with localcontext() as context:

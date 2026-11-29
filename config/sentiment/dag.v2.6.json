@@ -1,5 +1,5 @@
 {
-  "version": "2.6.1",
+  "version": "2.6.2",
   "overnight_clock": "08:00",
   "max_text_chars": 3500,
   "simhash_distance": 3,
@@ -27,6 +27,6 @@
     "energy": {"anchor": "CL", "terms": ["原油", "opec", "crude oil", "炼油厂", "refinery"]},
     "lithium": {"anchor": "LC", "terms": ["碳酸锂", "lithium carbonate"]},
     "industry_policy": {"anchor": null, "terms": ["集中约谈", "集体约谈", "联合约谈"]},
-    "macro": {"anchor": null, "terms": ["央行", "美联储", "关税", "federal reserve", "tariff", "国债期货"]}
+    "macro": {"anchor": null, "terms": ["央行", "美联储", "关税", "federal reserve", "tariff", "国债期货", "资本市场投融资"]}
   }
 }

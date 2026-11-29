@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from quanthus.decision_api import request_digest
 from quanthus.sentiment.dag import Trigger, TriggerInput, run_trigger
 from quanthus.sentiment.decisions import PublicCase, batch_request
 from quanthus.sentiment.runtime import ACTUAL, PUBLIC, SCHEMA, _clock, run, sha256_text
@@ -213,6 +214,39 @@ def test_mixed_news_builds_price_free_request(tmp_path, content, fact):
         assert card["status"] == "ONLINE_DECISION_TIMEOUT"
         assert len(calls) == 1
         assert calls[0].rstrip("。") == fact
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_fact"),
+    (
+        (
+            "3月23日，国务院常务会议审议资本市场投融资改革草案。券商预计芯片股仍有反弹空间。",
+            "3月23日,国务院常务会议审议资本市场投融资改革草案",
+        ),
+        (
+            "券商预计3月23日，国务院常务会议将审议资本市场投融资改革草案。芯片股仍有反弹空间。",
+            None,
+        ),
+        ("国务院常务会议研究春季校餐保障。券商看涨后市。", None),
+    ),
+)
+def test_policy_meeting_fact_survives_outlook_headline(body, expected_fact):
+    when = "2026-03-23T07:00:00+08:00"
+    source = row("briefing", when, received=when, kind="news", grade="attributed")
+    source.update(title="券商：短期可关注芯片板块", content=body, content_sha256=sha256_text(body))
+    (card,) = run(package(source), v26(), ACTUAL)["stages"][1]["cards"]
+    assert card["confidence"] == "MEDIUM"
+    assert card["action"] == "READ_ONLY"
+    if expected_fact is None:
+        assert card["status"] == "MARKET_BACKGROUND"
+        assert "request_sha256" not in card
+    else:
+        assert card["status"] == "MODEL_PENDING_756"
+        assert card["topics"] == ("macro",)
+        request = batch_request(
+            "pending-756", (PublicCase("news", expected_fact, ("macro",), known_material=()),)
+        )
+        assert card["request_sha256"] == request_digest(request)
 
 
 def test_news_batch_uses_existing_budget_and_never_runs_at_0905(tmp_path):

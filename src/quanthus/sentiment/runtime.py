@@ -203,9 +203,15 @@ _ACTION = re.compile(
     r"申请.{0,16}(?:许可|破产)|正式签署|提起诉讼|启动.{0,10}(?:调查|召回)"
 )
 _CLAUSES = re.compile(r"[，,。！？；;\n]+")
+_CAPITAL_MARKET_BRIEFING = re.compile(
+    r"\A\s*(?:(?:\d{4}年)?\d{1,2}月\d{1,2}日[，,]\s*)?"
+    r"国务院常务会议(?:专题)?(?:研究|审议|部署)"
+    r"[^，,。！？；;\n]*资本市场投融资[^，,。！？；;\n]*"
+)
 
 
-def _news_text(row: JsonRow) -> tuple[str, bool]:
+def _news_text(row: JsonRow) -> tuple[str, str]:
+    """Return the model text and the title eligible for topic matching."""
     text = re.sub(r"^【[^】]+】", "", row["content"])
     title = row["title"]
     clauses = tuple(part.strip() for part in _CLAUSES.split(text) if part.strip())
@@ -225,6 +231,10 @@ def _news_text(row: JsonRow) -> tuple[str, bool]:
             )
         )
     )
+    if background:
+        # A commentary headline can conceal a reported policy fact in the lead.
+        briefing = _CAPITAL_MARKET_BRIEFING.match(text)
+        return (clean_public_text(briefing[0]) if briefing else ""), ""
     if factual and has_price:
         # Remove the reaction inside a mixed clause before the general sentence filter.
         # Price clauses that remain unparsed still go through the conservative filter.
@@ -232,7 +242,7 @@ def _news_text(row: JsonRow) -> tuple[str, bool]:
         clean = clean_public_text(
             " ".join(part for part in retained if not _PRICE_MOVE.search(part))
         )
-    return clean, bool(background)
+    return clean, title
 
 
 def _news(
@@ -249,12 +259,12 @@ def _news(
     if original:
         text, topics = row["content"], ("macro",)
     else:
-        text, background = _news_text(row)
-        if background or not text:
+        text, topic_title = _news_text(row)
+        if not text:
             return {"status": "MARKET_BACKGROUND", "topics": ()}, None
         topics = tuple(
             sorted(
-                set(_cluster_ids(text + " " + row["title"], policy))
+                set(_cluster_ids(text + " " + topic_title, policy))
                 | {topic for topic in row.get("topics", ()) if topic in policy.clusters}
             )
         )

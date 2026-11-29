@@ -1,6 +1,8 @@
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from quanthus.sentiment.dag import Trigger, TriggerInput, run_trigger
 from quanthus.sentiment.decisions import PublicCase, batch_request
 from quanthus.sentiment.runtime import ACTUAL, PUBLIC, SCHEMA, _clock, run, sha256_text
@@ -78,8 +80,6 @@ def test_existing_account_path_binds_0800_policy_and_parent(batch, envelope, pol
     at_9 = at_8.replace(hour=9, minute=5)
     overnight = TriggerInput(batch, envelope, Trigger.OVERNIGHT, at_8, "COMPLETE")
     pre = TriggerInput(batch, envelope, Trigger.PREOPEN, at_9, "COMPLETE")
-    import pytest
-
     with pytest.raises(ValueError, match="TRIGGER_CLOCK_MISMATCH"):
         run_trigger(overnight, policy)
     parent = run_trigger(overnight, v26())
@@ -161,6 +161,58 @@ def test_news_routing_preserves_factual_quote_and_deduplicates_same_material():
     pkg["target_session_close"] = True
     stages = run(pkg, v26(), PUBLIC)["stages"]
     assert stages[3]["cards"][0]["status"] == "DUPLICATE"
+
+
+@pytest.mark.parametrize(
+    ("content", "fact"),
+    (
+        ("芯片公司正式签署供应协议。该公司股价上涨8%。", "芯片公司正式签署供应协议"),
+        ("芯片公司正式签署供应协议，股价上涨8%。", "芯片公司正式签署供应协议"),
+        ("芯片公司正式签署供应协议后股价上涨8%。", "芯片公司正式签署供应协议"),
+        ("央行公布新规后相关指数上涨2%。", "央行公布新规"),
+        ("芯片公司正式签署供应协议推动股价走强。", "芯片公司正式签署供应协议"),
+        ("芯片股涨超8%，分析师看涨后市。", None),
+    ),
+)
+def test_mixed_news_builds_price_free_request(tmp_path, content, fact):
+    import json
+    from decimal import Decimal
+
+    from quanthus.decision_api import DecisionTimeoutError
+    from quanthus.sentiment.decisions import DecisionLane, OnlineBudget, Reservation
+
+    when = "2026-03-23T07:00:00+08:00"
+    source = row("mixed", when, received=when, kind="news")
+    source.update(
+        title="政策或公司事件报道",
+        content=content,
+        content_sha256=sha256_text(content),
+        uses=[*source["uses"], "stage1_model_transport"],
+    )
+    calls = []
+
+    def capture(request, _deadline):
+        calls.append(json.loads(request.input)["c000"]["text"])
+        raise DecisionTimeoutError("local capture only")
+
+    policy = v26()
+    budget = OnlineBudget(
+        policy,
+        lambda _: Reservation(Decimal(".01"), 1),
+        capture,
+        clock=lambda: 10.0,
+        ledger_path=tmp_path / "mixed.sqlite",
+    )
+    lane = DecisionLane("primary", "secondary", online=budget)
+    report = run(package(source), policy, ACTUAL, lane=lane, window_deadline=11.0)
+    (card,) = report["stages"][1]["cards"]
+    if fact is None:
+        assert card["status"] == "MARKET_BACKGROUND"
+        assert calls == []
+    else:
+        assert card["status"] == "ONLINE_DECISION_TIMEOUT"
+        assert len(calls) == 1
+        assert calls[0].rstrip("。") == fact
 
 
 def test_news_batch_uses_existing_budget_and_never_runs_at_0905(tmp_path):

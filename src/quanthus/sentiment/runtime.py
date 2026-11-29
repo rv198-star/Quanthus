@@ -189,6 +189,13 @@ _OUTLOOK = re.compile(r"后市|超卖|超买|反弹幅度|买入机会|短期可
 _PRICE_MOVE = re.compile(
     r"[涨跌]幅|(?:上涨|下跌|涨超|跌超|暴跌|暴涨|涨|跌).{0,4}\d+(?:\.\d+)?\s*[%％]"
 )
+_MARKET_REACTION = re.compile(
+    r"(?:后)?(?:推动|带动|提振|导致|引发|促使|令|使得)?"
+    r"(?:该公司|相关|该)?(?:股价|股票价格|股指|指数|大盘|板块|证券价格)"
+    r"(?:随之|应声|一度|大幅|小幅)?"
+    r"(?:上涨|下跌|走强|走弱|飙升|重挫|回落|拉升|上扬|下挫|涨超|跌超|暴涨|暴跌|涨|跌)"
+    r"(?:\s*(?:约|逾|超)?\s*[+-]?\d+(?:\.\d+)?\s*(?:[%％]|点))?"
+)
 _ACTION = re.compile(
     r"发布.{0,4}(?:公告|通知|报告|规则)|发布《|批准|撤回|放弃.{0,30}(?:规则|方案|计划)|"
     r"(?:集中|集体|联合)约谈|实施.{0,12}(?:新规|停产|禁令)|"
@@ -199,21 +206,33 @@ _CLAUSES = re.compile(r"[，,。！？；;\n]+")
 
 
 def _news_text(row: JsonRow) -> tuple[str, bool]:
-    text = row["content"]
+    text = re.sub(r"^【[^】]+】", "", row["content"])
     title = row["title"]
-    factual = any(
-        _ACTION.search(clause) and not _OUTLOOK.search(clause) for clause in _CLAUSES.split(text)
-    )
+    clauses = tuple(part.strip() for part in _CLAUSES.split(text) if part.strip())
+    factual = any(_ACTION.search(part) and not _OUTLOOK.search(part) for part in clauses)
+    has_price = _PRICE_MOVE.search(text) or _MARKET_REACTION.search(text)
+    clean = clean_public_text(text)
     background = not factual and (
         _OUTLOOK.search(title)
         or _PRICE_MOVE.search(title)
-        or (not clean_public_text(text) and _PRICE_MOVE.search(text))
+        or _MARKET_REACTION.search(title)
+        or (has_price and not clean)
+        or (
+            bool(clauses)
+            and all(
+                _OUTLOOK.search(part) or _PRICE_MOVE.search(part) or _MARKET_REACTION.search(part)
+                for part in clauses
+            )
+        )
     )
-    # Keep a reported action in a mixed story. Drop the price clause before cleaning.
-    text = re.sub(r"^【[^】]+】", "", text)
-    if factual and _PRICE_MOVE.search(text):
-        text = " ".join(clause for clause in _CLAUSES.split(text) if not _PRICE_MOVE.search(clause))
-    return clean_public_text(text), bool(background)
+    if factual and has_price:
+        # Remove the reaction inside a mixed clause before the general sentence filter.
+        # Price clauses that remain unparsed still go through the conservative filter.
+        retained = (_MARKET_REACTION.sub("", part).strip() for part in clauses)
+        clean = clean_public_text(
+            " ".join(part for part in retained if not _PRICE_MOVE.search(part))
+        )
+    return clean, bool(background)
 
 
 def _news(

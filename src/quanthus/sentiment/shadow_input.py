@@ -104,6 +104,8 @@ def _convert(
             payload["source_url"],
             "attributed",
         )
+        _require(isinstance(content, str), "FLASH_BODY_TYPE_INVALID")
+        _require(bool(content.strip()), "FLASH_BODY_EMPTY")
     else:
         source, extraction, archive = (
             _read_provenance(root, path, member, sums, filename, evidence)

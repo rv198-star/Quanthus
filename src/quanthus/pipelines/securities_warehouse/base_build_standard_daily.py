@@ -563,7 +563,14 @@ def main() -> None:
     parser.add_argument("--through-date", required=True)
     parser.add_argument("--code-revision", required=True)
     parser.add_argument("--limits", type=Path)
+    parser.add_argument("--hist1d", type=Path,
+                        help="pinned Hist-1D v2 package root; requires the two identity pins")
+    parser.add_argument("--hist1d-manifest-sha256")
+    parser.add_argument("--hist1d-revision")
     args = parser.parse_args()
+    hist_args = [args.hist1d, args.hist1d_manifest_sha256, args.hist1d_revision]
+    if any(v is not None for v in hist_args) and not all(v is not None for v in hist_args):
+        parser.error("--hist1d, --hist1d-manifest-sha256 and --hist1d-revision are all-or-nothing")
     selection, roots, configuration = select(
         ods=args.ods,
         dwd=args.dwd,
@@ -571,6 +578,19 @@ def main() -> None:
         target_version=args.target_version,
         through_date=args.through_date,
     )
+    if args.hist1d is not None:
+        from .base26_formal_inputs import attach_hist1d_to_selection
+
+        hist_root = args.hist1d.resolve()
+        attached = attach_hist1d_to_selection(
+            selection,
+            hist_root,
+            evidence_id="hist1d-v2",
+            expected_manifest_sha256=args.hist1d_manifest_sha256,
+            expected_revision=args.hist1d_revision,
+        )
+        selection = attached["selection"]
+        roots["hist1d-v2"] = str(hist_root)
     frozen = freeze(selection, roots)
     controls = args.output.resolve()
     job = load(REPOSITORY / "config/pipelines/base-build-job.example.v1.json")

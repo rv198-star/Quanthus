@@ -386,6 +386,110 @@ def inject_hist1d_composition(
 
 
 
+# --- frequency-neutral reference merge ---------------------------------------------
+
+
+def inject_hist1d_reference_merge(
+    plan: dict[str, Any],
+    *,
+    inputs: Any,
+    binding: dict[str, Any],
+    merge_root: Path,
+    rules: dict[str, Any],
+    budget: Any,
+) -> dict[str, Any]:
+    """Rewire reference tables of one lane composition plan to the merged
+    predecessor+Hist-1D v2 closure.
+
+    Unlike the bar injection this seam is frequency-neutral: reference tables
+    describe securities, not intervals, so both lanes must read the same
+    merged reference truth.  The merge itself is proved per table over real
+    input bytes before the plan changes - byte-inherited tables stay untouched,
+    superset tables swap to the hist member after exact containment, and union
+    tables materialize one deterministic job-local merged parquet.  The pinned
+    lineage binding is re-verified here so a stale or substituted parent can
+    never ride the reference seam around the bar gate.
+    """
+    from .base26_reference_merge import (
+        classify_hist_reference_tables,
+        hist_reference_files,
+        rewire_reference_tables,
+    )
+    from .base_build_delta import _connection
+
+    selection = inputs.frozen["content"]["selection"]
+    entries = [
+        entry for entry in selection.get("evidence", [])
+        if entry.get("purpose") == HIST1D_EVIDENCE_PURPOSE
+    ]
+    if len(entries) != 1:
+        raise BoundedError("BASE26_HIST1D_INPUT_UNDECLARED")
+    entry = entries[0]
+    root = Path(inputs.roots[entry["id"]])
+    lineage = read_hist1d_lineage(root)
+    verify_hist1d_parent_binding(
+        lineage,
+        selected_parent_manifest_sha256=binding["predecessor_manifest_sha256"],
+        predecessor_through=binding["predecessor_through"],
+    )
+    selected = next(
+        row for row in selection["packages"] if row["role"] == "dwd"
+    )
+    predecessor = Path(inputs.roots[selected["id"]])
+    record = _load_json(member(predecessor, "MATERIALIZATION.json"))
+    merge_root = Path(merge_root)
+    merge_root.mkdir(parents=True, exist_ok=True)
+    with _connection(budget) as connection:
+        census = classify_hist_reference_tables(
+            hist_root=root,
+            by_table=hist_reference_files(entry["files"]),
+            predecessor=predecessor,
+            predecessor_layout=record["layout"],
+            connection=connection,
+        )
+        out = rewire_reference_tables(
+            plan,
+            hist_root=root,
+            hist_files=entry["files"],
+            predecessor=predecessor,
+            census=census,
+            merge_root=merge_root,
+            connection=connection,
+            rules=rules,
+        )
+    if any(
+        item.get("source_id") == "hist_reference_merge"
+        for table in out["tables"].values()
+        for item in table["files"]
+    ):
+        descriptor = {
+            "kind": "p10-base26-hist-reference-merge-v1",
+            "members": {
+                item["path"]: {
+                    "sha256": item["sha256"],
+                    "size_bytes": item["size_bytes"],
+                    "rows": item["rows"],
+                }
+                for table in out["tables"].values()
+                for item in table["files"]
+                if item["source_id"] == "hist_reference_merge"
+            },
+            "upstream": {
+                "predecessor": str(predecessor),
+                "hist1d": str(root),
+            },
+        }
+        desc_path = merge_root / "MERGE-MANIFEST.json"
+        desc_path.write_text(json.dumps(descriptor, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
+        out["sources"]["hist_reference_merge"].update(
+            descriptor="MERGE-MANIFEST.json",
+            descriptor_sha256=file_sha(desc_path),
+            role="qualified_domain_output",
+            quality_gate="QUALIFIED_FOR_GOVERNANCE_RETENTION",
+        )
+    return out
+
+
 # --- O5 reprojection and job classification closure --------------------------------
 
 O5_NAMESPACE = "members/base251-ods/"

@@ -1613,13 +1613,21 @@ def materialize_dwd_lane(
         if entry.get("purpose") == "historical_input"
     ]
     if hist_entries:
-        if frequency != "1d":
-            # The pinned Hist-1D v2 input is daily-only.  A 5m lane that
-            # encounters it inside the input closure consumes nothing - the
-            # evidence bytes are frozen once and stay archive/1d classified -
-            # but it never silently participates in the composition.
-            pass
-        else:
+        # Reference tables are frequency-neutral: both lanes must read the
+        # same merged predecessor+Hist closure, so the merge seam applies to
+        # every lane whenever the pinned input is present.  The merge proof
+        # runs over real input bytes before the plan changes.
+        from .base26_formal_inputs import inject_hist1d_reference_merge
+
+        plan = inject_hist1d_reference_merge(
+            plan,
+            inputs=inputs,
+            binding=binding,
+            merge_root=budget.destination(output.parent / (output.name + "-hist-reference-merge")),
+            rules=rules,
+            budget=budget,
+        )
+        if frequency == "1d":
             from .base26_formal_inputs import inject_hist1d_composition
 
             plan = inject_hist1d_composition(
@@ -1629,6 +1637,9 @@ def materialize_dwd_lane(
                 frequency=frequency,
                 budget=budget,
             )
+        # The pinned Hist-1D v2 input is daily-only.  A 5m lane consumes no
+        # hist bars - the evidence bytes are frozen once and stay archive/1d
+        # classified - while its reference tables are the same merged closure.
     projection_root = budget.destination(output.parent / (output.name + "-lane_projection-inputs"))
     lane_plan = lane_project_composition(
         predecessor=predecessor,

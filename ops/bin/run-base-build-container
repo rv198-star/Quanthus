@@ -33,9 +33,10 @@ def docker_prefix() -> list[str]:
     raise SystemExit("docker is unavailable both directly and through sudo -n")
 
 
-def add_bind(command: list[str], source: Path, readonly: bool) -> None:
+def add_bind(command: list[str], source: Path, readonly: bool, target: Path | None = None) -> None:
     suffix = ",readonly" if readonly else ""
-    command.extend(["--mount", f"type=bind,source={source},target={source}{suffix}"])
+    target = source if target is None else target
+    command.extend(["--mount", f"type=bind,source={source},target={target}{suffix}"])
 
 
 def add_control_file(command: list[str], path: Path, mounted_dirs: set[Path]) -> None:
@@ -164,7 +165,10 @@ def main() -> int:
     ]
     if args.memory:
         command.extend(["--memory", args.memory])
-    add_bind(command, source, readonly=True)
+    # The image entrypoint resolves the repository through PYTHONPATH at
+    # /workspace. The pinned checkout therefore has one canonical container
+    # path; controls, inputs and outputs keep their host absolute paths.
+    add_bind(command, source, readonly=True, target=Path("/workspace"))
     mounted_dirs: set[Path] = set()
     for path in required_job_paths:
         if not path.is_absolute():

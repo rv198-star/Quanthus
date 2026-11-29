@@ -425,9 +425,10 @@ does not loosen the original x86_64 admission and does not itself grant data, tr
 authority. Remove the ARM64 lock from the admission registry if its platform evidence or wheel
 identity can no longer be reproduced; the x86_64 lock and image path continue unchanged.
 
-The shortest reusable invocation is `ops/bin/run-base-build-container`. It mounts host paths at
-the same absolute paths, disables networking, drops capabilities, uses a read-only root and tmpfs
-`/tmp`, mounts the pinned checkout and all frozen input roots kernel-read-only, and mounts only
+The shortest reusable invocation is `ops/bin/run-base-build-container`. It mounts the pinned
+checkout kernel-read-only at the image's canonical `/workspace` path and mounts control, input
+and output host paths at the same absolute paths. It disables networking, drops capabilities,
+uses a read-only root and tmpfs `/tmp`, mounts frozen input roots kernel-read-only, and mounts only
 the Job work root writable. For a linked worktree it also mounts the referenced real gitdir and
 common gitdir read-only, because the CLI must prove the checkout is clean and exactly at
 `builder_revision`:

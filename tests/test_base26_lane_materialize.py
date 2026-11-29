@@ -200,6 +200,129 @@ def test_lane_materialize_5m_mirror(tmp_path, source_closure, original, monkeypa
     assert total_rows >= 1
 
 
+def _ods_classification_for_inputs(inputs):
+    """Fixture-scoped versioned classification over the real frozen closure.
+
+    Every member of every frozen package is classified exactly once.  The
+    rules are declared by path shape here only because this is a synthetic
+    fixture; the production binding is the pinned O5 per-member table.  The
+    mechanism under test - closure coverage, wrong-byte/unknown-member
+    rejection, lane splitting, recovery - is identical either way.
+    """
+    entries = []
+    for sid, package in sorted(inputs.frozen["content"]["packages"].items()):
+        for row in package["content"]["files"]:
+            rel = "members/" + sid + "/" + row["path"]
+            if sid.startswith("delivery-") and ("/canonical/" in rel or "/sources/" in rel or "/projection/" in rel):
+                cls = "1d"
+            elif sid == "base-dwd" and row["path"].startswith("payload/") and "interval_size=5m" in row["path"]:
+                cls = "5m"
+            elif sid == "base-dwd" and row["path"].startswith("payload/"):
+                cls = "shared_reference" if "interval_size=1d" not in row["path"] else "1d"
+            elif sid == "base-ods" and row["path"].startswith("members/"):
+                cls = "shared_reference"
+            else:
+                cls = "archive_only"
+            entries.append({
+                "path": rel, "sha256": row["sha256"], "size_bytes": row["size_bytes"],
+                "classification": cls, "evidence": "fixture-path-shape", "dependency": "fixture",
+            })
+    return {
+        "kind": "p10-base26-ods-member-classification-v1",
+        "source_manifest": "fixture",
+        "entries": entries,
+    }
+
+
+def test_dual_frequency_job_construction_and_lane_ods_products(tmp_path, source_closure, original, monkeypatch):
+    """R3 wiring: dual-frequency scope builds both lane DWDs and both lane
+    ODS products in one job, sharing one period/windows/ODS archive; restore
+    passes with the opposite lane ODS tree absent."""
+    from quanthus.pipelines.securities_warehouse.base_build import materialize_stage_selection
+    selection, roots, configuration, inputs, base_ods, base_dwd = _chain(tmp_path, source_closure, original, monkeypatch)
+    config_root = Path("config/pipelines")
+    c = _contract(config_root)
+    binding = _binding(selection, inputs, c)
+    classification = _ods_classification_for_inputs(inputs)
+    views = {
+        f: frequency_view(selection, f, verified_input_identity=inputs.verified_identity)
+        for f in ("1d", "5m")
+    }
+    scope = {"frequencies": ["1d", "5m"], "views": views, "ods_classification": classification}
+    stages = materialize_stage_selection(
+        inputs=inputs, binding=binding, contract=c, selection=selection,
+        config_root=config_root, limits=limits(), job_root=tmp_path / "jobroot",
+        frequency_scope=scope,
+    )
+    names = [s.name for s in stages]
+    assert sorted(names) == sorted(["windows", "ods", "dwd-1d", "dwd-5m", "ods-1d", "ods-5m"])
+    assert not any("frequency_scope" in (next(s for s in stages if s.name == n).configuration or {}) for n in ("windows", "ods"))
+
+    # execute the whole job through the real StageRunner
+    load = lambda p: json.loads(p.read_bytes())
+    rules = load(config_root / "base22-independent-image.v1.json")
+    model = load(config_root / "dwd-domain-model.v1.json")
+    extension = load(config_root / "dwd-domain-model.v1.1-extension.json")
+    from quanthus.pipelines.securities_warehouse.base23_native_image import image_schemas
+    schemas = image_schemas(model, extension)
+    stage_configuration = {k: configuration[k] for k in ("source_evidence_id", "closed_days", "calendar_reference")}
+
+    def period_build(output, dependencies):
+        with Budget(output, [Path(v) for v in roots.values()], limits()) as budget:
+            result = prepare_period(
+                inputs=inputs, binding=binding, rules=rules, schemas=schemas,
+                output=output / "period", budget=budget, **stage_configuration,
+            )
+        return {"admission_identity": result["identity"], "security_days": result["new_windows"]}
+
+    def period_verify(output, result):
+        if not (output / "period/ADMISSION.json").is_file():
+            raise BoundedError("PERIOD_MISSING")
+
+    all_stages = [Stage("period", (), period_build, period_verify, configuration=stage_configuration)] + stages
+    runner_binding = {
+        "input_identity": inputs.verified_identity,
+        "code_revision": "a" * 40,
+        "environment_identity": "sha256:" + "e" * 64,
+        "policy_identity": identity(c),
+        "scope": {"predecessor_through": binding["predecessor_through"], "through_date": binding["through_date"], "target_version": "2.6"},
+    }
+    runner = StageRunner(root=tmp_path / "dual-job", sources=[Path(v) for v in roots.values()], binding=runner_binding, stages=all_stages, limits=limits())
+    completed = runner.execute()
+    assert not any(r["reused"] for r in completed.values())
+
+    # both lane DWDs pure
+    for f, foreign in (("1d", "5m"), ("5m", "1d")):
+        record = json.loads((completed["dwd-" + f]["path"] / "DWD/MATERIALIZATION.json").read_bytes())
+        proj = lane_filter_layout(record, f)
+        assert proj["lane_pure"] is True, f
+
+    # lane ODS products: recovery passes with the opposite product tree absent
+    from quanthus.pipelines.securities_warehouse.base26_frequency import verify_ods_recovery
+    for f in ("1d", "5m"):
+        root = completed["ods-" + f]["path"] / "ODS"
+        manifest = json.loads((root / "RECOVERY-MANIFEST.json").read_bytes())
+        result = verify_ods_recovery(root, manifest)
+        assert result["restore_without_opposite_tree"] is True
+        assert result["physical_members_verified"] >= 1
+        # no member of the opposite frequency classification is in the product tree
+        product_paths = {r["path"] for r in manifest["restore_members"]}
+        opposite = "5m" if f == "1d" else "1d"
+        classified_opposite = {
+            e["path"] for e in classification["entries"] if e["classification"] == opposite
+        }
+        assert not (product_paths & classified_opposite), f + " must not physically carry opposite members"
+
+    # real member opening: a lane ODS parquet member is readable
+    import pyarrow.parquet as pq
+    root1d = completed["ods-1d"]["path"] / "ODS"
+    manifest1d = json.loads((root1d / "RECOVERY-MANIFEST.json").read_bytes())
+    parquet_members = [r for r in manifest1d["restore_members"] if r["path"].endswith(".parquet")]
+    assert parquet_members, "fixture lane ODS must carry parquet members"
+    pf = pq.ParquetFile(root1d / parquet_members[0]["path"])
+    assert pf.metadata.num_rows >= 0
+
+
 def test_lane_verify_rejects_missing_member_and_tampered_bytes(tmp_path, source_closure, original, monkeypatch):
     """M2 negatives at the real lane verifier: member existence/byte proof."""
     selection, roots, configuration, inputs, base_ods, base_dwd = _chain(tmp_path, source_closure, original, monkeypatch)

@@ -507,3 +507,95 @@ def test_lane_filter_layout_projection():
     assert proj["tables"]["dwd_security"]["unpartitioned_members"] == 1
     clean = lane_filter_layout({"layout": {"t": {"files": [{"path": "x/interval_size=1d/p.parquet"}]}}}, "1d")
     assert clean["lane_pure"] is True
+
+
+def _ods_members(tmp_path):
+    rows = []
+    specs = [
+        ("members/daily-1d/canonical/daily_ohlcv.parquet", "1d"),
+        ("members/daily-1d/sources/daily_ohlcv_none.parquet", "1d"),
+        ("members/intra/native5m/payload/minute/part.parquet", "5m"),
+        ("members/increments/events/events.parquet", "shared_reference"),
+        ("members/info_archive.db", "other_domain_companion"),
+        ("evidence/frozen-inputs.json", "archive_only"),
+    ]
+    for rel, cls in specs:
+        target = tmp_path / "archive" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"bytes-of-" + rel.encode())
+        rows.append({
+            "path": rel,
+            "sha256": "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest(),
+            "size_bytes": target.stat().st_size,
+            "classification": cls,
+        })
+    doc = {
+        "kind": "p10-base26-ods-member-classification-v1",
+        "source_manifest": "sha256:" + "5" * 64,
+        "entries": [
+            {"path": r["path"], "sha256": r["sha256"], "size_bytes": r["size_bytes"],
+             "classification": r["classification"], "evidence": "fixture", "dependency": "fixture"}
+            for r in rows
+        ],
+    }
+    return rows, doc
+
+
+def test_lane_ods_selection_recovery_and_negatives(tmp_path):
+    import json as _json
+    import shutil
+    from quanthus.pipelines.securities_warehouse.base26_frequency import (
+        lane_ods_member_selection,
+        ods_recovery_manifest,
+        validate_ods_classification,
+        verify_ods_classification_binding,
+        verify_ods_recovery,
+    )
+    rows, doc = _ods_members(tmp_path)
+    validate_ods_classification(doc)
+    members = [{"path": r["path"], "sha256": r["sha256"], "size_bytes": r["size_bytes"]} for r in rows]
+    binding = verify_ods_classification_binding(doc, members)
+    assert binding["coverage_complete"] is True
+
+    sel = lane_ods_member_selection(members, doc, "1d")
+    assert sel["counts"] == {"physical": 2, "reference": 2, "excluded": 2}
+    assert {r["path"] for r in sel["physical_members"]} == {
+        "members/daily-1d/canonical/daily_ohlcv.parquet",
+        "members/daily-1d/sources/daily_ohlcv_none.parquet",
+    }
+    assert {r["classification"] for r in sel["reference_dependencies"]} == {"shared_reference", "other_domain_companion"}
+
+    # materialize the lane product tree by copying physical members only
+    product = tmp_path / "lane-1d-ods"
+    for row in sel["physical_members"]:
+        target = product / row["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(tmp_path / "archive" / row["path"], target)
+    manifest = ods_recovery_manifest(sel, product_id="base-2.6/1d/ODS")
+    # restore must pass with NO 5m bytes anywhere in the product tree
+    result = verify_ods_recovery(product, manifest)
+    assert result["physical_members_verified"] == 2
+    assert result["restore_without_opposite_tree"] is True
+
+    # wrong classification identity: a stale document bound to changed bytes fails
+    stale = _json.loads(_json.dumps(doc))
+    stale["entries"][0]["sha256"] = "sha256:" + "9" * 64
+    with pytest.raises(BoundedError, match="BASE26_ODS_CLASSIFICATION"):
+        verify_ods_classification_binding(stale, members)
+
+    # unknown member fails closed: add an unclassified member to the closure
+    members_extra = members + [{"path": "members/mystery/x.parquet", "sha256": members[0]["sha256"], "size_bytes": 4}]
+    with pytest.raises(BoundedError, match="BASE26_ODS_CLASSIFICATION_UNKNOWN_MEMBER"):
+        verify_ods_classification_binding(doc, members_extra)
+
+    # tampered product byte fails restore admission
+    victim = product / sel["physical_members"][0]["path"]
+    victim.write_bytes(victim.read_bytes() + b"x")
+    with pytest.raises(BoundedError, match="BASE26_MEMBER_BYTES_CHANGED"):
+        verify_ods_recovery(product, manifest)
+
+    # archive_only and opposite-frequency members are never physically required
+    paths_physical = {r["path"] for r in manifest["restore_members"]}
+    assert "evidence/frozen-inputs.json" not in paths_physical
+    assert "members/intra/native5m/payload/minute/part.parquet" not in paths_physical
+

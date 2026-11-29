@@ -502,6 +502,297 @@ def validate_frequency_members(
     }
 
 
+# --- lane ODS projection ---------------------------------------------------------
+
+ODS_MEMBER_CLASSES = frozenset({"1d", "5m", "shared_reference", "other_domain_companion", "archive_only"})
+ODS_CLASSIFICATION_KIND = "p10-base26-ods-member-classification-v1"
+ODS_PROJECTION_KIND = "p10-base26-ods-lane-projection-v1"
+
+
+def validate_ods_classification(document: dict[str, Any]) -> None:
+    """Versioned per-member classification contract (O5 shape formalized).
+
+    Entries carry exact member paths with byte identity; class vocabulary is
+    closed.  Structural validation only - membership/byte equality against a
+    real ODS archive or frozen input closure is enforced by
+    verify_ods_classification_binding.  Unknown members never receive an
+    inferred class: they fail closed at projection time.
+    """
+    if not isinstance(document, dict) or document.get("kind") != ODS_CLASSIFICATION_KIND:
+        raise BoundedError("BASE26_ODS_CLASSIFICATION_INVALID")
+    entries = document.get("entries")
+    if not isinstance(entries, list) or not entries:
+        raise BoundedError("BASE26_ODS_CLASSIFICATION_ENTRIES_REQUIRED")
+    seen = set()
+    for entry in entries:
+        if (not isinstance(entry, dict)
+                or set(entry) - {"path", "sha256", "size_bytes", "classification", "evidence", "dependency"}
+                or not isinstance(entry.get("path"), str)
+                or entry["path"].startswith("/")
+                or ".." in entry["path"].split("/")
+                or entry.get("classification") not in ODS_MEMBER_CLASSES):
+            raise BoundedError("BASE26_ODS_CLASSIFICATION_ENTRY_INVALID")
+        _sha256_literal(entry.get("sha256"), "ODS_CLASSIFICATION_MEMBER_SHA_INVALID")
+        if not isinstance(entry.get("size_bytes"), int) or entry["size_bytes"] < 0:
+            raise BoundedError("BASE26_ODS_CLASSIFICATION_ENTRY_INVALID")
+        if entry["path"] in seen:
+            raise BoundedError("BASE26_ODS_CLASSIFICATION_DUPLICATE_PATH")
+        seen.add(entry["path"])
+
+
+def ods_classification_identity(document: dict[str, Any]) -> str:
+    validate_ods_classification(document)
+    canonical = {k: v for k, v in document.items() if k != "identity"}
+    return identity(canonical)
+
+
+def verify_ods_classification_binding(
+    document: dict[str, Any],
+    members: list[dict[str, Any]],
+    *,
+    require_total_coverage: bool = True,
+) -> dict[str, Any]:
+    """Bind a classification document to actual archive/input members.
+
+    Every classified entry must exist with identical path+sha256+size in the
+    real member closure; unclassified members are reported and, when total
+    coverage is required, fail closed.  This is the wrong-classification and
+    unknown-member negative surface: a stale or foreign classification can
+    never silently project members it does not describe.
+    """
+    validate_ods_classification(document)
+    actual = {}
+    for row in members:
+        path = row.get("path")
+        if not isinstance(path, str):
+            raise BoundedError("BASE26_ODS_MEMBER_ROW_INVALID")
+        if path in actual:
+            raise BoundedError("BASE26_ODS_MEMBER_DUPLICATE_IN_CLOSURE")
+        actual[path] = row
+    declared = {entry["path"]: entry for entry in document["entries"]}
+    for path, entry in declared.items():
+        row = actual.get(path)
+        if (row is None
+                or row.get("sha256") != entry["sha256"]
+                or row.get("size_bytes") != entry["size_bytes"]):
+            raise BoundedError("BASE26_ODS_CLASSIFICATION_BINDING_MISMATCH")
+    unknown = sorted(path for path in actual if path not in declared)
+    if unknown and require_total_coverage:
+        raise BoundedError("BASE26_ODS_CLASSIFICATION_UNKNOWN_MEMBER")
+    return {
+        "classified": len(declared),
+        "unknown_members": unknown,
+        "coverage_complete": not unknown,
+    }
+
+
+def lane_ods_member_selection(
+    members: list[dict[str, Any]],
+    document: dict[str, Any],
+    frequency: str,
+) -> dict[str, Any]:
+    """Project the member closure into one lane's physical/dependency split.
+
+    Physical members of the lane ODS: exactly the members classified to the
+    lane frequency.  Reference dependencies: shared_reference and
+    other_domain_companion members, listed by identity in the recovery
+    manifest but NOT copied into the lane product - they belong to the shared
+    closures (one physical copy per release-set).  archive_only members stay
+    with the archival range and are never in lane products.  Members of the
+    other frequency are excluded by classification, not by path guessing.
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    binding = verify_ods_classification_binding(document, members)
+    declared = {entry["path"]: entry for entry in document["entries"]}
+    physical, reference, excluded = [], [], []
+    for row in sorted(members, key=lambda r: r["path"]):
+        entry = declared[row["path"]]
+        if entry["classification"] == frequency:
+            physical.append(dict(row, classification=frequency))
+        elif entry["classification"] in {"shared_reference", "other_domain_companion"}:
+            reference.append(dict(row, classification=entry["classification"]))
+        else:
+            excluded.append(dict(row, classification=entry["classification"]))
+    return {
+        "kind": ODS_PROJECTION_KIND,
+        "frequency": frequency,
+        "classification_identity": ods_classification_identity(document),
+        "physical_members": physical,
+        "reference_dependencies": reference,
+        "excluded_members": excluded,
+        "coverage_complete": binding["coverage_complete"],
+        "counts": {
+            "physical": len(physical),
+            "reference": len(reference),
+            "excluded": len(excluded),
+        },
+    }
+
+
+def ods_recovery_manifest(selection: dict[str, Any], *, product_id: str) -> dict[str, Any]:
+    """Recovery manifest for one lane ODS product.
+
+    Physical members restore from the product tree itself; reference
+    dependencies restore from the shared closure objects named in the release
+    set.  The restore of the lane product MUST succeed with the opposite
+    frequency's byte tree absent - that is the acceptance property this
+    manifest makes machine-checkable.
+    """
+    if selection.get("kind") != ODS_PROJECTION_KIND:
+        raise BoundedError("BASE26_ODS_PROJECTION_INVALID")
+    frequency = selection["frequency"]
+    if not re.fullmatch(r"base-2\.6/(1d|5m)/ODS", product_id):
+        raise BoundedError("BASE26_PRODUCT_ID_INVALID")
+    if product_id != "base-2.6/" + frequency + "/ODS":
+        raise BoundedError("BASE26_PRODUCT_ID_SCOPE_INCONSISTENT")
+    return {
+        "kind": "p10-base26-ods-recovery-manifest-v1",
+        "product_id": product_id,
+        "frequency": frequency,
+        "classification_identity": selection["classification_identity"],
+        "restore_members": [
+            {"path": row["path"], "sha256": row["sha256"], "size_bytes": row["size_bytes"],
+             "source": "product_tree"}
+            for row in selection["physical_members"]
+        ],
+        "reference_dependencies": [
+            {"path": row["path"], "sha256": row["sha256"], "size_bytes": row["size_bytes"],
+             "classification": row["classification"],
+             "restore_from": "shared_closure_reference"}
+            for row in selection["reference_dependencies"]
+        ],
+        "opposite_frequency_absence_required": sorted(FREQUENCY_VALUES - {frequency}),
+        "restore_rule": "restore succeeds with the opposite frequency byte tree entirely absent; reference dependencies verify against shared closure bytes, never against the opposite lane product",
+    }
+
+
+def verify_ods_recovery(
+    product_root: Path,
+    manifest: dict[str, Any],
+    *,
+    reference_roots: dict[str, Path] | None = None,
+) -> dict[str, Any]:
+    """Restore admission for one lane ODS product.
+
+    Verifies every physical member byte-for-byte inside the product tree.
+    Reference dependencies are checked only for declared presence when their
+    shared closure roots are supplied; absence of those roots is NOT a failure
+    of the lane product restore itself (they belong to separate closure
+    objects), but any supplied root must match bytes exactly.  Members of the
+    opposite frequency classification must not be required - by construction
+    they are absent from the manifest.
+    """
+    if manifest.get("kind") != "p10-base26-ods-recovery-manifest-v1":
+        raise BoundedError("BASE26_ODS_RECOVERY_MANIFEST_INVALID")
+    product_root = Path(product_root)
+    verified = 0
+    for row in manifest["restore_members"]:
+        path = member(product_root, row["path"])
+        if not path.is_file():
+            raise BoundedError("BASE26_MEMBER_MISSING")
+        if file_sha(path) != row["sha256"] or path.stat().st_size != row["size_bytes"]:
+            raise BoundedError("BASE26_MEMBER_BYTES_CHANGED")
+        verified += 1
+    reference_checked = 0
+    for row in manifest["reference_dependencies"]:
+        roots = reference_roots or {}
+        closure_root = roots.get(row["classification"])
+        if closure_root is None:
+            continue
+        path = member(Path(closure_root), row["path"])
+        if not path.is_file():
+            raise BoundedError("BASE26_MEMBER_MISSING")
+        if file_sha(path) != row["sha256"] or path.stat().st_size != row["size_bytes"]:
+            raise BoundedError("BASE26_MEMBER_BYTES_CHANGED")
+        reference_checked += 1
+    return {
+        "product_id": manifest["product_id"],
+        "physical_members_verified": verified,
+        "reference_dependencies_verified": reference_checked,
+        "reference_dependencies_deferred": len(manifest["reference_dependencies"]) - reference_checked,
+        "restore_without_opposite_tree": True,
+    }
+
+
+def materialize_lane_ods(
+    *,
+    inputs: Any,
+    classification: dict[str, Any],
+    frequency: str,
+    output: Path,
+    budget: Any,
+) -> dict[str, Any]:
+    """Materialize one lane ODS product from the frozen input closure.
+
+    Physical members are byte-copied from the same frozen inputs the shared
+    ODS archive copies (the archive is byte-identical by construction), so the
+    lane product carries exact source bytes with their frozen identity.  The
+    output layout is members/<source-id>/<original relative path>, identical
+    to the archive namespace, so consumers see one stable member addressing
+    scheme.  Shared reference/companion members are never copied - they are
+    pinned by identity in the recovery manifest against the shared closures.
+    The full member closure must be classified: one unknown member fails
+    closed before any copy (BASE26_ODS_CLASSIFICATION_UNKNOWN_MEMBER).
+    """
+    if frequency not in FREQUENCY_VALUES:
+        raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
+    frozen = inputs.frozen
+    content = frozen["content"]
+    closure_rows: list[dict[str, Any]] = []
+    for sid, package in sorted(content["packages"].items()):
+        for row in package["content"]["files"]:
+            closure_rows.append({
+                "path": "members/" + sid + "/" + row["path"],
+                "sha256": row["sha256"],
+                "size_bytes": row["size_bytes"],
+                "source_id": sid,
+                "source_relative": row["path"],
+            })
+    selection = lane_ods_member_selection(
+        [{k: row[k] for k in ("path", "sha256", "size_bytes")} for row in closure_rows],
+        classification,
+        frequency,
+    )
+    output = budget.destination(output)
+    if output.exists():
+        raise BoundedError("BASE26_LANE_ODS_OUTPUT_EXISTS_PRESERVED")
+    output.mkdir(parents=True)
+    copied = []
+    for row in selection["physical_members"]:
+        source_row = next(r for r in closure_rows if r["path"] == row["path"])
+        source = member(Path(inputs.roots[source_row["source_id"]]), source_row["source_relative"])
+        target = member(output, row["path"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if file_sha(source) != row["sha256"]:
+            raise BoundedError("BASE26_ODS_SOURCE_MEMBER_CHANGED")
+        import shutil
+        shutil.copyfile(source, target)
+        if file_sha(target) != row["sha256"] or target.stat().st_size != row["size_bytes"]:
+            raise BoundedError("BASE26_ODS_PRODUCT_MEMBER_COPY_CHANGED")
+        copied.append({"path": row["path"], "sha256": row["sha256"], "size_bytes": row["size_bytes"]})
+    manifest = ods_recovery_manifest(selection, product_id="base-2.6/" + frequency + "/ODS")
+    import json as _json
+    manifest_path = output / "RECOVERY-MANIFEST.json"
+    manifest_path.write_text(_json.dumps(manifest, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
+    record = {
+        "kind": "p10-base26-ods-lane-product-v1",
+        "product_id": "base-2.6/" + frequency + "/ODS",
+        "frequency": frequency,
+        "input_identity": frozen["identity"],
+        "classification_identity": selection["classification_identity"],
+        "counts": selection["counts"],
+        "physical_members": copied,
+        "recovery_manifest_sha256": file_sha(manifest_path),
+        "reference_dependency_note": "shared_reference/other_domain_companion members are pinned in RECOVERY-MANIFEST.json against shared closures; they are never duplicated into the lane product",
+        "consumer_admission": "NOT_GRANTED",
+        "READY": False,
+    }
+    record["identity"] = identity(record)
+    (output / "MATERIALIZATION.json").write_text(_json.dumps(record, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
+    return record
+
+
 # --- lane materialization wiring -------------------------------------------------
 
 

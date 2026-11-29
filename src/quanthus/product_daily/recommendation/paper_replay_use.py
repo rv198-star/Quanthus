@@ -155,6 +155,7 @@ def load_use_receipt(
     expected_consumer: Mapping[str, Any] | None = None,
     expected_execution: Mapping[str, Any] | None = None,
     expected_scope: Mapping[str, Any] | None = None,
+    receipt_id: str = RECEIPT_ID,
 ) -> ReplayUseReceipt:
     """Strict-validate and return a ReplayUseReceipt; raise on any breach.
 
@@ -162,12 +163,17 @@ def load_use_receipt(
     run; a non-None expected value must equal the receipt's value exactly.
     Activation is refused unless the caller supplies the complete expected pin
     set for ALL binding blocks AND each one matches.
+
+    receipt_id defaults to the october receipt id - existing callers are
+    byte-identical.  A caller loading another versioned receipt (the november
+    entry) passes its own caller-declared expected id explicitly; the strict
+    comparison itself never weakens.
     """
     doc = _obj(raw, "use_receipt")
     if doc.get("schema_version") != USE_RECEIPT_SCHEMA:
         _fail("use_receipt_schema_mismatch", f"schema_version must be {USE_RECEIPT_SCHEMA}")
-    if doc.get("receipt_id") != RECEIPT_ID:
-        _fail("use_receipt_id_mismatch", f"receipt_id must be {RECEIPT_ID}")
+    if doc.get("receipt_id") != receipt_id:
+        _fail("use_receipt_id_mismatch", f"receipt_id must be {receipt_id}")
     if doc.get("adoption_state") != ADOPTED:
         _fail(
             "use_receipt_not_adopted",
@@ -274,6 +280,7 @@ def activate_use_receipt(
     expected_execution: Mapping[str, Any],
     expected_scope: Mapping[str, Any],
     expected_replay_run: Mapping[str, Any],
+    receipt_id: str = RECEIPT_ID,
 ) -> ReplayUseReceipt:
     """Activation entry: every expected binding block is required and verified.
 
@@ -315,6 +322,7 @@ def activate_use_receipt(
         expected_consumer=expected_consumer,
         expected_execution=expected_execution,
         expected_scope=expected_scope,
+        receipt_id=receipt_id,
     )
     run_binding = receipt.raw["replay_run"]
     for key, expected in expected_replay_run.items():

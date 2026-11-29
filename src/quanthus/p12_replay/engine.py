@@ -138,6 +138,20 @@ class ReplayEngine:
     history_reader: Any = None
     # Injectable per-T account projection: called once per materialized day as
     # account_projection(day) -> (holdings_rows, pending_rows) for the #749
+    # #724 november execution binding (round november-replay-prep-succ6-r1):
+    # a declared per-security native limit-rule source, called as
+    # provider(security_code, day) -> {"limit_ratio": x, "reference_price": y|None}
+    # or None.  When a provider value is present it wins: the native limit
+    # ratio replaces the default and the native reference price replaces the
+    # bar-derived previous close.  The default Decimal("0.10") amplitude is
+    # the documented synthetic-only legacy behavior - never admissible on
+    # evidenced real security-days.
+    limit_rule_provider: Any = None
+    # Strict mode for real-history replay: a missing provider or an
+    # unevidenced value refuses the fill fail-closed with the typed
+    # LIMIT_RULE_UNAVAILABLE reason instead of silently using the default.
+    # Off by default so the synthetic lineages keep their pinned behavior.
+    limit_rule_required: bool = False
     # reader's universe build (held+alert merge).  The replay ledger's own
     # projection is the source; absent a supplier the reader sees empty
     # tuples.  Kept separate from run_daily's own account_facts read.
@@ -509,6 +523,41 @@ class ReplayEngine:
                 else {}
             ),
         )
+
+    def _limit_rule(self, code: str, fill_day) -> dict:
+        """Resolve the effective limit rule for one security-day.
+
+        Returns {"ratio": Decimal|None, "reference": Decimal|None,
+        "reference_overridden": bool, "source": str, "unavailable": bool}.
+        A declared provider value wins over both the default ratio and the
+        bar-derived reference.  Strict mode treats any unevidenced input as
+        unavailable - the fill path then refuses fail-closed, never falling
+        back to the default amplitude.
+        """
+        out = {
+            "ratio": None, "reference": None, "reference_overridden": False,
+            "source": "default-0.10-legacy-synthetic", "unavailable": False,
+        }
+        provider = self.limit_rule_provider
+        value = None
+        if callable(provider):
+            try:
+                value = provider(code, fill_day)
+            except Exception:  # noqa: BLE001 - provider defects are unevidenced input
+                value = None
+        if value is not None:
+            ratio = value.get("limit_ratio") if isinstance(value, dict) else None
+            reference = value.get("reference_price") if isinstance(value, dict) else None
+            if ratio is not None:
+                out["ratio"] = Decimal(str(ratio))
+                out["source"] = "provider-native"
+            if reference is not None:
+                out["reference"] = Decimal(str(reference))
+                out["reference_overridden"] = True
+        if self.limit_rule_required:
+            if not callable(provider) or out["ratio"] is None:
+                out["unavailable"] = True
+        return out
 
     def _previous_close(self, fill_day, code: str) -> Decimal | None:
         """The prior session's close for the one-way-board amplitude test.
@@ -1205,11 +1254,37 @@ class ReplayEngine:
                 # with the day-touch assumption flagged, a one-way board
                 # is unfillable fail-closed.
                 from quanthus.p12_replay.replay_quotes import match_limit_v4
+
+                rule = self._limit_rule(code, fill_day)
+                if rule["unavailable"]:
+                    outcome = {
+                        "plan_id": plan_id,
+                        "status": "not_marketable",
+                        "reason": "LIMIT_RULE_UNAVAILABLE",
+                        "detail": (
+                            "strict execution binding requires a declared native"
+                            " limit ratio for this security-day; the default"
+                            " amplitude is synthetic-only and never substituted"
+                        ),
+                        "fill_day": fill_day.isoformat(),
+                    }
+                    self._log("confirm", market_date=fill_day.isoformat(),
+                              plan_id=plan_id, outcome=outcome)
+                    return _ret(outcome)
+                previous_close = (
+                    rule["reference"]
+                    if rule["reference_overridden"]
+                    else self._previous_close(fill_day, code)
+                )
+                match_kwargs = {}
+                if rule["ratio"] is not None:
+                    match_kwargs["limit_ratio"] = rule["ratio"]
                 match = match_limit_v4(
                     side,
                     Decimal(str(plan["price_cap"])),
                     bar,
-                    self._previous_close(fill_day, code),
+                    previous_close,
+                    **match_kwargs,
                 )
                 fill_price = match.fill_price
                 if fill_price is None:
@@ -1375,11 +1450,36 @@ class ReplayEngine:
         # board unfillable fail-closed.
         from quanthus.p12_replay.replay_quotes import match_limit_v4
 
+        rule = self._limit_rule(code, fill_day)
+        if rule["unavailable"]:
+            outcome = {
+                "plan_id": plan_id,
+                "status": "not_marketable",
+                "reason": "LIMIT_RULE_UNAVAILABLE",
+                "detail": (
+                    "strict execution binding requires a declared native"
+                    " limit ratio for this security-day; the default"
+                    " amplitude is synthetic-only and never substituted"
+                ),
+                "fill_day": fill_day.isoformat(),
+            }
+            self._log("confirm", market_date=fill_day.isoformat(),
+                      plan_id=plan_id, outcome=outcome)
+            return _ret(outcome)
+        previous_close = (
+            rule["reference"]
+            if rule["reference_overridden"]
+            else self._previous_close(fill_day, code)
+        )
+        match_kwargs = {}
+        if rule["ratio"] is not None:
+            match_kwargs["limit_ratio"] = rule["ratio"]
         match = match_limit_v4(
             side,
             Decimal(str(plan["price_cap"])),
             bar,
-            self._previous_close(fill_day, code),
+            previous_close,
+            **match_kwargs,
         )
         fill_price = match.fill_price
         if fill_price is None:

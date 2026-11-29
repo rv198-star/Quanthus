@@ -1725,6 +1725,39 @@ def build_signed_action_authority(
             "venue_id": e["venue_id"] if e.get("venue_id") is not None else venue_id,
             "stock_code": stock_code,
         }
+        # Round oct09-pubdate-compat-dev1-succ6-r1 (seam check 68ca1dd5,
+        # verdict consumer-layer drop): the publication-day fields the signed
+        # batch declares are part of the evidence row - the consumer reads
+        # them for known_at, but the constructor used to drop every one of
+        # them here.  Pure additive verbatim carry: present keys are copied
+        # as-is (never parsed, never inferred, minute-precision null stays
+        # null), absent keys are never invented.  disclosure_date_label and
+        # business_date_label are the P10 batch wire names for the same
+        # day-level publication fact the canonical binding members carry as
+        # source_publication_date - they are additionally normalized into
+        # the consumer slot source_publication_date ONLY when the row does
+        # not already carry source_publication_date or announce_date
+        # themselves (explicit priority keys win; the normalized value is
+        # still the verbatim original, never re-derived).
+        for _pub_key in (
+            "source_publication_date",
+            "announce_date",
+            "disclosure_date_label",
+            "business_date_label",
+            "original_clocks",
+        ):
+            if _pub_key in e:
+                row[_pub_key] = e[_pub_key]
+        if (
+            "source_publication_date" not in row
+            and "announce_date" not in row
+        ):
+            for _cand_key in ("disclosure_date_label", "business_date_label"):
+                _cand_val = e.get(_cand_key)
+                if isinstance(_cand_val, str) and _cand_val:
+                    row["source_publication_date"] = _cand_val
+                    row["_source_publication_date_normalized_from"] = _cand_key
+                    break
         cat_rows[reg_row] = row
         ex_iso = row["ex_date"]
         if returns_state == "verified_event" and ex_iso in effective_dates:

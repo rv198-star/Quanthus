@@ -5,19 +5,31 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from quanthus.decision_api import DecisionError, ReplayBackend, dialect_parser, request_digest
 
-from .contracts import AnchorBar, AnchorSession, SourceClock, TimedMetric, canonical, digest
-from .dag import _cluster_ids
-from .decisions import PublicCase, _opinion, batch_request
+from .contracts import (
+    AnchorBar,
+    AnchorSession,
+    NewsItem,
+    SourceClock,
+    TimedMetric,
+    canonical,
+    digest,
+)
+from .dag import _cluster_ids, _event, _NewsCase, _wants_review
+from .decisions import DecisionLane, PublicCase, _opinion, batch_request
 from .trees import (
     EventFinding,
+    Fingerprint,
+    Gauge,
     Policy,
     clean_public_text,
     external_gauge,
@@ -45,21 +57,27 @@ C01_EXACT = {
     ("anonymized", "d01"): "7f3e063bf4a9a34f56cec5c48f0aaa5df26558e8a104e6dc03021241ac244fd4",
     ("anonymized", "d02"): "abebad49dd47e26e3bd787bfa21b6bec60bfc2ab77239b2d2053736490b284dd",
 }
+JsonRow = dict[str, Any]
+SourceKey = tuple[str, str, str | None]
+VisibleRow = tuple[datetime, JsonRow, str]
+EvidenceRow = tuple[datetime, JsonRow, str, JsonRow]
+PendingNews = tuple[_NewsCase, JsonRow]
+
 BASE_FIELDS = ("id", "revision", "source_id", "url", "precision", "published_at", "received_at")
 
 
-def sha256_text(text):
+def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _clock(value):
+def _clock(value: str) -> datetime:
     parsed = datetime.fromisoformat(value)
     if parsed.utcoffset() is None:
         raise ValueError("CLOCK_WITHOUT_ZONE")
     return parsed
 
 
-def _public_time(row):
+def _public_time(row: JsonRow) -> datetime:
     if row["precision"] == "DATE":
         return datetime.combine(
             date.fromisoformat(row["published_at"]) + timedelta(days=1), time(), BJT
@@ -69,33 +87,38 @@ def _public_time(row):
     return _clock(row["published_at"])
 
 
-def _visible(row, mode):
+def _visible(row: JsonRow, mode: str) -> datetime:
     public = _public_time(row)
     if mode == PUBLIC:
         return public
     if not row["received_at"]:
         raise ValueError("ACTUAL_RECEIPT_UNAVAILABLE")
     received = _clock(row["received_at"])
-    if received < public:
+    if row["precision"] == "EXACT" and received < public:
         raise ValueError("RECEIPT_BEFORE_PUBLIC_BOUND")
     return received
 
 
-def _load_sources(package, mode):
-    accepted, rejected = [], []
-    seen = set()
+def _load_sources(package: JsonRow, mode: str) -> tuple[list[VisibleRow], list[JsonRow]]:
+    accepted: list[VisibleRow] = []
+    rejected: list[JsonRow] = []
     purpose = "stage1_public_text_or_market" if mode == PUBLIC else "stage1_actual_shadow"
     for row in package["records"]:
+        if not isinstance(row, dict):
+            rejected.append({"id": None, "reason": "SOURCE_ROW_MALFORMED"})
+            continue
         try:
             for key in BASE_FIELDS:
                 row[key]
             if row["kind"] not in {"news", "disclosure", "suspension", "market", "schedule"}:
                 raise ValueError("UNSUPPORTED_INPUT_KIND")
-            if purpose not in row["uses"]:
+            if not isinstance(row["uses"], (list, tuple)) or purpose not in row["uses"]:
                 raise ValueError("USE_NOT_ADMITTED")
             if urlsplit(row["url"]).scheme != "https" or not urlsplit(row["url"]).netloc:
                 raise ValueError("PUBLIC_SOURCE_UNBOUND")
-            if not all(row[k] for k in ("id", "source_id", "revision")):
+            if not all(
+                isinstance(row[k], str) and row[k].strip() for k in ("id", "source_id", "revision")
+            ):
                 raise ValueError("SOURCE_IDENTITY_UNBOUND")
             if any(
                 not isinstance(row[field], str) or not row[field].strip()
@@ -109,6 +132,16 @@ def _load_sources(package, mode):
                 or row["kind"] != "news"
             ):
                 raise ValueError("UNAPPROVED_EXACT_TEXT_TRACK")
+            if "topics" in row and (
+                not isinstance(row["topics"], (list, tuple))
+                or not all(isinstance(topic, str) for topic in row["topics"])
+            ):
+                raise ValueError("TOPIC_METADATA_MALFORMED")
+            if "market" in row and not isinstance(row["market"], dict):
+                raise ValueError("MARKET_METADATA_MALFORMED")
+            order = row.get("revision_order")
+            if order is not None and (type(order) is not int or order < 0):
+                raise ValueError("INVALID_REVISION_ORDER")
             content = row["content"]
             if row.get("track") and C01_EXACT[row["track"], row["id"]] != row["content_sha256"]:
                 raise ValueError("C01_APPROVED_SHA256_MISMATCH")
@@ -122,19 +155,13 @@ def _load_sources(package, mode):
             ):
                 raise ValueError("SOURCE_EVIDENCE_UNBOUND")
             visible = _visible(row, mode)
-            key = (row["source_id"], row["id"], row["revision"], row.get("track"))
-            if key in seen:
-                raise ValueError("DUPLICATE_SOURCE_VERSION")
-            seen.add(key)
             accepted.append((visible, row, GRADES[row["grade"]]))
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             rejected.append({"id": row.get("id"), "reason": str(error)})
-    return sorted(
-        accepted, key=lambda item: (item[0], item[1]["id"], item[1].get("track", ""))
-    ), rejected
+    return sorted(accepted, key=lambda item: (item[0], digest(item[1]))), rejected
 
 
-def _evidence(row, grade, mode, visible):
+def _evidence(row: JsonRow, grade: str, mode: str, visible: datetime) -> JsonRow:
     return {
         "id": row["id"],
         "kind": row["kind"],
@@ -155,55 +182,213 @@ def _evidence(row, grade, mode, visible):
     }
 
 
-def _news(row, known, policy, replay, model, fingerprints, visible):
+# Restrict background-only routing to articles with a market move or an outlook.
+# A reported policy, regulatory or operating action in the body overrides that filter.
+_OUTLOOK = re.compile(r"后市|超卖|超买|反弹幅度|买入机会|短期可关注|看涨|看跌|走势展望")
+_PRICE_MOVE = re.compile(
+    r"[涨跌]幅|(?:上涨|下跌|涨超|跌超|暴跌|暴涨|涨|跌).{0,4}\d+(?:\.\d+)?\s*[%％]"
+)
+_ACTION = re.compile(
+    r"发布.{0,4}(?:公告|通知|报告|规则)|发布《|批准|撤回|放弃.{0,30}(?:规则|方案|计划)|"
+    r"(?:集中|集体|联合)约谈|实施.{0,12}(?:新规|停产|禁令)|"
+    r"(?:宣布|公布).{0,18}(?:收购|减产|停产|指引|新规|制裁|限制|召回|税率)|"
+    r"申请.{0,16}(?:许可|破产)|正式签署|提起诉讼|启动.{0,10}(?:调查|召回)"
+)
+_CLAUSES = re.compile(r"[，,。！？；;\n]+")
+
+
+def _news_text(row: JsonRow) -> tuple[str, bool]:
+    text = row["content"]
+    title = row["title"]
+    factual = any(
+        _ACTION.search(clause) and not _OUTLOOK.search(clause) for clause in _CLAUSES.split(text)
+    )
+    background = not factual and (
+        _OUTLOOK.search(title)
+        or _PRICE_MOVE.search(title)
+        or (not clean_public_text(text) and _PRICE_MOVE.search(text))
+    )
+    # Keep a reported action in a mixed story. Drop the price clause before cleaning.
+    text = re.sub(r"^【[^】]+】", "", text)
+    if factual and _PRICE_MOVE.search(text):
+        text = " ".join(clause for clause in _CLAUSES.split(text) if not _PRICE_MOVE.search(clause))
+    return clean_public_text(text), bool(background)
+
+
+def _news(
+    row: JsonRow,
+    known: tuple[str, ...],
+    policy: Policy,
+    replay: ReplayBackend | None,
+    model: str,
+    fingerprints: list[Fingerprint],
+    visible: datetime,
+) -> tuple[JsonRow, _NewsCase | None]:
     original = row.get("track") in {"raw", "anonymized"}
-    text = (
-        row["content"] if original else clean_public_text(row["content"])[: policy.max_text_chars]
-    )
-    topics = tuple(
-        sorted(
-            set(_cluster_ids(row["content"] + " " + row["title"], policy))
-            | set(row.get("topics", ()))
-        )
-    )
+    topics: tuple[str, ...]
     if original:
-        topics = ("macro",)
+        text, topics = row["content"], ("macro",)
+    else:
+        text, background = _news_text(row)
+        if background or not text:
+            return {"status": "MARKET_BACKGROUND", "topics": ()}, None
+        topics = tuple(
+            sorted(
+                set(_cluster_ids(text + " " + row["title"], policy))
+                | {topic for topic in row.get("topics", ()) if topic in policy.clusters}
+            )
+        )
+    text = text if original else text[: policy.max_text_chars]
     clock = SourceClock(row["source_id"], row["revision"], visible, visible)
-    fp = fingerprint(row.get("track") or "news", row["id"], "", text, clock)
+    identity = row["source_id"] + ":" + row["id"] + ":" + row["revision"]
+    fp = fingerprint(row.get("track") or "news", identity, "", text, clock)
     if not original and is_duplicate(fp, fingerprints, policy):
-        return {"status": "DUPLICATE", "topics": topics}
+        return {"status": "DUPLICATE", "topics": topics}, None
     fingerprints.append(fp)
-    topics = tuple(topic for topic in topics if topic in policy.clusters)
     if not topics:
-        return {"status": "NO_EVENT_SHORT_CIRCUIT", "topics": topics}
-    request = batch_request(
-        model,
-        (
-            PublicCase(
-                "news",
-                text,
-                topics,
-                known_material=None if original else known,
-            ),
-        ),
-    )
-    out = {
+        return {"status": "NO_EVENT_SHORT_CIRCUIT", "topics": topics}, None
+    payload = PublicCase("news", text, topics, known_material=None if original else known)
+    request = batch_request(model, (payload,))
+    out: JsonRow = {
         "topics": topics,
         "request_sha256": request_digest(request),
-        "status": "MODEL_PENDING_756" if replay is None else "MODEL_REPLAY_UNAVAILABLE",
+        "status": "MODEL_PENDING_756",
     }
+    if not original:
+        return out, _NewsCase(NewsItem(row["id"], row["title"], text, clock, row["url"]), payload)
     if replay is not None:
+        out["status"] = "MODEL_REPLAY_UNAVAILABLE"
         try:
             opinion = _opinion(replay.decide(request), request, 0, "news")
         except (DecisionError, ValueError, TypeError, ArithmeticError) as error:
             out["reason"] = type(error).__name__
-            return out
-        out.update(status="REPLAYED_EXACT_REQUEST", opinion=json.loads(canonical(opinion)))
-    return out
+        else:
+            out.update(status="REPLAYED_EXACT_REQUEST", opinion=json.loads(canonical(opinion)))
+    return out, None
 
 
-def _market(visible_rows, cutoff, policy):
-    metrics, observations, bars, sessions = [], [], [], []
+def _run_news_batch(
+    pending: list[PendingNews],
+    lane: DecisionLane,
+    policy: Policy,
+    day: date,
+    night: bool,
+    deadline: float | None,
+    exterior: Gauge,
+) -> None:
+    if not pending:
+        return
+    primary = lane.classify(
+        tuple(case.payload for case, _ in pending),
+        policy,
+        day,
+        night=night,
+        window_deadline=deadline,
+    )
+    review_slots = [
+        index
+        for index, ((case, _), hit) in enumerate(zip(pending, primary, strict=True))
+        if hit.opinion is not None and _wants_review(case, hit.opinion, policy, exterior)
+    ]
+    review = (
+        lane.classify(
+            tuple(pending[i][0].payload for i in review_slots),
+            policy,
+            day,
+            review=True,
+            night=night,
+            window_deadline=deadline,
+        )
+        if review_slots
+        else ()
+    )
+    reviews = dict(zip(review_slots, review, strict=True))
+    for index, ((case, card), result) in enumerate(zip(pending, primary, strict=True)):
+        card.pop("request_sha256", None)
+        if result.opinion is None:
+            card["status"] = result.reason
+            continue
+        event = _event(case, result, reviews.get(index), policy, exterior)
+        card.update(
+            status="REPLAYED_EXACT_REQUEST" if lane.replay is not None else event.status,
+            opinion=json.loads(canonical(result.opinion)),
+            event_status=event.status,
+            event_direction=event.direction,
+            decision_digests=event.decision_digests,
+        )
+
+
+def _revision_rank(incoming: JsonRow, current: JsonRow, orders: dict[str, int]) -> int | None:
+    # Explicit source order wins. A late receipt alone does not turn old public
+    # content into a newer revision in this read-only projection.
+    new, old = (orders.get(row["revision"]) for row in (incoming, current))
+    if new is not None and old is not None:
+        return None if new == old else (1 if new > old else -1)
+    newer, older = _public_time(incoming), _public_time(current)
+    return None if newer == older else (1 if newer > older else -1)
+
+
+def _window_sources(
+    rows: list[VisibleRow],
+    cutoff: datetime,
+) -> tuple[list[VisibleRow], set[SourceKey]]:
+    """Choose the newest provable visible revision, with its first qualified receipt."""
+    groups: dict[SourceKey, list[VisibleRow]] = {}
+    for visible, row, grade in rows:
+        if visible > cutoff:
+            break
+        key = (row["source_id"], row["id"], row.get("track"))
+        groups.setdefault(key, []).append((visible, row, grade))
+    qualified: list[VisibleRow] = []
+    conflicts: set[SourceKey] = set()
+    for key, versions in groups.items():
+        seen: dict[str, VisibleRow] = {}
+        orders: dict[str, int] = {}
+        for visible, row, grade in versions:
+            revision = row["revision"]
+            order = row.get("revision_order")
+            if type(order) is int and orders.setdefault(revision, order) != order:
+                conflicts.add(key)
+            previous = seen.get(revision)
+            if previous is None:
+                seen[revision] = (visible, row, grade)
+            elif any(
+                previous[1].get(k) != row.get(k)
+                for k in ("content_sha256", "published_at", "precision", "kind", "title", "grade")
+            ):
+                conflicts.add(key)
+        if key in conflicts:
+            continue
+        if len(seen) == 1:
+            qualified.extend(seen.values())
+            continue
+        selected = [
+            candidate
+            for revision, candidate in seen.items()
+            if all(
+                _revision_rank(candidate[1], other[1], orders) == 1
+                for other_revision, other in seen.items()
+                if other_revision != revision
+            )
+        ]
+        if len(selected) != 1:
+            conflicts.add(key)
+        else:
+            qualified.extend(selected)
+    return sorted(
+        qualified, key=lambda item: (item[0], item[1]["id"], item[1].get("track") or "")
+    ), conflicts
+
+
+def _market(
+    visible_rows: list[EvidenceRow],
+    cutoff: datetime,
+    policy: Policy,
+) -> tuple[Gauge, Gauge, list[JsonRow], list[AnchorBar], list[AnchorSession]]:
+    metrics: list[TimedMetric] = []
+    observations: list[JsonRow] = []
+    bars: list[AnchorBar] = []
+    sessions: list[AnchorSession] = []
     for visible, row, grade, evidence in visible_rows:
         if row["kind"] not in {"market", "schedule"}:
             continue
@@ -259,9 +444,6 @@ def _market(visible_rows, cutoff, policy):
                     TimedMetric(market["metric"], close, session_close, visible, row["source_id"])
                 )
             if market.get("previous_close_same_series") is True:
-                fields = [
-                    Decimal(market[k]) for k in ("open", "high", "low", "close", "previous_close")
-                ]
                 anchor = market["instrument"]
                 ratio = Decimal(market["volume_ratio"]) if "volume_ratio" in market else None
                 bars.append(
@@ -270,9 +452,13 @@ def _market(visible_rows, cutoff, policy):
                         session_open,
                         session_close,
                         visible,
-                        *fields,
-                        row["source_id"],
-                        ratio,
+                        open=Decimal(market["open"]),
+                        high=Decimal(market["high"]),
+                        low=Decimal(market["low"]),
+                        close=close,
+                        previous_close=Decimal(market["previous_close"]),
+                        source_id=row["source_id"],
+                        volume_ratio=ratio,
                     )
                 )
         except (KeyError, TypeError, ArithmeticError, ValueError) as error:
@@ -288,7 +474,16 @@ def _market(visible_rows, cutoff, policy):
     )
 
 
-def run(package, policy, mode, *, model="pending-756", replay=None):
+def run(
+    package: JsonRow,
+    policy: Policy,
+    mode: str,
+    *,
+    model: str = "pending-756",
+    replay: ReplayBackend | None = None,
+    lane: DecisionLane | None = None,
+    window_deadline: float | None = None,
+) -> JsonRow:
     if (
         package["schema"] != SCHEMA
         or not package.get("input_version")
@@ -308,22 +503,35 @@ def run(package, policy, mode, *, model="pending-756", replay=None):
     ]
     if package.get("target_session_close") is True:
         windows.append(("TRG-1", datetime.combine(target, time(22, 30), BJT)))
+    if replay is not None and lane is not None:
+        raise ValueError("DECISION_MODE_AMBIGUOUS")
+    if replay is not None:
+        lane = DecisionLane(model, model + "-review", replay=replay)
+    if lane is not None:
+        model = lane.primary
     rows, rejected = _load_sources(package, mode)
-    stages, processed, fingerprints, news = [], set(), [], []
+    stages: list[JsonRow] = []
+    processed: set[tuple[str, str, str, str | None]] = set()
+    fingerprints: list[Fingerprint] = []
+    news: list[tuple[datetime, JsonRow, str, JsonRow]] = []
+    disclosure_rows = [entry for entry in rows if entry[1]["kind"] in {"disclosure", "suspension"}]
     for trigger, cutoff in windows:
         preopen = trigger == "TRG-3"
+        window_rows, conflicts = _window_sources(disclosure_rows if preopen else rows, cutoff)
+        active_versions = {
+            (row["source_id"], row["id"], row.get("track")): row["revision"]
+            for _, row, _ in window_rows
+        }
         visible_rows = [
             (time_seen, row, grade, _evidence(row, grade, mode, time_seen))
-            for time_seen, row, grade in rows
-            if time_seen <= cutoff
+            for time_seen, row, grade in window_rows
         ]
-        cards = []
+        cards: list[JsonRow] = []
+        pending: list[PendingNews] = []
         for visible, row, grade, evidence in visible_rows:
             identity = (row["source_id"], row["id"], row["revision"], row.get("track"))
             kind = row["kind"]
             if identity in processed or kind in {"market", "schedule"}:
-                continue
-            if preopen and kind not in {"disclosure", "suspension"}:
                 continue
             hard = kind == "disclosure" and statutory_hazard(row["title"], row["content"])
             if preopen and (grade == "LOW" or not (hard or kind == "suspension")):
@@ -334,17 +542,29 @@ def run(package, policy, mode, *, model="pending-756", replay=None):
                 card["status"] = "UNCONFIRMED_LEAD"
             elif kind == "news":
                 known = tuple(
-                    clean_public_text(old["content"])[: policy.max_text_chars]
-                    for old_visible, old, _, _ in news
+                    _news_text(old)[0][: policy.max_text_chars]
+                    for old_visible, old, _, old_card in news
                     if old.get("event")
                     and old.get("event") == row.get("event")
                     and not old.get("track")
+                    and old_card["status"] not in {"DUPLICATE", "MARKET_BACKGROUND"}
                     and (old["id"], old["revision"]) != (row["id"], row["revision"])
                     and old_visible < visible
                 )
-                result = _news(row, known, policy, replay, model, fingerprints, visible)
+                result, candidate = _news(row, known, policy, replay, model, fingerprints, visible)
                 card.update(result, branch="Tree-2")
-                news.append((visible, row, grade, result))
+                news.append((visible, row, grade, card))
+                if candidate is not None and lane is not None:
+                    if lane.online is not None and (
+                        mode != ACTUAL
+                        or package.get("use") == "RAW_TRIAL_ONLY"
+                        or "stage1_model_transport" not in row["uses"]
+                    ):
+                        card["status"] = "MODEL_TRANSPORT_NOT_ADMITTED"
+                    elif lane.online is not None and window_deadline is None:
+                        card["status"] = "MODEL_WINDOW_DEADLINE_MISSING"
+                    else:
+                        pending.append((candidate, card))
             else:
                 card.update(
                     branch="Tree-4",
@@ -359,22 +579,44 @@ def run(package, policy, mode, *, model="pending-756", replay=None):
                     runup="RUNUP_UNAVAILABLE",
                     gray_zone="LOCAL_ONLY" if preopen or hard else "MODEL_PENDING_756",
                 )
-            card["public_excerpt"] = row["content"]
+            if package.get("use") != "RAW_TRIAL_ONLY":
+                card["public_excerpt"] = row["content"]
             cards.append(card)
         parent = stages[-1] if stages and trigger != "TRG-1" else None
-        stage = {
+        stage: JsonRow = {
             "trigger": trigger,
             "cutoff": cutoff.isoformat(),
             "parent_sha256": parent["sha256"] if parent else None,
             "cards": cards,
             "account_path": "NOT_EVALUATED_REQUIRES_FORMAL_BATCH",
-            "network_calls": 0,
-            "coverage": "PARTIAL_COVERAGE" if visible_rows else "NOT_EVALUATED",
+            "network_calls": 0 if preopen or lane is None or lane.online is None else None,
+            "version_conflicts": [
+                {"source_id": src, "id": item, "track": track}
+                for src, item, track in sorted(conflicts, key=str)
+            ],
+            "coverage": (
+                "PARTIAL_COVERAGE"
+                if visible_rows
+                or conflicts
+                or (preopen and parent and parent["coverage"] != "NOT_EVALUATED")
+                else "NOT_EVALUATED"
+            ),
         }
         if preopen:
+            assert parent is not None
             stage["market"] = {"carried_from": parent["sha256"], "status": "INHERITED_NO_RECHECK"}
         else:
             ext, internal, obs, bars, sessions = _market(visible_rows, cutoff, policy)
+            if pending and lane is not None:
+                _run_news_batch(
+                    pending,
+                    lane,
+                    policy,
+                    signal,
+                    trigger == "TRG-2",
+                    window_deadline,
+                    ext,
+                )
             stage["market"] = {
                 "external": ext.state,
                 "internal": internal.state,
@@ -384,13 +626,19 @@ def run(package, policy, mode, *, model="pending-756", replay=None):
             }
             stage["price"] = []
             for visible, row, grade, result in news:
+                if (
+                    result["status"] in {"DUPLICATE", "MARKET_BACKGROUND"}
+                    or active_versions.get((row["source_id"], row["id"], row.get("track")))
+                    != row["revision"]
+                ):
+                    continue
                 for cluster in result["topics"]:
                     anchor = policy.clusters[cluster][0]
                     if not anchor:
                         continue
                     opinion = result.get("opinion")
                     status = "ANCHOR_UNAVAILABLE"
-                    if opinion and opinion["direction"] and bars:
+                    if opinion and result.get("event_status") == "ACCEPTED" and bars:
                         clock = SourceClock(
                             row["source_id"], row["revision"], _public_time(row), visible
                         )
@@ -405,7 +653,7 @@ def run(package, policy, mode, *, model="pending-756", replay=None):
                                 if Decimal(opinion["probability"]) >= policy.t("shock_min")
                                 and Decimal(opinion["confidence"]) >= policy.t("model_confidence")
                                 else "NOT_EVALUATED",
-                                opinion["direction"],
+                                result.get("event_direction"),
                             ),
                             cluster,
                             tuple(bars),
@@ -433,21 +681,35 @@ def run(package, policy, mode, *, model="pending-756", replay=None):
         "input_version": package["input_version"],
         "input_sha256": digest(package),
         "stages": stages,
-        "rejected": rejected,
+        "rejected": [*package.get("input_rejections", []), *rejected],
+        "use": package.get("use"),
         "input_gaps": package.get("input_gaps", []),
     }
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--input", type=Path)
+    source.add_argument("--p10-return", type=Path)
+    parser.add_argument("--p10-return-sha256")
+    parser.add_argument("--target-date")
     parser.add_argument("--policy", type=Path, default=Path("config/sentiment/dag.v2.6.json"))
     parser.add_argument("--mode", choices=(PUBLIC, ACTUAL), default=ACTUAL)
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--dialect", default="openai-ga")
     parser.add_argument("--model", default="pending-756")
     args = parser.parse_args()
-    package = json.loads(args.input.read_bytes())
+    if args.p10_return:
+        from .shadow_input import load_shadow
+
+        if not args.p10_return_sha256 or not args.target_date or args.mode != ACTUAL:
+            parser.error(
+                "P10 shadow needs an authorized return SHA256, target date and actual receipt mode"
+            )
+        package = load_shadow(args.p10_return, args.p10_return_sha256, args.target_date)
+    else:
+        package = json.loads(args.input.read_bytes())
     replay = ReplayBackend(args.replay, dialect_parser(args.dialect)) if args.replay else None
     result = run(package, Policy.load(args.policy), args.mode, model=args.model, replay=replay)
     print(json.dumps(json.loads(canonical(result)), ensure_ascii=False, indent=2))

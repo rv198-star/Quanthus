@@ -1,5 +1,5 @@
 {
-  "version": "2.6.0",
+  "version": "2.6.1",
   "overnight_clock": "08:00",
   "max_text_chars": 3500,
   "simhash_distance": 3,
@@ -21,11 +21,12 @@
     "anchor_volume_ratio": "1.2", "runup": "0.15", "amount_medium": "0.01", "amount_high": "0.05"
   },
   "clusters": {
-    "semiconductor": {"anchor": "SOX", "terms": ["半导体", "芯片", "semiconductor", "chip"]},
+    "semiconductor": {"anchor": "SOX", "terms": ["半导体", "芯片", "semiconductor", "chip", "英伟达", "nvidia", "h20"]},
     "gold": {"anchor": "GC", "terms": ["黄金", "gold"]},
     "copper": {"anchor": "HG", "terms": ["铜矿", "铜价", "copper"]},
-    "energy": {"anchor": "CL", "terms": ["原油", "opec", "crude oil"]},
+    "energy": {"anchor": "CL", "terms": ["原油", "opec", "crude oil", "炼油厂", "refinery"]},
     "lithium": {"anchor": "LC", "terms": ["碳酸锂", "lithium carbonate"]},
-    "macro": {"anchor": null, "terms": ["央行", "美联储", "关税", "federal reserve", "tariff"]}
+    "industry_policy": {"anchor": null, "terms": ["集中约谈", "集体约谈", "联合约谈"]},
+    "macro": {"anchor": null, "terms": ["央行", "美联储", "关税", "federal reserve", "tariff", "国债期货"]}
   }
 }

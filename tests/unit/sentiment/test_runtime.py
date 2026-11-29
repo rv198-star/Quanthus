@@ -119,3 +119,111 @@ def test_late_market_values_wait_for_market_window_and_do_not_form_price_shape()
     assert preopen["market"]["status"] == "INHERITED_NO_RECHECK"
     assert after_close["price"][0]["status"] == "ANCHOR_UNAVAILABLE"
     assert after_close["market"]["observations"][1]["direction"] == "UP"
+
+
+def test_date_only_actual_receipt_has_no_imputed_midnight_and_bad_neighbor_isolated():
+    notice = row("dated", "2026-03-22", received="2026-03-22T16:00:00+08:00", precision="DATE")
+    actual = run(package(notice, None), v26(), ACTUAL)
+    public = run(package(notice), v26(), PUBLIC)
+    assert actual["rejected"] == [{"id": None, "reason": "SOURCE_ROW_MALFORMED"}]
+    assert actual["stages"][1]["cards"][0]["visible_at"] == notice["received_at"]
+    assert public["stages"][1]["cards"][0]["visible_at"] == "2026-03-23T00:00:00+08:00"
+
+
+def test_resend_older_revision_and_conflict_do_not_make_false_preopen_delta():
+    first = row("d", "2026-03-23T07:00:00+08:00", received="2026-03-23T07:01:00+08:00")
+    resend = {**first, "received_at": "2026-03-23T08:30:00+08:00"}
+    old = {**resend, "revision": "older", "published_at": "2026-03-23T06:59:00+08:00"}
+    conflicting = {**resend, "revision": "different"}
+    for items in ((first, resend, old), (old, resend, first)):
+        _, main, preopen = run(package(*items), v26(), ACTUAL)["stages"]
+        assert main["cards"][0]["visible_at"] == first["received_at"]
+        assert preopen["cards"] == preopen["version_conflicts"] == []
+        assert preopen["parent_sha256"] == main["sha256"]
+    _, main, preopen = run(package(conflicting, first), v26(), ACTUAL)["stages"]
+    assert main["cards"][0]["status"] == "DISCLOSURE_FACT_ALERT"
+    assert preopen["parent_sha256"] == main["sha256"]
+    assert preopen["cards"] == []
+    assert preopen["version_conflicts"] == [{"source_id": "issuer", "id": "d", "track": None}]
+
+
+def test_news_routing_preserves_factual_quote_and_deduplicates_same_material():
+    mixed = row("mixed", "2026-03-23T07:00:00+08:00", kind="news")
+    content = "分析师称，芯片公司正式签署供应协议。该公司股价上涨8%。"
+    mixed.update(title="芯片股涨超8%", content=content, content_sha256=sha256_text(content))
+    repeat = {**mixed, "revision": "v2", "published_at": "2026-03-23T07:10:00+08:00"}
+    report = run(package(mixed, {**repeat, "id": "cross-post"}), v26(), PUBLIC)
+    cards = report["stages"][1]["cards"]
+    assert [item["status"] for item in cards] == ["MODEL_PENDING_756", "DUPLICATE"]
+    # The next session gets a new revision with unchanged text.
+    other = {**repeat, "published_at": "2026-03-23T08:15:00+08:00"}
+    pkg = package(mixed, other)
+    pkg["target_session_close"] = True
+    stages = run(pkg, v26(), PUBLIC)["stages"]
+    assert stages[3]["cards"][0]["status"] == "DUPLICATE"
+
+
+def test_news_batch_uses_existing_budget_and_never_runs_at_0905(tmp_path):
+    import json
+    from decimal import Decimal
+
+    from quanthus.decision_api.backends import parse_openai_ga_response
+    from quanthus.sentiment.decisions import DecisionLane, OnlineBudget, Reservation
+
+    policy = v26()
+    calls = []
+
+    def call(request, deadline):
+        calls.append((json.loads(request.input), deadline))
+        answers = []
+        for atom in request.questions:
+            item = {"type": atom.type, "name": atom.name}
+            if atom.type == "predicate":
+                item["probability"] = 0.93
+            elif atom.type == "choice":
+                item.update(choice=atom.choices[0].value, confidence=0.98)
+            else:
+                item.update(
+                    score=2,
+                    confidence=0.96,
+                    probabilities=[{"label": atom.levels[2].label, "value": 2, "probability": 1}],
+                )
+            answers.append(item)
+        return parse_openai_ga_response({"model": request.model, "answers": answers})
+
+    budget = OnlineBudget(
+        policy,
+        lambda _: Reservation(Decimal("0.01"), 2),
+        call,
+        clock=lambda: 10.0,
+        ledger_path=tmp_path / "budget.sqlite",
+    )
+    lane = DecisionLane("primary", "secondary", online=budget)
+
+    def news(item, hour, text):
+        when = f"2026-03-23T{hour}:00+08:00"
+        record = row(item, when, received=when, kind="news")
+        return {
+            **record,
+            "title": text,
+            "content": text,
+            "content_sha256": sha256_text(text),
+            "uses": [*record["uses"], "stage1_model_transport"],
+        }
+
+    payload = package(
+        news("a", "07:00", "芯片公司正式签署供应协议"),
+        news("b", "07:01", "央行批准试点新一轮外汇措施"),
+        news("too-late", "08:59", "交易所撤回国债期货规则变更"),
+    )
+    stages = run(payload, policy, ACTUAL, lane=lane, window_deadline=11.0)["stages"]
+    assert len(calls) == 1 and list(calls[0][0]) == ["c000", "c001"]
+    assert calls[0][1] == 11.0
+    assert all(card["status"] == "ACCEPTED" for card in stages[1]["cards"])
+    assert stages[2]["cards"] == [] and stages[2]["network_calls"] == 0
+    payload["use"] = "RAW_TRIAL_ONLY"
+    local = run(payload, policy, ACTUAL, lane=lane, window_deadline=11.0)
+    assert {card["status"] for card in local["stages"][1]["cards"]} == {
+        "MODEL_TRANSPORT_NOT_ADMITTED"
+    }
+    assert len(calls) == 1

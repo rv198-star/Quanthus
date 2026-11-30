@@ -397,3 +397,68 @@ def test_later_publication_rejected():
     window_info, _ = _isolation_count(req)
     assert window_info["coverage_isolated"] == 1
 
+
+# --- fullpool-evaluation-dev1-r1: notice_day (the P10 v3 terms-fixed wire key,
+# mapped verbatim onto the consumer slot exactly as the formal consumption
+# layer coverage_admission.load_v2_records already does) -----------------------
+
+
+def test_notice_day_carried_and_normalized():
+    ev = _syn_event(RETURNS_SESSIONS[30], cash="0.030000")
+    ev["notice_day"] = "2026-08-20"
+    out = _authority_with_event(ev)
+    (row,) = _cat_rows(out)
+    assert row["notice_day"] == "2026-08-20"
+    assert row["source_publication_date"] == "2026-08-20"
+    assert row["_source_publication_date_normalized_from"] == "notice_day"
+
+
+def test_notice_day_yields_to_explicit_keys():
+    ev = _syn_event(RETURNS_SESSIONS[30], cash="0.030000")
+    ev["notice_day"] = "2026-08-20"
+    ev["source_publication_date"] = "2026-08-19"
+    out = _authority_with_event(ev)
+    (row,) = _cat_rows(out)
+    assert row["notice_day"] == "2026-08-20"
+    assert row["source_publication_date"] == "2026-08-19"
+    assert "_source_publication_date_normalized_from" not in row
+
+
+def test_missing_day_still_not_invented_with_notice_day_key():
+    ev = _syn_event(RETURNS_SESSIONS[30], cash="0.030000")
+    out = _authority_with_event(ev)
+    (row,) = _cat_rows(out)
+    assert "notice_day" not in row
+    assert "source_publication_date" not in row
+
+
+def test_positive_notice_day_admits_through_envelope():
+    win = _returns_window()
+    ex_day = win[30]
+    # the v3 wire shape: the ONLY publication evidence rides notice_day on
+    # the signed artifact row.  Publication strictly before ex_date admits
+    # the security - before this fix the whole security isolated.
+    pub = win[29]
+    req = _envelope_req(
+        ex_day,
+        {"notice_day": pub},
+        [_action_no_fallback("600000", ex_day, cash="0.116")],
+    )
+    window_info, _ = _isolation_count(req)
+    assert window_info["coverage_isolated"] == 0
+    assert window_info["delivered"]["600000"]["entry_eligible"] is True
+
+
+def test_same_day_notice_day_rejected_strictly():
+    win = _returns_window()
+    ex_day = win[30]
+    # notice_day ON the ex date is not strictly before it: the strict
+    # consumption judgment is unchanged and the security isolates.
+    req = _envelope_req(
+        ex_day,
+        {"notice_day": ex_day},
+        [_action_no_fallback("600000", ex_day, cash="0.116")],
+    )
+    window_info, _ = _isolation_count(req)
+    assert window_info["coverage_isolated"] == 1
+

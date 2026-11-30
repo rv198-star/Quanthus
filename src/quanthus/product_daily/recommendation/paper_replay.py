@@ -1752,11 +1752,26 @@ def build_signed_action_authority(
         # not already carry source_publication_date or announce_date
         # themselves (explicit priority keys win; the normalized value is
         # still the verbatim original, never re-derived).
+        # Round fullpool-evaluation-dev1-r1 (coordinator directed check):
+        # the P10 v3 terms-fixed coverage batch names the same day-level
+        # publication fact "notice_day" - the exact wire key the formal
+        # consumption layer (coverage_admission.load_v2_records) already
+        # maps verbatim onto source_publication_date.  The replay
+        # constructor dropped it here, so verified_event securities whose
+        # only publication evidence rides notice_day lost their known_at
+        # and isolated whole instead of projecting per the v2 consumption
+        # convention.  notice_day joins the carried keys and the
+        # normalization candidates below at the same verbatim-faithful
+        # grade: present keys are copied as-is, the slot is only filled
+        # when neither explicit priority key exists, and the strict
+        # known_at-before-ex_date judgment stays untouched in the
+        # consumption layer.
         for _pub_key in (
             "source_publication_date",
             "announce_date",
             "disclosure_date_label",
             "business_date_label",
+            "notice_day",
             "original_clocks",
         ):
             if _pub_key in e:
@@ -1765,7 +1780,7 @@ def build_signed_action_authority(
             "source_publication_date" not in row
             and "announce_date" not in row
         ):
-            for _cand_key in ("disclosure_date_label", "business_date_label"):
+            for _cand_key in _PUBLICATION_DAY_CANDIDATE_KEYS:
                 _cand_val = e.get(_cand_key)
                 if isinstance(_cand_val, str) and _cand_val:
                     row["source_publication_date"] = _cand_val
@@ -2004,13 +2019,41 @@ def _signed_action_terms(
                 if isinstance(spd, str) and spd:
                     known = spd[:10]
             if known is None:
-                spd = row.get("source_publication_date") or row.get("announce_date")
+                spd = (
+                    row.get("source_publication_date")
+                    or row.get("announce_date")
+                    or _publication_day_candidate(row)
+                )
                 if isinstance(spd, str) and spd:
                     known = spd[:10]
                 elif isinstance(spd, date):
                     known = spd.isoformat()
             return cash, bonus + transfer, known, row
     return None, None, None, None
+
+
+# Publication-day candidate keys, in the priority order the construction
+# layer normalizes them into the consumer slot: the P10 wire labels
+# disclosure_date_label / business_date_label (october batch) and notice_day
+# (v3 terms-fixed batch, the same key coverage_admission.load_v2_records
+# maps verbatim).  The candidate value is the verbatim original - never
+# parsed here, never re-derived; the strict known_at-before-ex judgment
+# stays in the consumption layer.
+_PUBLICATION_DAY_CANDIDATE_KEYS = (
+    "disclosure_date_label",
+    "business_date_label",
+    "notice_day",
+)
+
+
+def _publication_day_candidate(row: Mapping[str, Any]) -> str | None:
+    """The first non-empty verbatim publication-day candidate on a row, or
+    None when the row carries no usable day-level publication evidence."""
+    for key in _PUBLICATION_DAY_CANDIDATE_KEYS:
+        value = row.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
 
 
 # Aside dispositions that mark an IMPLEMENTED raw action row the projection

@@ -310,7 +310,12 @@ def watchdog_once(
     live_workers = workers(pool)
     findings = []
     disposals = []
-    for run in flow_runs(["PENDING", "RUNNING"], limit=100):
+    alerted_path = evidence_dir / "watchdog-alerted.json"
+    try:
+        alerted = set(json.loads(alerted_path.read_text()))
+    except Exception:
+        alerted = set()
+    for run in flow_runs(["PENDING", "RUNNING", "SCHEDULED"], limit=100):
         state = run.get("state") or {}
         updated = state.get("timestamp") or run.get("updated") or run.get("created")
         try:
@@ -318,7 +323,7 @@ def watchdog_once(
         except Exception:
             last_change = now
         age = (now - last_change).total_seconds()
-        grace = pending_grace_s if run["state_type"] == "PENDING" else running_grace_s
+        grace = running_grace_s if run["state_type"] == "RUNNING" else pending_grace_s
         zombie = age > grace
         if not live_workers:
             zombie = True
@@ -345,12 +350,31 @@ def watchdog_once(
             disposals.append(finding)
         except Exception as exc:
             finding["disposal"] = f"error: {exc}"
+    # Consistency audit: terminal CRASHED/FAILED runs whose parameters carry a
+    # run_dir holding a completed business receipt. The orphan runner finished
+    # the business work after the platform gave up on the run - exactly the
+    # mismatch a rollback or re-trigger must not silently inherit.
+    inconsistencies = []
+    for run in flow_runs(["CRASHED", "FAILED"], limit=25):
+        params = run.get("parameters") or {}
+        run_dir = params.get("run_dir")
+        if not run_dir:
+            continue
+        receipt = Path(run_dir) / "standin-receipt.json"
+        if receipt.exists():
+            item = {"run": run["name"], "state": run["state_type"], "run_dir": run_dir,
+                    "orphan_receipt": True}
+            if run["name"] not in alerted:
+                inconsistencies.append(item)
+                findings.append({**item, "age_seconds": 0.0, "disposal": "consistency-alert-only"})
+                alerted.add(run["name"])
     report = {
         "checked_at": now.isoformat(),
         "pool": pool,
         "live_workers": [w.get("name") for w in live_workers],
         "findings": findings,
         "disposed": len(disposals),
+        "crashed_with_orphan_receipt": inconsistencies,
     }
     evidence_dir.mkdir(parents=True, exist_ok=True)
     # Only findings earn a durable report; routine checks overwrite one heartbeat.
@@ -359,10 +383,17 @@ def watchdog_once(
             json.dumps(report, indent=2)
         )
     (evidence_dir / "watchdog-heartbeat.json").write_text(json.dumps(report, indent=2))
-    if disposals and alert:
+    if (disposals or inconsistencies) and alert:
         send_alert(
-            "worker-zombie", f"{len(disposals)} zombie run(s) auto-disposed", report, evidence_dir
+            "worker-zombie",
+            f"{len(disposals)} zombie run(s) auto-disposed, {len(inconsistencies)} orphan-receipt inconsistency(ies)",
+            report,
+            evidence_dir,
         )
+    try:
+        alerted_path.write_text(json.dumps(sorted(alerted)))
+    except Exception:
+        pass
     return report
 
 

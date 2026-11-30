@@ -1430,7 +1430,9 @@ def _run_daily_inner(
         ca.get("per_security"), dict
     ):
         per_security_ca = dict(ca["per_security"])
-    if ca is None:
+    if ca is None or (per_security_ca is not None and not per_security_ca):
+        # zero qualified scope (empty projection): the shared unverifiable
+        # coverage keeps the original blocked receipt verbatim.
         ca_missing_fields = list(required_ca_fields)
     elif per_security_ca is not None:
         # Coverage projection shape (SMOKE-F11-DECISION): per security the

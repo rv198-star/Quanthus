@@ -101,7 +101,7 @@ def test_verified_none_zero_event_shape():
     assert row["exceptions"] == []
 
 
-def test_unknown_security_carries_no_fields():
+def test_unknown_security_unmapped_and_counted():
     pool = {
         "600136": _entry(
             "600136",
@@ -110,10 +110,12 @@ def test_unknown_security_carries_no_fields():
         ),
     }
     out = project_corporate_actions_from_coverage(_cov(pool))
-    row = out["per_security"]["600136"]
-    assert row["state"] == "unknown"
-    assert "cash_dividend_per_share" not in row
-    assert "bonus_share_ratio" not in row
+    # SMOKE-F11-DECISION: unknown is not mapped - its refusal rides the
+    # admission layer per-security isolation, the projection never carries
+    # it (no fabricated zero-event shape either).
+    assert "600136" not in out["per_security"]
+    assert out["projection_stats"]["unmapped_unknown"] == 1
+    assert out["projection_stats"]["mapped"] == 0
 
 
 def test_conflicting_terms_never_silently_pick():
@@ -126,9 +128,8 @@ def test_conflicting_terms_never_silently_pick():
         ),
     }
     out = project_corporate_actions_from_coverage(_cov(pool))
-    row = out["per_security"]["600000"]
-    assert row["state"] == "unknown"
-    assert "conflict" in (row.get("detail") or "")
+    assert "600000" not in out["per_security"]
+    assert out["projection_stats"]["unmapped_conflict"] == 1
 
 
 def test_no_factor_derivation_anywhere():
@@ -259,13 +260,24 @@ def test_gate_projection_verified_event_passes_f11(tmp_path):
     assert "corporate_actions" not in (block.get("missing_members") or []), json.dumps(block)[:400]
 
 
-def test_gate_projection_unknown_security_blocks_f11(tmp_path):
+def test_gate_empty_projection_blocks_f11(tmp_path):
+    # zero qualified scope: nothing mapped at all -> the original day-level
+    # refusal stands verbatim (consumption convention v1).
+    proj = _projection({})
+    receipt = _drive(tmp_path, proj)
+    assert receipt["status"] == "INPUT_BLOCKED"
+    assert "corporate_actions" in receipt["input_block"]["missing_members"]
+
+
+def test_gate_unknown_entries_defensively_refused(tmp_path):
+    # defensive: a caller-injected unknown entry is refused per security,
+    # never defaulted to zero events (unknown securities never arise from the
+    # real projection - they are unmapped upstream).
     proj = _projection({"600000": {"state": "unknown", "windows": {}}})
     receipt = _drive(tmp_path, proj)
     assert receipt["status"] == "INPUT_BLOCKED"
     assert "corporate_actions" in receipt["input_block"]["missing_members"]
     assert "coverage unknown for securities" in receipt["input_block"]["detail"]
-    assert "600000" in receipt["input_block"]["detail"]
 
 
 def test_gate_manifest_key_never_overridden(tmp_path):

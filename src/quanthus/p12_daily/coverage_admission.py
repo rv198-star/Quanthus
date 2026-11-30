@@ -424,6 +424,8 @@ def project_corporate_actions_from_coverage(cov: "CoverageInput") -> dict:
         return format(parsed, "f")
 
     per_security: dict = {}
+    unmapped_unknown = 0
+    unmapped_conflict = 0
     for code, entry in sorted(cov.pool.items()):
         states = {
             wname: (
@@ -434,10 +436,12 @@ def project_corporate_actions_from_coverage(cov: "CoverageInput") -> dict:
             for wname in VALID_WINDOWS
         }
         if any(s not in VERIFIED_STATES for s in states.values()):
-            per_security[code] = {
-                "state": STATE_UNKNOWN,
-                "windows": states,
-            }
+            # SMOKE-F11-DECISION verbatim: unknown is NOT MAPPED (不映射) -
+            # its refusal rides the admission layer's per-security isolation
+            # (formal_action_coverage_unknown) exactly as before the projection
+            # existed (照拒).  Unmapped securities are counted, never listed
+            # with fabricated zero-event shapes.
+            unmapped_unknown += 1
             continue
         cash_values: set = set()
         bonus_values: set = set()
@@ -467,11 +471,11 @@ def project_corporate_actions_from_coverage(cov: "CoverageInput") -> dict:
                 cash_values.add(cash)
                 bonus_values.add(combined)
         if corrupt or len(cash_values) > 1 or len(bonus_values) > 1:
-            per_security[code] = {
-                "state": STATE_UNKNOWN,
-                "windows": states,
-                "detail": "signed coverage terms conflict or unparseable",
-            }
+            # Conflicting or unparseable signed terms are a corrupt input -
+            # never silently picked AND never projected as fact.  Like the
+            # unknown case the security stays unmapped (the admission layer
+            # owns its refusal); the count surfaces in provenance stats.
+            unmapped_conflict += 1
             continue
         if not saw_event:
             per_security[code] = {
@@ -494,6 +498,12 @@ def project_corporate_actions_from_coverage(cov: "CoverageInput") -> dict:
         "provenance": "d2_signed_coverage_projection",
         "batch_id": cov.batch_id,
         "input_sha256": cov.input_sha256,
+        "projection_stats": {
+            "pool_size": len(cov.pool),
+            "mapped": len(per_security),
+            "unmapped_unknown": unmapped_unknown,
+            "unmapped_conflict": unmapped_conflict,
+        },
     }
 
 

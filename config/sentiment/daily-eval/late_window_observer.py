@@ -66,6 +66,22 @@ def observe(
     if end <= late_start or start >= late_end:
         raise ValueError("OBSERVATION_WINDOW_NOT_0800_0900")
     rows = [row for row in package["records"] if late_start < _first_seen(row) <= late_end]
+    source_rows = [
+        row
+        for row in owner.get("window", {}).get("rows", [])
+        if isinstance(row, dict)
+        and any(
+            field in row and late_start < _clock(str(row[field])) <= late_end
+            for field in ("first_seen_at", "version_first_seen_at")
+        )
+    ]
+
+    def clock_range(name: str) -> list[str]:
+        values = sorted(str(row[name]) for row in source_rows if name in row)
+        return [values[0], values[-1]] if values else []
+
+    package_ready_raw = owner.get("recorded_at_utc")
+    package_ready = _clock(str(package_ready_raw)) if package_ready_raw else None
     result = run(package, Policy.load(policy_path), ACTUAL)
     cards = _unique_cards(result["stages"])
     selected = [card for card in cards.values() if late_start < _first_seen(card) <= late_end]
@@ -76,13 +92,14 @@ def observe(
         estimate = len(rows) / measured_items * measured_seconds
     margin = None
     can_hold = None
-    if formal_cutoff is not None:
-        margin = (formal_cutoff - observed_at).total_seconds()
+    if formal_cutoff is not None and package_ready is not None:
+        margin = (formal_cutoff - package_ready).total_seconds()
         can_hold = estimate is not None and estimate <= margin
     return {
         "schema": "quanthus.sentiment.late-window-observation.v1",
         "result_date": result_date,
         "observed_at": observed_at.isoformat(),
+        "package_ready_at": package_ready.isoformat() if package_ready else None,
         "source_manifest": str(owner_manifest),
         "source_manifest_sha256": owner_sha256,
         "source_window": [start.isoformat(), end.isoformat()],
@@ -91,7 +108,9 @@ def observe(
         "source_version_first_seen_at_range": clock_range("version_first_seen_at"),
         "source_receipt_response_completed_at_range": clock_range("receipt_response_completed_at"),
         "package_ready_recorded_at_utc": owner.get("recorded_at_utc"),
-        "package_ready_clock_semantics": "P10 owner package ready/recorded clock, not source first-seen clock",
+        "package_ready_clock_semantics": (
+            "P10 owner package ready/recorded clock, not source first-seen clock"
+        ),
         "arrived_count": len(rows),
         "local_pending_count": len(pending),
         "local_major_candidate_proxy_count": len(major),

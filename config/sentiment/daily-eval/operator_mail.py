@@ -69,8 +69,13 @@ def _project_card(version: str, card: dict[str, Any]) -> dict[str, Any]:
         "impact_scope": _value(card, ("instrument", "target", "primary_target"), "UNAVAILABLE"),
         "direction": direction,
         "confidence": _confidence(card),
+        "data_confidence": _confidence(card),
         "evidence_time": _value(card, ("cutoff", "received_at", "first_seen"), "UNAVAILABLE"),
+        "source_arrival_at": _value(
+            card, ("received_at", "body_available_at", "first_seen"), "UNAVAILABLE"
+        ),
         "data_missing": _data_missing(card),
+        "missing_items": _data_missing(card),
         "status": _state(card),
         "ordinal": card.get("ordinal"),
     }

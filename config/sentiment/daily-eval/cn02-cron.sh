@@ -4,7 +4,7 @@ umask 077
 job_root=${QUANTHUS_759_DAILY_ROOT:-"$HOME/quanthus-ops/p11-759-daily-eval"}
 export PYTHONPATH="$job_root/code/src"
 export PYTHONDONTWRITEBYTECODE=1
-if [ "$1" != check ] && [ "$1" != seal ] && [ -f "$job_root/REGISTRATION.json" ] && [ -f "$job_root/P10-INTERFACE.json" ]; then
+if [ "$1" != check ] && [ -f "$job_root/REGISTRATION.json" ] && [ -f "$job_root/P10-INTERFACE.json" ]; then
     set -a
     . "$HOME/.quanthus/decision-api.env" >/dev/null 2>&1
     set +a
@@ -15,7 +15,7 @@ if [ "$1" != check ]; then
 fi
 if [ "$1" = seal ]; then
     /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/launch.py" seal --root "$job_root"
-    /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/operator_mail.py"         --sealed "$job_root/sealed" --out "$job_root/operator-mail"
+    /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/resend_notifier.py"         --sealed "$job_root/sealed" --out "$job_root/operator-mail"
     exit 0
 fi
 exec /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/launch.py" "$1" --root "$job_root"

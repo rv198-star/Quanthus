@@ -353,6 +353,124 @@ def window_cause_text(win: WindowCoverage) -> str:
 
 # --- H1 raw action-row normalization (original-clause route) ----------------
 #
+# ---------------------------------------------------------------------------
+# Round fullpool-evaluation-dev1-r1 / SMOKE-F11-DECISION (sha256 6e433cfb):
+# the F11 corporate-action input is projected FROM the same signed coverage
+# artifact the admission layer consumes - one source, two shapes, so the
+# coverage admission and the F11 gate can never disagree.  P10 daily coverage
+# feeds both consumption points after the 8790 first release (handover
+# semantics frozen here).  The projection never derives an
+# effective_adjustment_factor: reconstituting the factor is a consumer-side
+# computation the ruling explicitly forbids - the factor path stays
+# manifest-verbatim only.
+
+
+def project_corporate_actions_from_coverage(cov: "CoverageInput") -> dict:
+    """Project the per-security F11 corporate-action facts out of one parsed
+    signed coverage input.
+
+    Returns a dict with key per_security mapping each pool security code to
+    its field shape, plus the provenance binding.  Per security:
+
+    * verified_event (either window): the declared terms map onto the
+      per-field shape verbatim - cash_dividend_per_share is the event
+      pre-tax per-share cash, bonus_share_ratio is bonus+transfer combined
+      once (the gate single dilution ratio), exceptions stays empty (the
+      signed v3 artifact carries no exception rows - absent evidence is
+      never invented).  Multiple events or two windows carrying the same
+      event dedupe on identical terms; conflicting numeric terms make the
+      security projection unknown (never a silent pick);
+    * verified_none on both windows: explicit zero-event shape
+      (0.00/0.00/[]) - the signed negative is evidence, not a default;
+    * unknown/unresolved/absent windows: the security carries state unknown
+      and NO fields - the F11 gate refuses it exactly as the original gate
+      refused unqualified input.
+    """
+    from decimal import Decimal
+
+    def _dec_text(value):
+        if value is None:
+            return None
+        try:
+            parsed = Decimal(str(value))
+        except Exception:
+            return None
+        return format(parsed, "f")
+
+    per_security: dict = {}
+    for code, entry in sorted(cov.pool.items()):
+        states = {
+            wname: (
+                entry.windows.get(wname).event_state
+                if entry.windows.get(wname) is not None
+                else STATE_UNKNOWN
+            )
+            for wname in VALID_WINDOWS
+        }
+        if any(s not in VERIFIED_STATES for s in states.values()):
+            per_security[code] = {
+                "state": STATE_UNKNOWN,
+                "windows": states,
+            }
+            continue
+        cash_values: set = set()
+        bonus_values: set = set()
+        saw_event = False
+        corrupt = False
+        for wname in VALID_WINDOWS:
+            win = entry.windows.get(wname)
+            if win is None or win.event_state != STATE_VERIFIED_EVENT:
+                continue
+            for event in win.events:
+                saw_event = True
+                cash = None
+                for key in (
+                    "cash_gross_per_share",
+                    "cash_dividend_per_share_gross",
+                    "cash_dividend_per_share",
+                ):
+                    if event.get(key) is not None:
+                        cash = _dec_text(event.get(key))
+                        break
+                bonus = _dec_text(event.get("bonus_share_ratio"))
+                transfer = _dec_text(event.get("transfer_share_ratio"))
+                if cash is None or bonus is None or transfer is None:
+                    corrupt = True
+                    continue
+                combined = format(Decimal(bonus) + Decimal(transfer), "f")
+                cash_values.add(cash)
+                bonus_values.add(combined)
+        if corrupt or len(cash_values) > 1 or len(bonus_values) > 1:
+            per_security[code] = {
+                "state": STATE_UNKNOWN,
+                "windows": states,
+                "detail": "signed coverage terms conflict or unparseable",
+            }
+            continue
+        if not saw_event:
+            per_security[code] = {
+                "state": "verified_none",
+                "windows": states,
+                "cash_dividend_per_share": "0.00",
+                "bonus_share_ratio": "0.00",
+                "exceptions": [],
+            }
+            continue
+        per_security[code] = {
+            "state": "verified_event",
+            "windows": states,
+            "cash_dividend_per_share": sorted(cash_values)[0],
+            "bonus_share_ratio": sorted(bonus_values)[0],
+            "exceptions": [],
+        }
+    return {
+        "per_security": per_security,
+        "provenance": "d2_signed_coverage_projection",
+        "batch_id": cov.batch_id,
+        "input_sha256": cov.input_sha256,
+    }
+
+
 # The H1 envelope transports the warehouse dwd_corporate_action rows verbatim
 # (ruling a4703401: original rows pass byte-identical, never annotated or
 # neutralized).  The P11 consumption layer owns the panel-only projection of

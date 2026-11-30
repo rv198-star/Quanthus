@@ -563,48 +563,22 @@ class P11FormalProductionRunner:
             "snapshot_id": str(snapshot.package_id) + "/" + market_date.isoformat(),
         }
 
-    def run(self, request: RunnerRequest) -> RunnerOutput:
-        raw_history = request.raw_history
-        if (
-            not isinstance(raw_history, dict)
-            or raw_history.get("schema_version") not in ("p11.raw-history-input.v1", "p11.raw-history-input.v2")
-        ):
-            raise FactError(
-                HISTORY_INPUTS_UNAVAILABLE,
-                "raw_history envelope missing or wrong schema_version; "
-                "the job blocks the day rather than fabricating history",
-            )
-        # Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B1): the transport
-        # bytes are consumed verbatim - the per-session qualification rows are
-        # projected explicitly inside the H1 layer at read time, never by a
-        # post-transport rewrite here.  The former _expand_session_limits
-        # shape is abolished.
-        objects = self._build_run_objects(request)
-        from quanthus.event_library.contracts import sha256_digest
-        from quanthus.product_daily.recommendation.e1_runtime import (
-            _panel_report_for,
-            _pending_panel_placeholder,
-        )
-        from quanthus.product_daily.recommendation.rule_seam import SeamResources
-
-        # Round coverage-admission-fix-dev1-succ6-r1 (product ruling a4703401 +
-        # P11 consumption convention v1 5fc6fba9): the formal entry requires the
-        # separately declared, versioned signed coverage input.  An unbound or
-        # mismatched input is a shared fail-closed block BEFORE any evaluation
-        # (consumption convention: shared coverage unverifiable / zero qualified
-        # scope keeps the original blocked receipt).  The H1 envelope itself is
-        # never annotated or neutralized - derivation rides typed in-memory
-        # inputs only, inside the P11 consumption layer.
-        from quanthus.p12_daily.coverage_admission import (
-            derive_admission,
-            load_coverage_input,
-            verify_binding,
-        )
-        from quanthus.p12_daily.coverage_registration import (
-            resolve_registered_coverage,
-        )
-        from quanthus.p12_daily.coverage_admission import parse_coverage_input as _parse_cov
-
+    def resolve_coverage(
+        self,
+        *,
+        market_date,
+        decision_cutoff,
+        core_manifest_sha256: str,
+        raw_history,
+    ):
+        """Resolve the versioned signed coverage input ONCE for one market
+        date (round fullpool-evaluation-dev1-r1 / SMOKE-F11-DECISION sha256
+        6e433cfb): the F11 corporate-action projection and the evaluation
+        admission consume the SAME resolved object - one source, two shapes.
+        run() reuses a same-identity resolution when the caller already
+        resolved it for this market date; the resolution logic lives in
+        exactly one place.  Returns cov_input/verdicts/resolution/parsed_sha/
+        window_defects.  Fail-closed FactError on any defect, verbatim."""
         coverage_decl = self._config.get("coverage_input")
         registration_decl = (
             coverage_decl.get("registration") if isinstance(coverage_decl, dict) else None
@@ -657,8 +631,8 @@ class P11FormalProductionRunner:
             resolution = resolve_registered_coverage(
                 index_path=registration_decl["index_path"],
                 batch_id=str(registration_decl.get("batch_id") or ""),
-                decision_cutoff=request.decision_cutoff,
-                core_manifest_sha256=str(request.snapshot.core_manifest_sha256),
+                decision_cutoff=decision_cutoff,
+                core_manifest_sha256=str(core_manifest_sha256),
                 receipt_path=receipt_path,
                 selection_as_of=_selection_as_of,
             )
@@ -739,8 +713,7 @@ class P11FormalProductionRunner:
                 "convention v1: shared coverage unverifiable keeps the original "
                 "blocked receipt)",
             )
-        # Venue open-session authority comes from the same envelope calendar
-        # rows this run consumes - never a rebuilt or guessed calendar.
+
         venue_open: dict[str, list] = {}
         for row in raw_history.get("calendar_rows") or ():
             if not isinstance(row, dict) or row.get("is_open") is not True:
@@ -755,17 +728,86 @@ class P11FormalProductionRunner:
         }
         window_defects = verify_binding(
             cov_input,
-            market_date=request.snapshot.market_date,
-            decision_cutoff=request.decision_cutoff,
-            core_manifest_sha256=str(request.snapshot.core_manifest_sha256),
+            market_date=market_date,
+            decision_cutoff=decision_cutoff,
+            core_manifest_sha256=str(core_manifest_sha256),
             venue_open_sessions=venue_open_sessions,
         )
         cov_verdicts = derive_admission(
             cov_input,
             envelope_securities=tuple(raw_history.get("securities") or ()),
-            market_date=request.snapshot.market_date,
+            market_date=market_date,
             window_defects=window_defects,
         )
+        return {
+            "cov_input": cov_input,
+            "verdicts": cov_verdicts,
+            "resolution": resolution,
+            "parsed_sha": parsed_sha,
+            "window_defects": window_defects,
+        }
+
+    def run(self, request: RunnerRequest) -> RunnerOutput:
+        raw_history = request.raw_history
+        if (
+            not isinstance(raw_history, dict)
+            or raw_history.get("schema_version") not in ("p11.raw-history-input.v1", "p11.raw-history-input.v2")
+        ):
+            raise FactError(
+                HISTORY_INPUTS_UNAVAILABLE,
+                "raw_history envelope missing or wrong schema_version; "
+                "the job blocks the day rather than fabricating history",
+            )
+        # Round formal-runner-rework-dev1-succ6-r1 (FR-IR-B1): the transport
+        # bytes are consumed verbatim - the per-session qualification rows are
+        # projected explicitly inside the H1 layer at read time, never by a
+        # post-transport rewrite here.  The former _expand_session_limits
+        # shape is abolished.
+        objects = self._build_run_objects(request)
+        from quanthus.event_library.contracts import sha256_digest
+        from quanthus.product_daily.recommendation.e1_runtime import (
+            _panel_report_for,
+            _pending_panel_placeholder,
+        )
+        from quanthus.product_daily.recommendation.rule_seam import SeamResources
+
+        # Round coverage-admission-fix-dev1-succ6-r1 (product ruling a4703401 +
+        # P11 consumption convention v1 5fc6fba9): the formal entry requires the
+        # separately declared, versioned signed coverage input.  An unbound or
+        # mismatched input is a shared fail-closed block BEFORE any evaluation
+        # (consumption convention: shared coverage unverifiable / zero qualified
+        # scope keeps the original blocked receipt).  The H1 envelope itself is
+        # never annotated or neutralized - derivation rides typed in-memory
+        # inputs only, inside the P11 consumption layer.
+        from quanthus.p12_daily.coverage_admission import (
+            derive_admission,
+            load_coverage_input,
+            verify_binding,
+        )
+        from quanthus.p12_daily.coverage_registration import (
+            resolve_registered_coverage,
+        )
+        from quanthus.p12_daily.coverage_admission import parse_coverage_input as _parse_cov
+
+        cache_key = (
+            request.snapshot.market_date.isoformat(),
+            str(request.snapshot.core_manifest_sha256),
+        )
+        cached = getattr(self, "_coverage_resolution_cache", None)
+        if cached is not None and cached.get("key") == cache_key:
+            resolved_cov = cached["value"]
+        else:
+            resolved_cov = self.resolve_coverage(
+                market_date=request.snapshot.market_date,
+                decision_cutoff=request.decision_cutoff,
+                core_manifest_sha256=str(request.snapshot.core_manifest_sha256),
+                raw_history=raw_history,
+            )
+        cov_input = resolved_cov["cov_input"]
+        cov_verdicts = resolved_cov["verdicts"]
+        resolution = resolved_cov["resolution"]
+        parsed_sha = resolved_cov["parsed_sha"]
+        window_defects = resolved_cov["window_defects"]
         envelope_sha256 = sha256_digest(_wire_norm(raw_history))
 
         injection_cov_sha = None

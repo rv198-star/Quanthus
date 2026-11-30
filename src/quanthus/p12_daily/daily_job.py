@@ -773,6 +773,7 @@ def run_daily(
     sidecar_root: Path | None = None,
     sidecar_purpose: str | None = None,
     evidence_dir: Path | None = None,
+    corporate_actions_projection: dict | None = None,
 ) -> dict:
     '''Public entry: run one daily job and ALWAYS land a run receipt.
 
@@ -806,6 +807,7 @@ def run_daily(
             sidecar_root=sidecar_root,
             sidecar_purpose=sidecar_purpose,
             evidence_dir=evidence_dir,
+                    corporate_actions_projection=corporate_actions_projection,
         )
     except Exception as exc:  # noqa: BLE001 - last line: still leave a receipt
         receipt: dict[str, Any] = {
@@ -904,6 +906,7 @@ def _run_daily_inner(
     sidecar_root: Path | None = None,
     sidecar_purpose: str | None = None,
     evidence_dir: Path | None = None,
+    corporate_actions_projection: dict | None = None,
 ) -> dict:
     '''Execute one daily run and persist its receipt; returns the receipt.'''
 
@@ -1375,6 +1378,19 @@ def _run_daily_inner(
     # holding a non-list, blocks.  Two admitted input paths: the per-field
     # corporate-action fields, OR a valid effective_adjustment_factor alone.
     ca = snapshot.corporate_actions
+    if ca is None and corporate_actions_projection is not None:
+        # Round fullpool-evaluation-dev1-r1 / SMOKE-F11-DECISION (sha256
+        # 6e433cfb): the F11 corporate-action input is projected per
+        # security from the SAME signed coverage artifact the admission
+        # layer consumes - one source, two shapes, so coverage admission
+        # and this gate cannot disagree.  The projection only feeds this
+        # gate when the core manifest carries no verbatim corporate_actions
+        # key: the manifest attestation stays the preferred byte-faithful
+        # supply and the flat-shape validation below keeps its exact legacy
+        # semantics (the fixture/effective-factor paths included - the
+        # consumer NEVER derives a factor).  A manifest key present is
+        # never overridden.
+        ca = corporate_actions_projection
     required_ca_fields = (
         "cash_dividend_per_share",
         "bonus_share_ratio",
@@ -1408,8 +1424,44 @@ def _run_daily_inner(
 
     ca_invalid_fields: list[str] = []
     ca_missing_fields: list[str] = []
+    ca_unknown_securities: list[str] = []
+    per_security_ca: dict | None = None
+    if isinstance(ca, dict) and "per_security" in ca and isinstance(
+        ca.get("per_security"), dict
+    ):
+        per_security_ca = dict(ca["per_security"])
     if ca is None:
         ca_missing_fields = list(required_ca_fields)
+    elif per_security_ca is not None:
+        # Coverage projection shape (SMOKE-F11-DECISION): per security the
+        # same per-field validity the flat shape enforces; a security whose
+        # coverage is unknown/unresolved carries state unknown and NO
+        # fields - it is refused exactly like unqualified input (the
+        # ruling: unknown stays refused), never defaulted to zero events.
+        for code, entry in sorted(per_security_ca.items()):
+            if not isinstance(entry, dict):
+                ca_unknown_securities.append(str(code))
+                continue
+            state = entry.get("state")
+            if state != "verified_event" and state != "verified_none":
+                ca_unknown_securities.append(str(code))
+                continue
+            if state == "verified_none":
+                continue
+            for field in ("cash_dividend_per_share", "bonus_share_ratio"):
+                value = entry.get(field)
+                if field not in entry or value is None:
+                    ca_unknown_securities.append(str(code))
+                    break
+                if not _ca_numeric(value):
+                    ca_invalid_fields.append(field + "@" + str(code))
+                    break
+            exc = entry.get("exceptions")
+            if "exceptions" not in entry or exc is None:
+                if str(code) not in ca_unknown_securities:
+                    ca_unknown_securities.append(str(code))
+            elif not isinstance(exc, list):
+                ca_invalid_fields.append("exceptions@" + str(code))
     else:
         # Path B: a valid effective_adjustment_factor alone satisfies F11.
         factor = ca.get("effective_adjustment_factor")
@@ -1439,8 +1491,15 @@ def _run_daily_inner(
                 ca_invalid_fields.append("exceptions")
         for field in ca.get("unmapped_fields") or ():
             ca_missing_fields.append(str(field))
-    if ca_missing_fields or ca_invalid_fields:
+    if ca_missing_fields or ca_invalid_fields or ca_unknown_securities:
         detail_parts = []
+        if ca_unknown_securities:
+            detail_parts.append(
+                "coverage unknown for securities: "
+                + ",".join(sorted(set(ca_unknown_securities))[:8])
+                + (" (+%d more)" % (len(set(ca_unknown_securities)) - 8)
+                   if len(set(ca_unknown_securities)) > 8 else "")
+            )
         if ca_missing_fields:
             detail_parts.append(
                 "absent: " + ", ".join(sorted(set(ca_missing_fields)))
@@ -2685,6 +2744,58 @@ def main(argv: list[str] | None = None) -> int:
             injection_evidence=input_evidence,
             account_id=args.account,
         )
+    # Round fullpool-evaluation-dev1-r1 / SMOKE-F11-DECISION (sha256
+    # 6e433cfb): the F11 corporate-action input projects per security from
+    # the SAME signed coverage resolution the evaluation admission consumes
+    # - one source, two shapes.  The resolution runs once here (before
+    # run_daily's input gate) and is cached on the runner so runner.run
+    # reuses the identical object - never a second parse, never a divergent
+    # read.  P10's daily coverage task feeds both consumption points after
+    # the 8790 first release (handover semantics frozen in
+    # coverage_admission.project_corporate_actions_from_coverage).  Only
+    # the formal entry wires this: the synthetic/SyntheticRuleRunner path
+    # and every direct run_daily caller keep the manifest-verbatim behavior
+    # byte-identical.  The consumer never derives effective adjustment
+    # factors; a resolution failure is the typed FactError the admission
+    # layer already raises - the run receipt carries it through the same
+    # failed path as before.
+    corporate_actions_projection = None
+    if formal_config is not None and isinstance(raw_history, dict):
+        from quanthus.p12_daily.coverage_admission import (
+            project_corporate_actions_from_coverage,
+        )
+
+        _core_sha = None
+        try:
+            from quanthus.p12_daily.daily_core_input import qualify_daily_input
+
+            _pointer = (
+                args.job_root / 'CURRENT_DAILY_CORE_BASE24.json'
+                if args.job_root.is_dir()
+                else args.job_root
+            )
+            _peek = qualify_daily_input(
+                _pointer, expected_market_date=market_date,
+                checked_at=datetime.now(EXCHANGE_TZ),
+            )
+            if not isinstance(_peek, InputBlock):
+                _core_sha = str(_peek.core_manifest_sha256)
+        except FactError:
+            _core_sha = None
+        if _core_sha is not None:
+            resolved_cov = runner.resolve_coverage(
+                market_date=market_date,
+                decision_cutoff=decision_cutoff,
+                core_manifest_sha256=_core_sha,
+                raw_history=raw_history,
+            )
+            runner._coverage_resolution_cache = {
+                "key": (market_date.isoformat(), _core_sha),
+                "value": resolved_cov,
+            }
+            corporate_actions_projection = project_corporate_actions_from_coverage(
+                resolved_cov["cov_input"]
+            )
     receipt = run_daily(
         state_dir=args.state_dir,
         job_root=args.job_root,
@@ -2701,6 +2812,7 @@ def main(argv: list[str] | None = None) -> int:
         calendar_root=args.calendar_root,
         raw_history=raw_history,
         input_evidence=input_evidence,
+        corporate_actions_projection=corporate_actions_projection,
     )
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
     # A blocked or precheck run is a successful execution of the fail-closed

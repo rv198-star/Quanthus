@@ -78,6 +78,23 @@ def matters(items: dict[str, dict[str, Any]]) -> dict[str, str]:
     return result
 
 
+def unique_documents(slots: dict[str, Any]) -> dict[str, Any]:
+    """Keep each result day's first admitted body, including across whole-window recovery."""
+    picked: set[tuple[str, str]] = set()
+    selected = {}
+    for name in sorted(slots, key=lambda key: (slots[key]["source_window"][1], key)):
+        source = slots[name]
+        useful = []
+        for item in source["items"]:
+            document = tuple(item["matter_evidence"]["document"])
+            if document in picked:
+                continue
+            useful.append(item)
+            picked.add(document)
+        selected[name] = dict(source, items=useful, supplied_count=len(source["items"]))
+    return selected
+
+
 def version_order(content_sha256: str, versions: tuple[str, ...]) -> tuple[str, ...]:
     shift = int(content_sha256, 16) % len(versions)
     return versions[shift:] + versions[:shift]

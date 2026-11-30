@@ -6,6 +6,7 @@ from quanthus.sentiment.daily_contract import (
     matter_evidence,
     matters,
     stage_status,
+    unique_documents,
     verified_publication,
 )
 from quanthus.sentiment.daily_eval import VERSIONS, Day, seal
@@ -124,3 +125,20 @@ def test_selection_applies_minimum_support_then_paired_tie_break_and_leave_one_o
     # Two dates with unequal row counts have identical weight.
     unequal = [rows[0], *[dict(r, actual="TAILWIND") for r in rows[3:6]]]
     assert paired(unequal, VERSIONS[1], VERSIONS[0])["average_difference"] == "0"
+
+
+def test_whole_recovery_keeps_the_first_admitted_source_version():
+    def item(id_, version):
+        return {"key": version, "matter_evidence": {"document": ["sina", id_]}}
+
+    slots = {
+        "recovery_day": {
+            "source_window": ["a", "z"],
+            "items": [item("1", "changed"), item("2", "new")],
+        },
+        "early": {"source_window": ["a", "b"], "items": [item("1", "original")]},
+    }
+    picked = unique_documents(slots)
+    assert [row["key"] for row in picked["early"]["items"]] == ["original"]
+    assert [row["key"] for row in picked["recovery_day"]["items"]] == ["new"]
+    assert picked["recovery_day"]["supplied_count"] == 2

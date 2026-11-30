@@ -42,6 +42,7 @@ from .daily_contract import (
     receipts,
     stage_status,
     tally,
+    unique_documents,
     version_order,
 )
 from .decisions import PublicCase, batch_request
@@ -651,18 +652,7 @@ def _live(control: Path, out: Path, config: Path, adapter: Path, slot: str) -> N
             raise ValueError("P10_SLOT_CANNOT_BE_REPLACED")
         packages[name] = (segment, package)
         slots[name] = binding
-    # Hourly windows and final tails are disjoint except for a whole-window recovery.
-    # Preserve each admitted window and suppress exact replay across overlapping windows.
-    picked = set()
-    effective = {}
-    for name in sorted(slots, key=lambda n: (slots[n]["source_window"][1], n)):
-        source = slots[name]
-        useful = []
-        for item in source["items"]:
-            if item["key"] not in picked:
-                useful.append(item)
-                picked.add(item["key"])
-        effective[name] = dict(source, items=useful, supplied_count=len(source["items"]))
+    effective = unique_documents(slots)
     _atomic(slots_path, slots)
     if slot == "seal":
         print(json.dumps(seal(folder, day, versions, effective, prereg_sha)["counts"]))

@@ -319,7 +319,8 @@ class WindowBuilder:
         effective_start = start
         repaired = False
         if batch == "0800" and not (news_root / "2230" / "P10-OWNER-RETURN.json").exists():
-            effective_start = start.replace(hour=8, minute=0, second=0, microsecond=0)
+            repair_day = prev_trade_session or start.date().isoformat()
+            effective_start = datetime.fromisoformat(repair_day + "T08:00:00").replace(tzinfo=start.tzinfo)
             repaired = True
 
         coverage = self.coverage_clock()

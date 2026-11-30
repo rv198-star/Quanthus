@@ -28,3 +28,9 @@ def test_initial_result_day_is_skipped_before_0800():
     assert not launch.should_skip_initial_prewindow(
         launch.time(6, 15), "2026-12-02", "2026-12-01"
     )
+
+
+def test_initial_result_day_seal_is_skipped():
+    assert launch.should_skip_initial_seal("seal", "2026-12-01", "2026-12-01")
+    assert not launch.should_skip_initial_seal("seal", "2026-12-02", "2026-12-01")
+    assert not launch.should_skip_initial_seal("rolling", "2026-12-01", "2026-12-01")

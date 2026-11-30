@@ -96,6 +96,10 @@ def should_skip_initial_prewindow(
     return current_time < time(8) and selected_result_date == first_result_date
 
 
+def should_skip_initial_seal(mode: str, current_day: str, first_result_date: str) -> bool:
+    return mode == "seal" and current_day == first_result_date
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("check", "day", "night", "rolling", "seal"))
@@ -164,6 +168,11 @@ def main() -> None:
     selected = select_session(active, now.date().isoformat())
     if should_skip_initial_prewindow(
         now.time(), selected["result_date"], approved["sessions"][0]["result_date"]
+    ):
+        print("FIRST_FORMAL_SESSION_NOT_STARTED")
+        return
+    if should_skip_initial_seal(
+        args.mode, now.date().isoformat(), approved["sessions"][0]["result_date"]
     ):
         print("FIRST_FORMAL_SESSION_NOT_STARTED")
         return

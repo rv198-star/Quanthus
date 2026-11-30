@@ -1045,6 +1045,15 @@ class P11FormalProductionRunner:
             coverage_admission=coverage_admission,
             replay_context_token=replay_token,
             consumption_evidence=consumption_evidence,
+            # Round fullpool-evaluation-dev1-r1 fix2 (P11 disposition 1beaa95b
+            # item 2): inside the verified historical admission context the
+            # readability verdicts bind the same real evaluation-reference
+            # instant minted into the package_clock proof (the October
+            # shared_observed_clock precedent).  Without the context None
+            # keeps the legacy call shape byte-identical.
+            as_observed_at=(
+                evaluation_observed_at if replay_token is not None else None
+            ),
         )
         inner = P11HistoryRunner(
             runner_ref_id=self._inner.runner_ref.ref_id,

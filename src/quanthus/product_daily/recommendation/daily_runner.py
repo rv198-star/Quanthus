@@ -607,19 +607,37 @@ def run_daily_advice_from_raw(
         type(numeric_context) is OctoberReplayContext
         and numeric_context.context_id == "october_replay_as_observed"
     )
+    # Round fullpool-evaluation-dev1-r1 fix2 (P11 disposition 1beaa95b item 2):
+    # the verified historical-replay token admits the SAME day-level warm-up
+    # evidence for rows strictly BEFORE the T-1 scan session - same-version
+    # venue calendar is_open, the day-line calendar_session_id match, the
+    # three-key listing interval day-level proof (sessions wholly inside the
+    # interval count in, wholly outside count out, boundary-straddling days
+    # stay isolated per-security) and source-version readability against THIS
+    # run's real read.  Original null clocks stay verbatim null on the closure
+    # rows.  Rows carrying native clocks and every T-1/T scan row, the T close,
+    # T+1 execution and formal qualification keep their strict semantics -
+    # the warm-up admission never reaches them.  The October literal keeps its
+    # exact byte-identical legacy behaviour (T-1 warmup semantics unchanged).
+    _historical_ok = (
+        type(numeric_context) is HistoricalReplayContext
+        and numeric_context.context_id == "historical_replay_as_observed"
+    )
     if scan_trading_dates is not None and not _date_context_ok:
-        # A bounded scan calendar is an as-observed projection: only the
-        # versioned replay entry (which mints the private token) may supply it.
-        raise ProductDailyError(
-            "scan_calendar_requires_replay_context",
-            "scan_trading_dates requires the versioned as-observed replay context",
-        )
+        if not _historical_ok:
+            # A bounded scan calendar is an as-observed projection: only the
+            # versioned replay entry (which mints the private token) may supply it.
+            raise ProductDailyError(
+                "scan_calendar_requires_replay_context",
+                "scan_trading_dates requires the versioned as-observed replay context",
+            )
     if as_observed_at is not None and not _date_context_ok:
-        raise ProductDailyError(
-            "as_observed_clock_requires_replay_context",
-            "as_observed_at requires the versioned as-observed replay context",
-        )
-    if _date_context_ok:
+        if not _historical_ok:
+            raise ProductDailyError(
+                "as_observed_clock_requires_replay_context",
+                "as_observed_at requires the versioned as-observed replay context",
+            )
+    if _date_context_ok or _historical_ok:
         if as_observed_at is None:
             # An as-observed run must carry its actual-read instant so a sealed
             # version's readability can be judged; a missing independent clock
@@ -630,6 +648,23 @@ def run_daily_advice_from_raw(
             )
         if as_observed_at.tzinfo is None or as_observed_at.utcoffset() is None:
             raise ProductDailyError("invalid_as_observed_clock", "as_observed_at must be tz-aware")
+    # The T-1 scan-session boundary: warm-up day-level rows are admitted only
+    # STRICTLY BEFORE the session immediately preceding the signal date on the
+    # venue calendar.  T-1 and T rows always keep their strict native-clock
+    # requirement (the scan compares T-1/T facts with real coordinates).  When
+    # the bounded scan calendar is supplied, T-1 is its greatest date strictly
+    # before the signal date; otherwise the boundary falls back to the legacy
+    # day-before-signal rule the October entry already used.
+    _warmup_boundary: date | None = None
+    if scan_trading_dates is not None:
+        _prior_sessions = sorted(d for d in scan_trading_dates if d < signal_date)
+        if _prior_sessions:
+            _warmup_boundary = _prior_sessions[-1]
+
+    def _warmup_admitted(day: date) -> bool:
+        if _historical_ok and _warmup_boundary is not None:
+            return day < _warmup_boundary
+        return day < signal_date
     # Account and raw closures are bound even when a particular market input fails.
     raw_closures = [raw_security_input_closure(item) for item in raw]
 
@@ -711,14 +746,18 @@ def run_daily_advice_from_raw(
             # token) - a strict/forward caller keeps the per-bar instant
             # requirement.  close_at stays the ORIGINAL null, never borrowed.
             _role_source_clock = (
-                _date_context_ok and item.knowledge_clock_role == "calendar_source_knowledge_from"
+                (_date_context_ok or _historical_ok) and item.knowledge_clock_role == "calendar_source_knowledge_from"
             )
             # The dates whose envelope cutoff matched the same venue+session
             # source calendar knowledge_from (computed by the versioned
             # as-observed entry).  Only those rows move the PIT coordinate to
             # the business fact instant; every other row keeps its original
             # cutoff/identity.
-            _matched_days = item.source_calendar_matched_dates if _date_context_ok else None
+            _matched_days = (
+                item.source_calendar_matched_dates
+                if (_date_context_ok or _historical_ok)
+                else None
+            )
             facts_row = compute_security_feature_facts(
                 security_id=identity.security_id,
                 bars=item.bars,
@@ -740,7 +779,7 @@ def run_daily_advice_from_raw(
                     continue
                 close_at, source_cutoff = close_map.get(day), cutoff_map.get(day)
                 matched = _matched_days is not None and day in _matched_days
-                if _date_context_ok and matched:
+                if (_date_context_ok or _historical_ok) and matched:
                     # Source-calendar-matched row under the verified
                     # calendar_source_knowledge_from role: the envelope's
                     # knowledge_cutoff equals the SAME venue+session_date source
@@ -781,7 +820,7 @@ def run_daily_advice_from_raw(
                             }
                         )
                     if close_at is None:
-                        if day < signal_date:
+                        if _warmup_admitted(day):
                             if source_cutoff is None:
                                 security_date_rows.append(
                                     {
@@ -790,13 +829,18 @@ def run_daily_advice_from_raw(
                                         "kind": "date_context_warmup_row",
                                     }
                                 )
+                        elif day != signal_date:
+                            # A non-warmup non-signal row (T-1 or any later
+                            # scan row) with a null native clock keeps the
+                            # strict failure shape - no day-level admission.
+                            raise ProductDailyError("missing_session_clock", f"{code}: {day}")
                         else:
                             raise ProductDailyError(
                                 "missing_close_at",
                                 f"{code}: signal {day} lacks a native close",
                             )
                     pit_cutoff = close_at
-                elif _date_context_ok:
+                elif _date_context_ok or _historical_ok:
                     # Un-matched as-observed rows keep the original r3/r4
                     # semantics verbatim: a close-missing + knowledge-role row
                     # is a real source-clock row (knowledge bound = its source
@@ -806,7 +850,7 @@ def run_daily_advice_from_raw(
                     if (
                         close_at is None
                         and source_cutoff is not None
-                        and day < signal_date
+                        and _warmup_admitted(day)
                         and _role_source_clock
                     ):
                         security_source_clock_rows.append(
@@ -818,7 +862,7 @@ def run_daily_advice_from_raw(
                                 "source_knowledge_from": source_cutoff.isoformat(),
                             }
                         )
-                    elif close_at is None and source_cutoff is None and day < signal_date:
+                    elif close_at is None and source_cutoff is None and _warmup_admitted(day):
                         security_date_rows.append(
                             {
                                 "security_code": code,

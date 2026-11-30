@@ -772,6 +772,7 @@ def action_rows_projectable(
     rows,
     *,
     identity: Mapping[str, Any],
+    effective_window: frozenset[str] | None = None,
 ) -> str | None:
     """Fail-closed projectability check over a security's raw action rows.
 
@@ -779,11 +780,27 @@ def action_rows_projectable(
     panel feature shape, else the first named defect.  Only IMPLEMENTED rows
     are adjustments; NO_DISTRIBUTION/PROPOSED rows never project (they are
     consumed by the coverage semantics, not the panel).
+
+    Round fullpool-evaluation-dev1-r1 fix1 (P11 disposition 1beaa95b item 1):
+    when effective_window is supplied (ISO session strings of the security's
+    signed scan/returns consumption windows), only rows whose effective date
+    lies INSIDE the window are validated.  Rows certainly outside both
+    windows - and therefore unable to affect the first-anchor baseline or any
+    in-window adjacent return - stay in the H1 original verbatim and are
+    excluded from consumption validation (002294's 2026-05-26 dividend rows
+    are the canonical example).  Rows that cannot be located in or out of the
+    window (missing/unparseable effective date) are NOT excludable and keep
+    the original full validation; in-window conflicts stay hard refusals.
     """
     implemented = [r for r in rows or () if isinstance(r, Mapping) and is_implemented(r)]
     by_date: dict[str, int] = {}
     for row in implemented:
         eff = row_effective_date(row)
+        if eff is not None and effective_window is not None and eff not in effective_window:
+            # Certainly out-of-window: excluded from consumption validation
+            # (and projection) - the original row is preserved in the H1
+            # closure verbatim and never reaches the panel.
+            continue
         if eff is None:
             return "implemented row %s lacks ex_date" % str(row.get("corporate_action_id") or "?")
         conflicts = raw_row_owner_conflicts(row, identity)
@@ -818,6 +835,7 @@ def project_raw_action_rows(
     *,
     identity: Mapping[str, Any],
     signed_publication: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+    effective_window: frozenset[str] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Panel-only projection of one security's H1 raw action rows.
 
@@ -829,6 +847,13 @@ def project_raw_action_rows(
         day-level source knowledge date (announcement first);
       * projectability is checked by the caller first - rows reaching this
         projection have already passed action_rows_projectable.
+
+    Round fullpool-evaluation-dev1-r1 fix1 (P11 disposition 1beaa95b item 1):
+    when effective_window is supplied, IMPLEMENTED rows certainly outside the
+    window are not projected at all (they cannot affect in-window adjacent
+    returns and stay H1-verbatim).  Feature-shaped passthrough rows are
+    already consumption-projected and keep their existing downstream
+    filtering; they are never window-filtered here.
     """
     out: list[dict[str, Any]] = []
     feature_seen: set[tuple] = set()
@@ -849,6 +874,13 @@ def project_raw_action_rows(
                 out.append(dict(row))
             continue
         if is_implemented(row):
+            eff_pre = row_effective_date(row)
+            if (
+                eff_pre is not None
+                and effective_window is not None
+                and eff_pre not in effective_window
+            ):
+                continue
             implemented.append(row)
     implemented.sort(
         key=lambda r: (row_effective_date(r) or "", str(r.get("corporate_action_id") or ""))

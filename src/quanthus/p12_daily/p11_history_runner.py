@@ -127,6 +127,11 @@ class P11Bindings:
     # strict/daily callers reproduce the byte-identical legacy call shape.
     replay_context_token: Any = None
     consumption_evidence: Any = None
+    # Round fullpool-evaluation-dev1-r1 fix2 (P11 disposition 1beaa95b item 2):
+    # the actual-read instant of THIS run, forwarded as the as-observed
+    # readability reference for sealed source versions inside the verified
+    # historical admission context.  None outside that context.
+    as_observed_at: Any = None
 
 
 @dataclass(frozen=True)
@@ -210,6 +215,7 @@ class P11HistoryRunner:
                 coverage_admission=b.coverage_admission,
                 replay_context_token=b.replay_context_token,
                 consumption_evidence=b.consumption_evidence,
+                as_observed_at=b.as_observed_at,
             )
         except FactError:
             raise

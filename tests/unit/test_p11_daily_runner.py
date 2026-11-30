@@ -1060,6 +1060,207 @@ def test_source_clock_role_refused_on_bare_string(runner, resources):
     assert "unknown_numeric_context" in str(exc.value)
 
 
+# --- fix2 (fullpool-evaluation-dev1-r1 / P11 disposition 1beaa95b item 2):
+# the verified historical-replay token admits day-level warm-up evidence for
+# rows strictly BEFORE the T-1 scan session, with the four-factor proof,
+# while native-clock rows and the T-1/T rows keep strict semantics. ---------
+
+
+def _new_historical_token():
+    from quanthus.product_daily.recommendation.contracts import (
+        _new_historical_replay_context,
+    )
+
+    return _new_historical_replay_context("historical_replay_as_observed")
+
+
+def _historical_gap_raw(code: str, gap_days: int = 42) -> RawSecurityInput:
+    """The warehouse's true null-clock shape for the historical matrix:
+    the trailing early-window rows (strictly before T-1) carry explicit null
+    native clocks while T-1 and T keep their real instants - 002238's 2026-08
+    shape in miniature."""
+
+    from dataclasses import replace as _replace
+
+    raw = _trend_raw(code)
+    days = [bar.session_date for bar in raw.bars]
+    # gap rows: the LAST 42+2 sessions minus the final two (T-1, T) - all
+    # strictly before the T-1 boundary.
+    gaps = set(days[-(gap_days + 2) : -2])
+    assert len(gaps) == gap_days
+    close_map = dict(raw.close_at_by_date)
+    cutoff_map = dict(raw.knowledge_cutoff_by_date)
+    for day in gaps:
+        close_map[day] = None
+        cutoff_map[day] = None
+    return _replace(
+        raw,
+        close_at_by_date=close_map,
+        knowledge_cutoff_by_date=cutoff_map,
+    )
+
+
+def _historical_source_clock_raw(code: str, gap_days: int = 42) -> RawSecurityInput:
+    """Same gap shape with the #749 source-knowledge clock role: close-missing
+    warm-up rows carry the source calendar knowledge_from as their decision
+    coordinate (matched proof shape), strictly before T-1."""
+
+    from dataclasses import replace as _replace
+    from datetime import datetime
+
+    raw = _historical_gap_raw(code, gap_days)
+    stamp = datetime.fromisoformat("2026-10-14T16:28:52.274625+00:00")
+    cutoff = {d: (stamp if v is None else v) for d, v in raw.knowledge_cutoff_by_date.items()}
+    matched_days = frozenset(
+        d for d, v in cutoff.items() if v is not None and raw.close_at_by_date.get(d) is None
+    )
+    return _replace(
+        raw,
+        knowledge_clock_role="calendar_source_knowledge_from",
+        knowledge_cutoff_by_date=cutoff,
+        source_calendar_matched_dates=matched_days,
+    )
+
+
+def _historical_scan_dates(raw: RawSecurityInput) -> tuple:
+    """The bounded scan calendar the entry computes: the security's own bar
+    sessions plus the next session (fixture shape approximates bar_context)."""
+    return tuple(sorted({b.session_date for b in raw.bars} | {NEXT_OPEN.date()}))
+
+
+def _run_historical(runner, resources, raws, **kw):
+    from datetime import timezone
+
+    kw.setdefault("as_observed_at", datetime(2026, 11, 24, 15, 0, tzinfo=timezone.utc))
+    consumption_evidence = {"replay": "fix2", **dict(kw.pop("consumption_evidence", {}) or {})}
+    return _run(
+        runner,
+        resources,
+        raws,
+        numeric_context=_new_historical_token(),
+        consumption_evidence=consumption_evidence,
+        source_policy=kw.pop("source_policy", _replay_source()),
+        **kw,
+    )
+
+
+def test_historical_token_admits_warmup_rows_before_tminus1(runner, resources):
+    """Under the verified historical token the 42 close-null warm-up rows (all
+    strictly before T-1 in this fixture) are admitted with day-level evidence
+    and named verbatim on the closure."""
+    raw = _historical_gap_raw("600000")
+    scan_dates = _historical_scan_dates(raw)
+    out = _run_historical(
+        runner,
+        resources,
+        [raw],
+        scan_trading_dates=scan_dates,
+    )
+    assert out.result.publishable is True
+    rows = out.source_closure["consumption_evidence"]["date_context_rows"]
+    assert len(rows) == 42
+    assert all(r["kind"] == "date_context_warmup_row" for r in rows)
+    # The original nulls stay original - the rows never borrow a clock.
+    assert all(r["session_date"] for r in rows)
+
+
+def test_historical_token_strict_for_native_clock_rows(runner, resources):
+    """Rows carrying native clocks keep their exact strict semantics - a real
+    clocked series publishes without any warm-up rows at all."""
+    raw = _trend_raw("600000")
+    scan_dates = _historical_scan_dates(raw)
+    out = _run_historical(
+        runner,
+        resources,
+        [raw],
+        scan_trading_dates=scan_dates,
+    )
+    assert out.result.publishable is True
+    ce = out.source_closure.get("consumption_evidence") or {}
+    assert not ce.get("date_context_rows")
+
+
+def test_historical_tminus1_null_close_strict_refusal(runner, resources):
+    """A null close on the T-1 scan row itself is never warm-up-admitted:
+    the T-1 boundary keeps strict native-clock semantics."""
+    from dataclasses import replace as _replace
+
+    raw = _trend_raw("600000")
+    days = [b.session_date for b in raw.bars]
+    tminus1 = days[-2]
+    close_map = dict(raw.close_at_by_date)
+    cutoff_map = dict(raw.knowledge_cutoff_by_date)
+    close_map[tminus1] = None
+    cutoff_map[tminus1] = None
+    raw = _replace(raw, close_at_by_date=close_map, knowledge_cutoff_by_date=cutoff_map)
+    scan_dates = _historical_scan_dates(raw)
+    with pytest.raises(ProductDailyError) as exc:
+        _run_historical(
+            runner,
+            resources,
+            [raw],
+            scan_trading_dates=scan_dates,
+        )
+    text = str(exc.value)
+    assert "missing_raw_inputs" in text or "missing_session_clock" in text, text
+
+
+def test_historical_signal_day_null_close_refused(runner, resources):
+    """A missing T close stays missing_close_at even inside the admitted
+    context - the signal row is never a day-level row."""
+    from dataclasses import replace as _replace
+
+    raw = _trend_raw("600000")
+    days = [b.session_date for b in raw.bars]
+    close_map = dict(raw.close_at_by_date)
+    close_map[days[-1]] = None
+    raw = _replace(raw, close_at_by_date=close_map)
+    scan_dates = _historical_scan_dates(raw)
+    with pytest.raises(ProductDailyError) as exc:
+        _run_historical(
+            runner,
+            resources,
+            [raw],
+            scan_trading_dates=scan_dates,
+        )
+    assert "missing_close_at" in str(exc.value) or "missing_raw_inputs" in str(exc.value)
+
+
+def test_historical_source_version_after_read_refused(runner, resources):
+    """A source version whose archive knowledge_from postdates THIS run's real
+    read is isolated by dependency - a late source never silently passes."""
+    from datetime import timezone
+
+    raw = _historical_source_clock_raw("600000")
+    scan_dates = _historical_scan_dates(raw)
+    # The fixture stamp is 2026-10-14; pretend the run read BEFORE that stamp.
+    with pytest.raises(ProductDailyError) as exc:
+        _run_historical(
+            runner,
+            resources,
+            [raw],
+            scan_trading_dates=scan_dates,
+            as_observed_at=datetime(2026, 10, 1, 0, 0, tzinfo=timezone.utc),
+        )
+    assert "source_version_after_actual_read" in str(exc.value) or "missing_raw_inputs" in str(exc.value)
+
+
+def test_historical_source_clock_rows_named_with_read_clock(runner, resources):
+    """Source-knowledge clock rows admitted under the token carry the actual
+    read instant verbatim in the closure - provenance the disposition demands."""
+    raw = _historical_source_clock_raw("600000")
+    scan_dates = _historical_scan_dates(raw)
+    out = _run_historical(
+        runner,
+        resources,
+        [raw],
+        scan_trading_dates=scan_dates,
+    )
+    rows = out.source_closure["consumption_evidence"]["source_knowledge_clock_rows"]
+    assert rows
+    assert all(r.get("actual_read_at") for r in rows)
+
+
 def test_source_clock_role_after_real_read_isolated(runner, resources):
     """A USED source version whose archive knowledge_from is later than this
     run's actual read was not yet acquired - the row is isolated by

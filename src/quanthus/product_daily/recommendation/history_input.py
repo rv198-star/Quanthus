@@ -787,6 +787,7 @@ def _actions_from(
     *,
     identity: IdentityFacts | None = None,
     signed_publication: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+    effective_window: frozenset[str] | None = None,
 ) -> tuple[CorporateAction, ...]:
     # Round coverage-admission-fix-dev1-succ6-r1: the H1 envelope transports
     # the original dwd_corporate_action rows byte-verbatim (the consumption
@@ -813,12 +814,17 @@ def _actions_from(
             "stock_code": identity.stock_code,
             "listing_code": identity.listing_code,
         }
-        defect = action_rows_projectable(raw_rows, identity=ident_map)
+        defect = action_rows_projectable(
+            raw_rows, identity=ident_map, effective_window=effective_window
+        )
         if defect is not None:
             _fail("invalid_raw_history", "actions[] raw rows unprojectable: " + defect)
         raw_rows = list(
             project_raw_action_rows(
-                raw_rows, identity=ident_map, signed_publication=signed_publication
+                raw_rows,
+                identity=ident_map,
+                signed_publication=signed_publication,
+                effective_window=effective_window,
             )
         )
     out: list[CorporateAction] = []
@@ -1170,6 +1176,26 @@ def raw_security_inputs_from_history(
     if as_observed:
         for row in history.calendar_rows:
             cal_knowledge[(row.venue_id, row.session_date)] = row.knowledge_from
+    # Round fullpool-evaluation-dev1-r1 fix1 (P11 disposition 1beaa95b item 1):
+    # the consumption window the action validation/projection actually depends
+    # on - the signed scan two-session [T-1, T] and the contiguous 61 open
+    # sessions ending at T (returns).  Computed once per batch from the bound
+    # venue calendar rows, the same derivation the scan calendar and the
+    # replay bar-context window use: the last <=61 contiguous open sessions
+    # ending at the market date.  Rows certainly outside both windows - and
+    # unable to affect the first-anchor baseline or any in-window adjacent
+    # return - stay in the H1 original verbatim and are excluded from
+    # consumption validation.  In-window conflicts keep their hard refusal.
+    from quanthus.product_daily.recommendation.paper_replay import (
+        bar_context_window as _bar_context_window,
+    )
+
+    _open_sessions_sorted = tuple(
+        sorted({row.session_date for row in history.calendar_rows if row.is_open})
+    )
+    _consumption_window = frozenset(
+        d.isoformat() for d in _bar_context_window(_open_sessions_sorted, history.market_date)
+    )
     # Duplicate guard keys on the LISTING id (a relisted entity reuses
     # security_id across listings); see the check below.
     seen_ids: set[str] = set()
@@ -1459,7 +1485,11 @@ def raw_security_inputs_from_history(
         try:
             bars = _bars_from(sec_o, si)
             actions = _actions_from(
-                sec_o, si, identity=identity, signed_publication=signed_publication
+                sec_o,
+                si,
+                identity=identity,
+                signed_publication=signed_publication,
+                effective_window=_consumption_window,
             )
             exceptions = _exceptions_from(sec_o, si, october_replay=as_observed)
             limits = _limits_from(sec_o, si)
@@ -1751,6 +1781,16 @@ def run_daily_advice_from_history(
     # relabelled October-known.  Their business content date is checked by the
     # caller before entry; this only keeps the archival clocks honest.
     as_observed = kwargs.pop("as_observed", False)
+    # Round fullpool-evaluation-dev1-r1 fix2 (P11 disposition 1beaa95b item 2):
+    # the verified historical-replay token carries the same as-observed input
+    # semantics as the October entry - source-calendar knowledge clocks prove
+    # the warm-up rows' decision coordinates, sealed post-cutoff members are
+    # admitted as named post-cutoff archives (never relabelled), and the
+    # readability verdicts bind THIS run's real read instant.  A strict/forward
+    # caller never holds the private token, so the strict path keeps its exact
+    # byte-identical shape.
+    if kwargs.get("replay_context_token") is not None:
+        as_observed = True
     observed_sink = kwargs.pop("observed_sink", None)
     history = load_raw_history(raw_history, as_observed=as_observed, observed_sink=observed_sink)
     facts = kwargs.get("facts")
@@ -1907,6 +1947,24 @@ def run_daily_advice_from_history(
         scan_trading_dates = tuple(sorted({*window, facts.next_session}))
     elif replay_context_token is not None:
         replay_token = replay_context_token
+        # Round fullpool-evaluation-dev1-r1 fix2 (P11 disposition 1beaa95b
+        # item 2): the verified historical-replay token path consumes the SAME
+        # bounded scan calendar and actual-read instant as the October entry -
+        # warm-up day-level evidence is only meaningful inside this bounded
+        # calendar, and the readability verdicts need the real read clock of
+        # THIS run.  Without it the scan calendar derives from the unbounded
+        # universe-membership union (a 1991 listing would drag pre-scope
+        # sessions into require_scan_date) and no as-observed readability
+        # exists at all.
+        from quanthus.product_daily.recommendation.paper_replay import (
+            bar_context_window as _bcw,
+        )
+
+        open_sessions = tuple(
+            sorted({row.session_date for row in history.calendar_rows if row.is_open})
+        )
+        window = _bcw(open_sessions, history.market_date)
+        scan_trading_dates = tuple(sorted({*window, facts.next_session}))
     # The as-observed replay's actual-read instant is bound into the signed
     # closure so each row's source clock can be re-read against THIS run's
     # real read.  It is forwarded to the raw runner ONLY alongside the private

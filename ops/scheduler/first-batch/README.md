@@ -1,0 +1,31 @@
+# First-batch scheduler adapter (Prefect 3.9.5 OSS)
+
+Bounded pilot infrastructure for the Quanthus scheduler migration first
+batch: CN02 single-node P11 #541 fixed precomputation reproduction. This
+directory carries the versioned adapter layer required by the migration
+plan's blocker list; it is not a business module and never rewrites data
+admission, PIT or business state. Business receipts remain the authority.
+
+## Contents
+
+- `prefect_adapter.py` — adapter library and services:
+  - three-layer idempotency classification (concurrent business-lock refusal,
+    completed-key serial short-circuit, platform idempotency key) mapping to
+    distinct Completed/Skipped/RejectedDuplicate outcomes;
+  - pool/queue stop-intake (PATCH paused) and full-pool cleanup drill with
+    zero-activity verification;
+  - Submitting/Running worker-zombie watchdog with auto CRASHED disposal and
+    alert;
+  - loopback webhook alert sink with durable spool receipts.
+- `first_batch_flows.py` — Prefect flows delivering the business entries.
+- `standin_business.py` — simulated-contract business stand-in for platform
+  mechanics drills (never a substitute for real admission conclusions).
+- `factor541_entry.py` — real #541 entry: input member verification, frozen
+  budget assembly, fixed-runtime invocation and receipt/READY verification.
+
+## Isolation contract
+
+All services bind loopback only. PILOT_ROOT, UV/PIP caches and TMPDIR point
+at the isolated root on the node. 17:30-22:30 CST daily-window: no heavy
+runs, no SIGKILL drills. Production systemd for #724 is untouched.
+

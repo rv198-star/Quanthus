@@ -161,6 +161,7 @@ def send(sealed: Path, output: Path, expected_result_date: str | None = None) ->
             "result_date": result_date,
             "versions": receipt.get("versions"),
             "recipient": recipient,
+            "receipt_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         }
         _atomic(transport, record)
         return record
@@ -180,6 +181,7 @@ def send(sealed: Path, output: Path, expected_result_date: str | None = None) ->
         "result_date": result_date,
         "versions": receipt.get("versions"),
         "recipient": recipient,
+        "receipt_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "data_confidence": sorted(
             {str(card.get("data_confidence")) for card in draft.get("cards", [])}
         ),

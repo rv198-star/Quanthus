@@ -90,6 +90,12 @@ def select_session(active: list[dict[str, str]], current_day: str) -> dict[str, 
     return selected
 
 
+def should_skip_initial_prewindow(
+    current_time: time, selected_result_date: str, first_result_date: str
+) -> bool:
+    return current_time < time(8) and selected_result_date == first_result_date
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("check", "day", "night", "rolling", "seal"))
@@ -156,6 +162,11 @@ def main() -> None:
     # session opens, prefer the row whose previous session is today so the
     # first hourly batch is assigned to the next result date.
     selected = select_session(active, now.date().isoformat())
+    if should_skip_initial_prewindow(
+        now.time(), selected["result_date"], approved["sessions"][0]["result_date"]
+    ):
+        print("FIRST_FORMAL_SESSION_NOT_STARTED")
+        return
     day = Day(
         date.fromisoformat(selected["previous_session"]),
         date.fromisoformat(selected["result_date"]),

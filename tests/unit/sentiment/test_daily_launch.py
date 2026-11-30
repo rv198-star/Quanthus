@@ -19,3 +19,12 @@ def test_window_open_prefers_next_result_day():
 def test_before_next_window_keeps_earlier_result_day():
     active = [{"previous_session": "2026-11-30", "result_date": "2026-12-01"}]
     assert launch.select_session(active, "2026-12-01")["result_date"] == "2026-12-01"
+
+
+def test_initial_result_day_is_skipped_before_0800():
+    assert launch.should_skip_initial_prewindow(
+        launch.time(6, 15), "2026-12-01", "2026-12-01"
+    )
+    assert not launch.should_skip_initial_prewindow(
+        launch.time(6, 15), "2026-12-02", "2026-12-01"
+    )

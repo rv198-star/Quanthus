@@ -1365,16 +1365,29 @@ def lane_project_composition(
     frequency: str,
     projection_root: Path,
     rules: dict[str, Any],
+    budget: Any = None,
 ) -> dict[str, Any]:
-    """Produce a lane-pure composition plan with physically filtered inputs.
+    """Produce a lane-pure composition plan with minimal physical duplication.
 
-    Reads the plan the existing build_composition_plan produced, filters every
-    interval-carrying parquet input (predecessor lineage and period delta) to
-    the lane rows, writes the filtered copies under the job-local projection
-    root, and rewrites the file items honestly: new sha256/size/rows, upstream
-    identity preserved.  Interval-free inputs pass through by reference.  The
-    rewritten plan uses a single job-local lane source so the existing native
-    assembler can consume it without any engine change.
+    Members are classified by column-only interval scans before any write:
+
+    - interval-free members carry no frequency rows: the plan references the
+      immutable upstream file directly (zero copies) under its original
+      source identity;
+    - interval-carrying members whose rows all belong to the lane are pure:
+      referenced in place without re-encoding;
+    - members with zero rows cannot carry foreign content: referenced in
+      place;
+    - members whose rows are entirely foreign are dropped without a copy;
+    - only genuinely mixed members are filtered into the job-local
+      projection root, where the assembler forwards them by rename (move)
+      instead of a second physical copy.
+
+    The plan keeps the original upstream sources so descriptor/hash closure
+    and the lineage chain are preserved byte-for-byte; the projection source
+    only covers freshly written filtered members.  Every plan item records
+    per-item upstream identity, and per-class byte counters make the
+    deduplication auditable against the input census.
     """
     if frequency not in FREQUENCY_VALUES:
         raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
@@ -1386,6 +1399,28 @@ def lane_project_composition(
     delta = Path(delta)
     projection_root = Path(projection_root)
     projection_root.mkdir(parents=True, exist_ok=True)
+
+    def guard_write(estimated: int) -> None:
+        if budget is not None:
+            budget.check(reserve=max(int(estimated), 0))
+
+    def scan_interval_kinds(source: Path) -> dict[str, Any]:
+        parquet = pq.ParquetFile(source)
+        total_rows = parquet.metadata.num_rows
+        if INTERVAL_COLUMN not in parquet.schema_arrow.names:
+            return {"kind": "interval_free", "rows": total_rows}
+        if total_rows == 0:
+            return {"kind": "vacuous_no_rows", "rows": 0}
+        values = set()
+        for batch in parquet.iter_batches(batch_size=200000, columns=[INTERVAL_COLUMN]):
+            values.update(str(v) for v in batch.column(0).to_pylist())
+            if frequency in values and len(values) > 1:
+                break  # mixed proven; purity requires the whole scan
+        if values == {frequency}:
+            return {"kind": "pure_lane", "rows": total_rows}
+        if frequency not in values:
+            return {"kind": "pure_foreign", "rows": total_rows, "distinct": sorted(values)}
+        return {"kind": "mixed", "rows": total_rows, "distinct": sorted(values)}
 
     def filter_file(source: Path, table: str, key: str) -> dict[str, Any]:
         parquet = pq.ParquetFile(source)
@@ -1399,11 +1434,13 @@ def lane_project_composition(
                 total += filtered.num_rows
         target = projection_root / table / (key + ".parquet")
         target.parent.mkdir(parents=True, exist_ok=True)
+        guard_write(int(source.stat().st_size))
         if batches:
             data = pa.Table.from_batches(batches, schema=parquet.schema_arrow)
         else:
             data = pa.Table.from_batches([], schema=parquet.schema_arrow)
         pq.write_table(data, target, compression="zstd")
+        guard_write(0)
         return {
             "rows": total,
             "size_bytes": target.stat().st_size,
@@ -1413,9 +1450,24 @@ def lane_project_composition(
 
     lane_plan = _json.loads(_json.dumps(plan))
     lane_plan["lane_frequency"] = frequency
-    lane_plan["lane_projection_note"] = "job-local filtered copies of predecessor/period inputs; upstream identities preserved per item"
+    lane_plan["lane_projection_note"] = (
+        "lane rows admitted by reference for interval-free/pure members; "
+        "only mixed members are physically filtered into the job-local projection root "
+        "and forwarded to the output by rename; upstream identities preserved per item"
+    )
+    counters = {
+        "referenced_interval_free": {"files": 0, "bytes": 0},
+        "referenced_pure_lane": {"files": 0, "bytes": 0},
+        "referenced_vacuous": {"files": 0, "bytes": 0},
+        "referenced_empty_placeholder": {"files": 0, "bytes": 0},
+        "dropped_pure_foreign": {"files": 0, "bytes": 0},
+        "filtered_mixed_written": {"files": 0, "bytes": 0, "input_bytes": 0},
+        "filtered_zero_lane_rows_written": {"files": 0, "bytes": 0},
+    }
     for table, entry in lane_plan["tables"].items():
         empty_placeholder = entry["rows"] == 0
+        dropped_or_filtered = False
+        first_foreign_source = None
         new_files = []
         for idx, item in enumerate(entry["files"]):
             declared_root = (
@@ -1427,31 +1479,56 @@ def lane_project_composition(
                 source_root = predecessor if item["source_id"] == "predecessor" else delta
             source_path = member(source_root, item["path"])
             key = table + "-" + str(idx)
-            parquet = pq.ParquetFile(source_path)
-            if INTERVAL_COLUMN not in parquet.schema_arrow.names or empty_placeholder:
-                # Interval-free input, or the single canonical empty-table
-                # placeholder: copying bytes verbatim keeps the empty partition
-                # identity unchanged (rewriting would rename/rehash a file that
-                # carries no frequency rows at all).
-                target = projection_root / table / (key + ".parquet")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                import shutil
-                shutil.copyfile(source_path, target)
-                new_files.append({
-                    "path": target.relative_to(projection_root).as_posix(),
-                    "table": item["table"],
-                    "partition": item["partition"],
-                    "rows": item["rows"],
-                    "size_bytes": item["size_bytes"],
-                    "sha256": file_sha(target),
-                    "source_id": "lane_projection",
-                    "lane_projection": "verbatim_empty_placeholder" if empty_placeholder else "verbatim_no_interval_column",
-                    "upstream_source_id": item["source_id"],
-                    "upstream_path": item["path"],
-                    "upstream_sha256": item["sha256"],
-                })
+            scan = scan_interval_kinds(source_path)
+            if empty_placeholder or scan["kind"] == "interval_free":
+                counter_key = "referenced_empty_placeholder" if empty_placeholder else "referenced_interval_free"
+                counters[counter_key]["files"] += 1
+                counters[counter_key]["bytes"] += item["size_bytes"]
+                referenced = dict(item)
+                referenced["lane_projection"] = (
+                    "referenced_empty_placeholder" if empty_placeholder else "referenced_no_interval_column"
+                )
+                referenced["upstream_source_id"] = item["source_id"]
+                referenced["upstream_path"] = item["path"]
+                referenced["upstream_sha256"] = item["sha256"]
+                new_files.append(referenced)
+                continue
+            if scan["kind"] == "pure_lane":
+                counters["referenced_pure_lane"]["files"] += 1
+                counters["referenced_pure_lane"]["bytes"] += item["size_bytes"]
+                referenced = dict(item)
+                referenced["lane_projection"] = "referenced_pure_lane_rows"
+                referenced["upstream_source_id"] = item["source_id"]
+                referenced["upstream_path"] = item["path"]
+                referenced["upstream_sha256"] = item["sha256"]
+                new_files.append(referenced)
+                continue
+            if scan["kind"] == "vacuous_no_rows":
+                counters["referenced_vacuous"]["files"] += 1
+                counters["referenced_vacuous"]["bytes"] += item["size_bytes"]
+                referenced = dict(item)
+                referenced["lane_projection"] = "referenced_vacuous_zero_rows"
+                referenced["upstream_source_id"] = item["source_id"]
+                referenced["upstream_path"] = item["path"]
+                referenced["upstream_sha256"] = item["sha256"]
+                new_files.append(referenced)
+                continue
+            if scan["kind"] == "pure_foreign":
+                counters["dropped_pure_foreign"]["files"] += 1
+                counters["dropped_pure_foreign"]["bytes"] += item["size_bytes"]
+                dropped_or_filtered = True
+                if first_foreign_source is None:
+                    first_foreign_source = source_path
                 continue
             result = filter_file(source_path, table, key)
+            dropped_or_filtered = True
+            if result["rows"]:
+                counters["filtered_mixed_written"]["files"] += 1
+                counters["filtered_mixed_written"]["bytes"] += result["size_bytes"]
+                counters["filtered_mixed_written"]["input_bytes"] += item["size_bytes"]
+            else:
+                counters["filtered_zero_lane_rows_written"]["files"] += 1
+                counters["filtered_zero_lane_rows_written"]["bytes"] += result["size_bytes"]
             new_files.append({
                 "path": result["path"],
                 "table": item["table"],
@@ -1465,69 +1542,118 @@ def lane_project_composition(
                 "upstream_path": item["path"],
                 "upstream_sha256": item["sha256"],
                 "upstream_rows": item["rows"],
+                "job_local_movable": True,
             })
         empty_candidates: list[dict[str, Any]] = []
         if not empty_placeholder:
             # The native contract forbids zero-row partitions inside a non-empty
-            # table.  A foreign-interval partition that filtered to nothing is
-            # removed entirely - including its census entry - while a zero-row
-            # member of a partition that still carries lane rows is retained as
-            # honest evidence of the projection.  Filtered zero-row members are
-            # remembered: if every frequency row disappears from the table they
-            # are the only schema-carrying candidates for the canonical empty
-            # placeholder below.
-            per_partition = {}
+            # table.  A partition whose lane rows all disappear is removed
+            # entirely - including its census entry - while a zero-row member of
+            # a partition that still carries lane rows is retained as honest
+            # evidence of the projection.  Zero-row members of dropped
+            # partitions are remembered as schema-carrying placeholder
+            # candidates for the whole-table-empty case below.
+            per_partition: dict[str, int] = {}
             for item in new_files:
                 per_partition[item["partition"]] = per_partition.get(item["partition"], 0) + item["rows"]
-            kept = []
+            final_files = []
             for item in new_files:
-                interval_free = INTERVAL_COLUMN not in pq.ParquetFile(projection_root / item["path"]).schema_arrow.names
-                if per_partition.get(item["partition"], 0) > 0 or interval_free:
-                    kept.append(item)
-                elif item["rows"] == 0 and item.get("lane_projection", "").startswith("filtered_to_"):
+                if per_partition.get(item["partition"], 0) > 0:
+                    final_files.append(item)
+                elif item["rows"] == 0:
                     empty_candidates.append(item)
-            if len(kept) != len(new_files):
-                new_files = kept
-        counts = {}
+            new_files = final_files
+        counts: dict[str, int] = {}
         for item in new_files:
             counts[item["partition"]] = counts.get(item["partition"], 0) + item["rows"]
         if not empty_placeholder:
             counts = {part: rows for part, rows in counts.items() if rows > 0}
         entry["files"] = new_files
-        entry["source_ids"] = ["lane_projection"]
         entry["expected_partition_rows"] = counts
         entry["rows"] = sum(counts.values())
-        if not empty_placeholder and entry["rows"] == 0 and (new_files or empty_candidates):
-            # Every interval-carrying member filtered to nothing: the lane table
-            # is honestly empty.  The native contract admits exactly one empty
-            # partition per empty table, so the first filtered zero-row member
-            # becomes that canonical placeholder; the rest of the empty members
-            # are dropped rather than renamed.
-            source_item = new_files[0] if new_files else empty_candidates[0]
+        if not empty_placeholder and entry["rows"] == 0:
+            # Every interval-carrying member disappeared from the lane: the lane
+            # table is honestly empty and the native contract admits exactly one
+            # empty partition.  Prefer a vacuous reference (keeps upstream byte
+            # identity); otherwise write one schema-only empty parquet derived
+            # from the first dropped foreign member's schema.
+            pool = new_files + empty_candidates
+            source_item = next(
+                (i for i in pool if i.get("lane_projection") == "referenced_vacuous_zero_rows"),
+                pool[0] if pool else None,
+            )
+            if source_item is None:
+                if first_foreign_source is None:
+                    raise BoundedError("BASE26_LANE_EMPTY_TABLE_WITHOUT_SCHEMA_SOURCE")
+                parquet = pq.ParquetFile(first_foreign_source)
+                target = projection_root / table / (table + "-empty-placeholder.parquet")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                pq.write_table(pa.Table.from_batches([], schema=parquet.schema_arrow), target, compression="zstd")
+                source_item = {
+                    "path": target.relative_to(projection_root).as_posix(),
+                    "table": table,
+                    "partition": "empty",
+                    "rows": 0,
+                    "size_bytes": target.stat().st_size,
+                    "sha256": file_sha(target),
+                    "source_id": "lane_projection",
+                    "lane_projection": "filtered_empty_placeholder_to_" + frequency,
+                    "job_local_movable": True,
+                }
+                counters["filtered_zero_lane_rows_written"]["files"] += 1
+                counters["filtered_zero_lane_rows_written"]["bytes"] += source_item["size_bytes"]
             placeholder = dict(source_item)
             placeholder["partition"] = "empty"
-            placeholder["lane_projection"] = "filtered_empty_placeholder_to_" + frequency
+            if not placeholder.get("lane_projection", "").startswith("referenced_"):
+                placeholder["lane_projection"] = "filtered_empty_placeholder_to_" + frequency
             entry["files"] = [placeholder]
             entry["expected_partition_rows"] = {"empty": 0}
             entry["rows"] = 0
-    lane_plan["sources"] = {
-        "lane_projection": {
-            "root": str(projection_root),
-            "descriptor": "LANE-PROJECTION.json",
-            "descriptor_sha256": "PENDING",
-            "role": "qualified_domain_output",
-            "quality_gate": "QUALIFIED_FOR_GOVERNANCE_RETENTION",
-        }
+        entry["source_ids"] = sorted({item["source_id"] for item in entry["files"]})
+        # Lineage: referenced members keep upstream lineage exactly; when rows
+        # were dropped or filtered the surviving triples are recomputed from
+        # the lane-visible rows so the registry matches the actual closure.
+        original_by_source = entry.get("lineage_by_source") or {}
+        if not dropped_or_filtered:
+            by_source = dict(original_by_source)
+        else:
+            by_source: dict[str, Any] = {}
+            for sid in sorted({i["source_id"] for i in entry["files"] if i["source_id"] != "lane_projection"}):
+                declared_root = (plan.get("sources") or {}).get(sid, {}).get("root")
+                root = Path(declared_root) if declared_root is not None else (predecessor if sid == "predecessor" else delta)
+                paths = [member(root, i["path"]) for i in entry["files"] if i["source_id"] == sid]
+                by_source[sid] = _lane_lineage(paths, budget)
+            lane_files = [i for i in entry["files"] if i["source_id"] == "lane_projection"]
+            if lane_files:
+                by_source["lane_projection"] = _lane_lineage(
+                    [projection_root / i["path"] for i in lane_files], budget
+                )
+        entry["lineage_by_source"] = by_source
+        entry["admitted_lineage"] = [
+            list(r) for r in sorted({tuple(r) for rs in by_source.values() for r in rs})
+        ]
+    lane_plan["sources"] = dict(plan.get("sources") or {})
+    lane_plan["sources"]["lane_projection"] = {
+        "root": str(projection_root),
+        "descriptor": "LANE-PROJECTION.json",
+        "descriptor_sha256": "PENDING",
+        "role": "qualified_domain_output",
+        "quality_gate": "QUALIFIED_FOR_GOVERNANCE_RETENTION",
     }
-    # The projection descriptor enumerates every filtered member with hashes.
+    # The projection descriptor enumerates freshly written filtered members
+    # with hashes.  Referenced members stay inside their original upstream
+    # source descriptors; the frozen input-plan already carries every
+    # upstream path/sha256 pair as evidence, so this descriptor stays lean.
     descriptor = {
-        "kind": "p10-base26-lane-projection-v1",
+        "kind": "p10-base26-lane-projection-v2",
         "frequency": frequency,
         "members": {
             item["path"]: {"sha256": item["sha256"], "size_bytes": item["size_bytes"], "rows": item["rows"]}
             for entry in lane_plan["tables"].values()
             for item in entry["files"]
+            if item["source_id"] == "lane_projection"
         },
+        "counters": counters,
         "upstream": {
             "predecessor": str(predecessor),
             "period_delta": str(delta),
@@ -1537,7 +1663,115 @@ def lane_project_composition(
     desc_path = projection_root / "LANE-PROJECTION.json"
     desc_path.write_text(_json2.dumps(descriptor, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
     lane_plan["sources"]["lane_projection"]["descriptor_sha256"] = file_sha(desc_path)
+    lane_plan["lane_projection_counters"] = counters
     return lane_plan
+
+
+def _lane_lineage(paths: list[Path], budget: Any) -> list[list[str]]:
+    """Distinct surviving (record_source, source_revision, source_artifact_sha256) triples."""
+    if not paths:
+        return []
+    from .base_build_composition import _lineage
+
+    return _lineage(paths, budget)
+
+
+class LaneProjectionTransfer:
+    """Forward ownership of freshly written lane-projection members by rename.
+
+    Unlike OwnedTransfer this root is not a sealed materialization: it is a
+    job-local directory written minutes earlier in the same attempt, whose
+    descriptor is frozen into the lane plan.  The move keeps every native
+    invariant - same device, exact bytes, single link, no target overwrite -
+    and leaves the upstream input roots untouched.
+    """
+
+    def __init__(self, *, root: Path, plan: dict[str, Any], output: Path) -> None:
+        import json as _json
+        from .base22_sources import disjoint_output, physical_path, _member, _fingerprint
+
+        self.root = physical_path(Path(root))
+        sources = [physical_path(Path(v["root"])) for k, v in plan["sources"].items() if k != "lane_projection"]
+        for other in sources:
+            disjoint_output(self.root, [other])
+        disjoint_output(output, [self.root, *sources])
+        if self.root.parent not in {output.parent, output.parent.parent}:
+            raise BoundedError("NATIVE_OWNED_TRANSFER_NOT_SAME_JOB")
+        descriptor_path = self.root / "LANE-PROJECTION.json"
+        if file_sha(descriptor_path) != plan["sources"]["lane_projection"]["descriptor_sha256"]:
+            raise BoundedError("NATIVE_OWNED_TRANSFER_BYTES_CHANGED")
+        descriptor = _json.loads(descriptor_path.read_bytes())
+        declared = descriptor.get("members", {})
+        self.files: dict[tuple[str, str], Path] = {}
+        self.snapshots = {}
+        bindings = []
+        for entry in plan["tables"].values():
+            for item in entry["files"]:
+                key = (item["source_id"], item["path"])
+                if item["source_id"] != "lane_projection" or not item.get("job_local_movable"):
+                    continue
+                member_decl = declared.get(item["path"])
+                if (
+                    member_decl is None
+                    or member_decl.get("sha256") != item["sha256"]
+                    or member_decl.get("size_bytes") != item["size_bytes"]
+                ):
+                    raise BoundedError("NATIVE_OWNED_TRANSFER_RECEIPT_MISMATCH")
+                path = _member(self.root, item["path"])
+                if (
+                    not path.is_file()
+                    or path.stat().st_nlink != 1
+                    or file_sha(path) != item["sha256"]
+                ):
+                    raise BoundedError("NATIVE_OWNED_TRANSFER_BYTES_CHANGED")
+                self.files[key] = path
+                self.snapshots[key] = _fingerprint(path)
+                bindings.append(
+                    {
+                        "source_id": key[0],
+                        "original_member": item.get("upstream_path", item["path"]),
+                        "owned_member": item["path"],
+                        "sha256": item["sha256"],
+                    }
+                )
+        self.registration = {
+            "kind": "job_local_lane_projection_forward_ownership_v1",
+            "root_archival": str(self.root),
+            "files": bindings,
+            "new_output": str(output),
+            "original_input_roots_moved": False,
+            "changed_or_failed_partition_bytes_retained": True,
+            "hardlink_or_symlink_created": False,
+        }
+        self.moved: list[str] = []
+
+    def move(self, item: dict[str, Any], target: Path) -> bool:
+        import os as _os
+        from .base22_sources import _fingerprint
+
+        key = (item["source_id"], item["path"])
+        source = self.files.get(key)
+        if source is None:
+            return False
+        if (
+            target.exists()
+            or target.parent.stat().st_dev != source.stat().st_dev
+            or _fingerprint(source) != self.snapshots[key]
+            or file_sha(source) != item["sha256"]
+        ):
+            raise BoundedError("NATIVE_OWNED_TRANSFER_CHANGED_OR_CROSS_DEVICE")
+        before = source.stat()
+        _os.rename(source, target)
+        after = target.stat()
+        if (
+            (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino)
+            or after.st_nlink != 1
+            or file_sha(target) != item["sha256"]
+        ):
+            raise BoundedError("NATIVE_OWNED_TRANSFER_INVARIANT_FAILED")
+        self.moved.append(str(target))
+        return True
+
 
 
 def materialize_dwd_lane(
@@ -1648,6 +1882,10 @@ def materialize_dwd_lane(
         frequency=frequency,
         projection_root=projection_root,
         rules=rules,
+        budget=budget,
+    )
+    projection_transfer = LaneProjectionTransfer(
+        root=projection_root, plan=lane_plan, output=budget.destination(output)
     )
     old = _json.loads(member(predecessor, "MATERIALIZATION.json").read_bytes())
     limitations = load_list(member(predecessor, "evidence/limitations.json"))
@@ -1667,7 +1905,7 @@ def materialize_dwd_lane(
     evidence["evidence/build/ODS-MATERIALIZATION.json"] = member(ods, "MATERIALIZATION.json")
     for name in ("PLAN.json", "CHECKPOINT.json", "WINDOWS.parquet"):
         evidence["evidence/build/windows/" + name] = member(windows, name)
-    return materialize_native_image(
+    record = materialize_native_image(
         plan=lane_plan,
         rules=rules,
         contract=contract,
@@ -1682,7 +1920,11 @@ def materialize_dwd_lane(
         wall_seconds=budget.limits.wall_seconds,
         config_root=config_root,
         profile=lane_dwd_profile(contract, frequency),
+        prebuilt_transfer=projection_transfer,
     )
+    record["lane_projection_counters"] = lane_plan.get("lane_projection_counters", {})
+    record["lane_projection_forwarded_members"] = len(projection_transfer.moved)
+    return record
 
 
 def lane_dwd_stage_builder(
@@ -1744,6 +1986,8 @@ def lane_dwd_stage_builder(
                 t: sum(r["rows"] for r in entry["files"]) for t, entry in record["layout"].items()
             },
             "resources": dict(budget.peak),
+            "lane_projection_counters": record.get("lane_projection_counters", {}),
+            "lane_projection_forwarded_members": record.get("lane_projection_forwarded_members", 0),
         }
 
     def verify(output, result):

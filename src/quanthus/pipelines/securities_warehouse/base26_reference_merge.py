@@ -385,11 +385,33 @@ def rewire_reference_tables(
                 "quality_gate": "QUALIFIED_FOR_GOVERNANCE_RETENTION",
             }
     if merge_receipts:
+        # The merge root becomes a first-class plan source: lane projection
+        # references its members in place, so the native assembler's source
+        # closure requires a compliant descriptor enumerating every merged
+        # member with exact hashes.  The manifest is written deterministically
+        # inside the same merge root and bound by sha256.
+        members = {}
+        for table, receipt in merge_receipts.items():
+            target_file = merge_root / table / "merged-000000.parquet"
+            rel = target_file.relative_to(merge_root).as_posix()
+            members[rel] = {
+                "sha256": receipt["sha256"],
+                "size_bytes": receipt["size_bytes"],
+                "rows": receipt["merged_rows"],
+            }
+        manifest_doc = {
+            "kind": "p10-base26-reference-merge-descriptor-v1",
+            "members": members,
+            "merge_receipts": merge_receipts,
+        }
+        manifest_path = merge_root / "MERGE-MANIFEST.json"
+        manifest_path.write_text(json.dumps(manifest_doc, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
         out.setdefault("sources", {})["hist_reference_merge"] = {
             "root": str(merge_root),
-            "descriptor": None,
-            "role": "job_local_derived_tmp",
-            "quality_gate": "DERIVED_WITHIN_JOB_FROM_FROZEN_INPUTS",
+            "descriptor": "MERGE-MANIFEST.json",
+            "descriptor_sha256": file_sha(manifest_path),
+            "role": "qualified_domain_output",
+            "quality_gate": "QUALIFIED_FOR_GOVERNANCE_RETENTION",
             "merge_receipts": merge_receipts,
         }
     return out

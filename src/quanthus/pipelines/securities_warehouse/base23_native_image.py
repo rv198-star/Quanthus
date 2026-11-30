@@ -302,6 +302,7 @@ def materialize_native_image(
     wall_seconds: int,
     config_root: Path,
     owned_reuse: dict[str, Any] | None = None,
+    prebuilt_transfer: Any | None = None,
     profile: NativeImageProfile = BASE23_PROFILE,
 ) -> dict[str, Any]:
     """Copy pinned independent entities; leave a materialization, never write READY.
@@ -338,10 +339,16 @@ def materialize_native_image(
         if file_sha(p) != sha or json.loads(p.read_bytes()) != value:
             raise BoundedError("NATIVE_IMAGE_FROZEN_CONFIGURATION_CHANGED")
         configuration_bytes[name] = p.read_bytes()
+    if owned_reuse and prebuilt_transfer is not None:
+        raise BoundedError("NATIVE_OWNED_TRANSFER_UNEXPECTED_MISS")
     transfer = (
-        OwnedTransfer(plan=plan, output=output, kind=profile.kind, **owned_reuse)
-        if owned_reuse
-        else None
+        prebuilt_transfer
+        if prebuilt_transfer is not None
+        else (
+            OwnedTransfer(plan=plan, output=output, kind=profile.kind, **owned_reuse)
+            if owned_reuse
+            else None
+        )
     )
     # Project all physical coordinates before copying an expensive full image.
     # Parquet range statistics accelerate this preflight; cold decoded batches

@@ -292,7 +292,10 @@ def watchdog_once(pool: str, pending_grace_s: float, running_grace_s: float,
         "findings": findings, "disposed": len(disposals),
     }
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    (evidence_dir / f"watchdog-{now.strftime('%Y%m%dT%H%M%S%f')}.json").write_text(json.dumps(report, indent=2))
+    # Only findings earn a durable report; routine checks overwrite one heartbeat.
+    if findings:
+        (evidence_dir / f"watchdog-{now.strftime('%Y%m%dT%H%M%S%f')}.json").write_text(json.dumps(report, indent=2))
+    (evidence_dir / "watchdog-heartbeat.json").write_text(json.dumps(report, indent=2))
     if disposals and alert:
         send_alert("worker-zombie", f"{len(disposals)} zombie run(s) auto-disposed",
                    report, evidence_dir)

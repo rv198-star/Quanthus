@@ -4,7 +4,7 @@ import argparse
 import json
 import os
 import subprocess
-from datetime import date
+from datetime import date, datetime
 from hashlib import sha256
 from pathlib import Path
 
@@ -20,7 +20,7 @@ def main():
     root = args.destination
     root.mkdir(parents=True, exist_ok=True)
     files = subprocess.check_output(
-        [*SSH, "CN02", f"find {REMOTE} -mindepth 2 -maxdepth 2 -name SEALED.json -print"],
+        [*SSH, "CN02", f"find {REMOTE} -mindepth 2 -maxdepth 2 -name PUBLICATION.json -print"],
         text=True,
     )
     for filename in files.splitlines():
@@ -36,7 +36,15 @@ def main():
         subprocess.run(
             ["rsync", "-r", "-e", " ".join(SSH), f"CN02:{parent}/", str(tmp) + "/"], check=True
         )
-        receipt = json.loads((tmp / "SEALED.json").read_bytes())
+        proof = json.loads((tmp / "PUBLICATION.json").read_bytes())
+        seal_bytes = (tmp / "SEALED.json").read_bytes()
+        if sha256(seal_bytes).hexdigest() != proof["receipt_sha256"]:
+            raise ValueError("MIRROR_PUBLICATION_BINDING_MISMATCH")
+        receipt = json.loads(seal_bytes)
+        published = datetime.fromisoformat(proof["published_at"])
+        cutoff = datetime.fromisoformat(receipt["cutoff"])
+        if proof["status"] != ("ON_TIME" if published < cutoff else "LATE"):
+            raise ValueError("MIRROR_PUBLICATION_STATUS_MISMATCH")
         if receipt["result_date"] != session:
             raise ValueError("MIRROR_SESSION_MISMATCH")
         for name, expected in receipt["members"].items():

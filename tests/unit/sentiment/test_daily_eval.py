@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from quanthus.decision_api import ChoiceAnswer, DecisionResponse, ScoreAnswer, TokenUsage
+from quanthus.sentiment.daily_contract import verified_publication
 from quanthus.sentiment.daily_eval import (
     VERSIONS,
     Day,
@@ -60,7 +61,7 @@ def test_daily_evaluation_runs_three_frozen_paths_with_shared_entry(tmp_path):
         "content_sha256": "a" * 64,
     }
     cards = evaluate(row, "MODEL_PENDING_756", base, GeminiDouble(), tmp_path, d, "day")
-    assert [len(req.questions) for req in calls] == [1, 8, 6, 5]
+    assert [len(req.questions) for req in calls] == [1, 6, 5, 8]
     assert all(card["business_direction"] == "HEADWIND" for card in cards.values())
     assert cards[VERSIONS[2]]["joint_probability"] == "0.8"
     assert all(req.input == base.input for req in calls)
@@ -74,4 +75,5 @@ def test_seal_counts_missing_versions_and_distinguishes_missing_slot(tmp_path):
     assert receipt["missing_slots"] == ["night"]
     assert all(x == {"JUDGED": 0, "FILTERED": 0, "MISSING": 1} for x in receipt["counts"].values())
     assert read(tmp_path / "SEALED.json") == receipt
+    assert verified_publication(tmp_path)["status"] == "ON_TIME"
     assert all(digest(tmp_path / file) == sha for file, sha in receipt["members"].items())

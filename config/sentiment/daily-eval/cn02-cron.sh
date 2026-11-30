@@ -9,4 +9,8 @@ if [ "$1" != check ] && [ "$1" != seal ] && [ -f "$job_root/REGISTRATION.json" ]
     . "$HOME/.quanthus/decision-api.env" >/dev/null 2>&1
     set +a
 fi
+if [ "$1" != check ]; then
+    exec 9>"$job_root/.launcher.lock"
+    /usr/bin/flock -n 9 || exit 0
+fi
 exec /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/launch.py" "$1" --root "$job_root"

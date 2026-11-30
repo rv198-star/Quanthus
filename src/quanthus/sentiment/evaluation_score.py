@@ -122,6 +122,7 @@ def _layer(
     facts: dict[tuple[date, str], dict[str, Any]],
     refs: dict[tuple[date, datetime, str], dict[str, Any]],
     windows: dict[date, tuple[datetime, ...]],
+    final_reference_cutoff: bool,
 ) -> dict[str, Any]:
     grouped: dict[tuple[date, str], list[Prediction]] = defaultdict(list)
     for prediction in predictions:
@@ -131,7 +132,9 @@ def _layer(
     strength_differences = []
     for (signal, target), row in sorted(facts.items()):
         votes = grouped.get((signal, target), [])
-        cutoff = max((vote.cutoff for vote in votes), default=windows[signal][-1])
+        cutoff = windows[signal][-1]
+        if not final_reference_cutoff:
+            cutoff = max((vote.cutoff for vote in votes), default=cutoff)
         reference = refs.get((signal, cutoff, target))
         if reference is None:
             raise ValueError("EVALUATION_CUTOFF_REFERENCE_UNAVAILABLE")
@@ -207,6 +210,7 @@ def score_t1(
     fact_sha256: str,
     references: Path,
     reference_sha256: str,
+    final_reference_cutoff: bool = False,
 ) -> str:
     prediction_input = _read(predictions, prediction_sha256)
     if prediction_input["schema"] != "quanthus.sentiment.predictions.v1":
@@ -265,7 +269,7 @@ def score_t1(
             "status": "EVALUATED"
             if any(row["direction"] is not None for row in facts.values())
             else "NOT_EVALUATED",
-            "all": _layer(latest, facts, refs, windows),
-            "brief": _layer(selected, facts, refs, windows),
+            "all": _layer(latest, facts, refs, windows, final_reference_cutoff),
+            "brief": _layer(selected, facts, refs, windows, final_reference_cutoff),
         },
     )

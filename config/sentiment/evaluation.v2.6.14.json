@@ -1,0 +1,43 @@
+{
+  "entry": {
+    "modal_level_at_least": 2,
+    "question": "c000_market_materiality_level",
+    "questions_sha256": "4ed07b1969ad0b3fbf402044473a71bee071e9fbe72dad4c27e8fb9664e12683"
+  },
+  "entry_points": {
+    "admitted_judgment": "quanthus.sentiment.evaluation_r1b:after_entry",
+    "entry": "quanthus.sentiment.evaluation_r1:entry_request",
+    "interpret": "quanthus.sentiment.evaluation_r1b:from_split",
+    "windows": "quanthus.sentiment.evaluation_r1b:receipt_window"
+  },
+  "evaluation": {
+    "brief_limit": 5,
+    "brief_order": [
+      "impact_level",
+      "joint_probability",
+      "matter_id"
+    ],
+    "diagnostic_reference_clock": "15:30",
+    "reference_clock": "actual_receipt"
+  },
+  "judgment": {
+    "confidence_for_ranking": "product_of_selected_object_and_direction_marginals",
+    "format": "split",
+    "questions_sha256": "1f89d222ab2636b7bf8856ca49ceb4221aa9bbe82d7d015a7e845d82e94f44e9"
+  },
+  "schedule": {
+    "local_carryover": "09:05",
+    "model_windows": [
+      "22:30",
+      "08:00"
+    ]
+  },
+  "schema": "quanthus.sentiment.two-stage-evaluation.v1",
+  "transport": {
+    "adapter": "8cdab48908d4598dfbdd67fba252ede34f525334",
+    "backend": "gw72-gemini-decision-1",
+    "concurrency": 2,
+    "minimum_dispatch_interval_seconds": 3
+  },
+  "version": "2.6.14"
+}

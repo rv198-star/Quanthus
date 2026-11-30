@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from prefect import flow, task
+from prefect.states import Completed, Failed
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prefect_adapter import completed_receipt, run_business_entry, send_alert
@@ -30,7 +31,11 @@ def utcnow():
 def deliver_standin(run_dir: str, market_date: str, extra: list) -> dict:
     verdict = run_business_entry(STANDIN, run_dir, market_date, extra)
     if verdict["state_type"] != "COMPLETED":
-        raise RuntimeError(f"{verdict['mapping']}: {verdict['reason']}")
+        if verdict["mapping"] == "REJECTED_DUPLICATE":
+            return Failed(name="RejectedDuplicate", message=verdict["reason"])
+        return Failed(message=verdict["reason"])
+    if verdict.get("mapping") == "SKIPPED_IDEMPOTENT":
+        return Completed(name="Skipped", message=verdict["reason"], data=verdict)
     return verdict
 
 
@@ -56,10 +61,8 @@ def deliver_factor541(source: str, repo: str, output: str, utility: bool) -> dic
     receipt = out / "receipt.safe.json"
     ready = out / "READY"
     if receipt.exists() and ready.exists():
-        return {"mapping": "SKIPPED_IDEMPOTENT", "state_type": "COMPLETED",
-                "state_name": "Skipped",
-                "reason": "same #541 output already complete with receipt/READY",
-                "output": output}
+        return Completed(name="Skipped", message="same #541 output already complete with receipt/READY",
+                         data={"mapping": "SKIPPED_IDEMPOTENT", "output": output})
     parent = out.parent
     parent.mkdir(parents=True, exist_ok=True)
     started = utcnow()

@@ -1,0 +1,19 @@
+[Unit]
+Description=CN02 #724 simulation coverage, limits and P12 package
+After=cn02-p10-724-acquire.service
+OnFailure=quanthus-pipeline-failure@%n.service
+
+[Service]
+Type=oneshot
+User=agentdock
+Group=agentdock
+Environment=PYTHONPATH=/opt/quanthus/p10-current/src
+WorkingDirectory=/opt/quanthus/p10-current
+ExecStart=/opt/quanthus/p10-current/.venv/bin/python -m quanthus.p10_724_daily_chain --config /etc/quanthus/p10-724-daily-chain.json --phase derive
+TimeoutStartSec=6h
+KillMode=control-group
+NoNewPrivileges=true
+ProtectHome=true
+UMask=0077
+StandardOutput=journal
+StandardError=journal

@@ -1,0 +1,22 @@
+[Unit]
+Description=CN02 date-gated Daily acquisition with bounded recovery
+After=network-online.target docker.service
+Wants=network-online.target
+OnSuccess=cn02-p10-delivery.service cn02-p10-724-chain.service
+OnFailure=cn02-p10-delivery.service
+
+[Service]
+Type=oneshot
+User=agentdock
+Group=agentdock
+EnvironmentFile=/etc/quanthus/p10-container-host.env
+Environment=PYTHONPATH=/opt/quanthus/p10-current/src
+WorkingDirectory=/opt/quanthus/p10-current
+ExecStart=/opt/quanthus/p10-current/.venv/bin/python -m quanthus.p10_724_daily_chain --config /etc/quanthus/p10-724-daily-chain.json --phase acquire
+TimeoutStartSec=6h
+KillMode=control-group
+NoNewPrivileges=false
+ProtectHome=true
+UMask=0077
+StandardOutput=journal
+StandardError=journal

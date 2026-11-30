@@ -1,0 +1,11 @@
+[Unit]
+Description=Start the #724 data dependency chain after the market close
+
+[Timer]
+OnCalendar=*-*-* 17:30:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=false
+Unit=cn02-p10-724-acquire.service
+
+[Install]
+WantedBy=timers.target

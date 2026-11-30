@@ -457,7 +457,8 @@ def materialize_native_image(
             target.parent.mkdir(parents=True, exist_ok=True)
             guard(math.ceil(item["size_bytes"] / 4096) * 4096)
             h, copied = hashlib.sha256(), 0
-            if transfer is not None and (item["source_id"], item["path"]) in transfer.files:
+            moved = transfer is not None and (item["source_id"], item["path"]) in transfer.files
+            if moved:
                 if file_sha(source) != item["sha256"]:
                     raise BoundedError("NATIVE_IMAGE_INPUT_CHANGED_BEFORE_TRANSFER")
                 if not transfer.move(item, target):
@@ -474,10 +475,15 @@ def materialize_native_image(
                         guard()
                 actual_hash = "sha256:" + h.hexdigest()
             allocated += target.stat().st_blocks * 512
+            # A move retires the source path by design: identity continuity was
+            # already proven inside the transfer (same inode, exact bytes,
+            # single link, frozen snapshot).  Only a physical copy must still
+            # show an unchanged source fingerprint afterwards.
+            source_invariant_ok = True if moved else _fingerprint(source) == before
             if (
                 actual_hash != item["sha256"]
                 or copied != item["size_bytes"]
-                or _fingerprint(source) != before
+                or not source_invariant_ok
                 or target.stat().st_nlink != 1
             ):
                 raise BoundedError("NATIVE_IMAGE_INPUT_CHANGED_DURING_COPY")

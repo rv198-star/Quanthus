@@ -614,9 +614,18 @@ def _live(control: Path, out: Path, config: Path, adapter: Path, slot: str) -> N
     session["preregistration_sha256"] = prereg_sha
     session["runtime_revision"] = control_data["runtime_revision"]
     session_path = folder / "SESSION.json"
-    if session_path.is_file() and read(session_path) != session:
-        raise ValueError("EVALUATION_SESSION_CHANGED")
-    _atomic(session_path, session)
+    if session_path.is_file():
+        existing_session = read(session_path)
+        comparable_existing = dict(existing_session)
+        comparable_expected = dict(session)
+        comparable_existing.pop("runtime_revision", None)
+        comparable_expected.pop("runtime_revision", None)
+        if comparable_existing != comparable_expected:
+            raise ValueError("EVALUATION_SESSION_CHANGED")
+        # A recovery or notification-only code upgrade keeps the original session binding.
+        session = existing_session
+    else:
+        _atomic(session_path, session)
     slots_path = folder / "INPUTS.json"
     slots = read(slots_path) if slots_path.exists() else {}
     packages = {}

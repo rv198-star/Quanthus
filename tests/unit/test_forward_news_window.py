@@ -212,16 +212,21 @@ class WindowTests(unittest.TestCase):
             entry = manifest["entries"][0]
             self.assertTrue(entry["consumer_path"].startswith("/"))
             self.assertTrue(str(entry["consumer_path"]).startswith(str(batch_root / "worker")))
-            # reader-style checksum semantics: digest covers SHA256SUMS without RESULT.json row
+            # reader-style checksum semantics: digest covers the complete final
+            # SHA256SUMS including the RESULT.json row (owner receipt written after)
             import hashlib as _hl
 
-            sums_lines = (batch_root / "worker" / "SHA256SUMS").read_text().splitlines()
-            phase1 = chr(10).join(
-                ln for ln in sums_lines if not ln.endswith("  RESULT.json")
-            ) + chr(10)
+            sums_raw = (batch_root / "worker" / "SHA256SUMS").read_bytes()
             self.assertEqual(
-                _hl.sha256(phase1.encode()).hexdigest(),
+                _hl.sha256(sums_raw).hexdigest(),
                 owner["owner_review"]["checksum_manifest_sha256"],
+            )
+            self.assertEqual(
+                owner["owner_review"]["checksum_count"],
+                len(sums_raw.decode().splitlines()),
+            )
+            self.assertTrue(
+                any(ln.endswith("  RESULT.json") for ln in sums_raw.decode().splitlines())
             )
             # sha256sums relative members all verify
             for line in (batch_root / "worker" / "SHA256SUMS").read_text().splitlines():

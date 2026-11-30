@@ -562,33 +562,29 @@ class WindowBuilder:
         }
         (worker / "RESULT.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
 
+        # fixed order: every package member incl. RESULT.json is frozen first;
+        # SHA256SUMS covers all of them; the owner receipt is written afterwards
+        # and binds the complete list, so checksum_count includes RESULT.json.
         checksums = []
         for path in sorted(worker.rglob("*")):
-            if path.is_file() and path.name not in ("SHA256SUMS", "RESULT.json"):
+            if path.is_file() and path.name != "SHA256SUMS":
                 checksums.append((sha_file(path), str(path.relative_to(worker))))
         checksums.sort(key=lambda row: row[1])
         with open(worker / "SHA256SUMS", "w") as fh:
             for digest, rel in checksums:
                 fh.write(f"{digest}  {rel}\n")
         checksum_manifest = sha_file(worker / "SHA256SUMS")
-        result["owner_review"] = {
+
+        owner = dict(result)
+        owner["owner_review"] = {
             "checksum_manifest_sha256": checksum_manifest,
             "checksum_count": len(checksums),
             "require_item_bound": True,
             "checksum_scope": (
-                "SHA256SUMS covers every package file except RESULT.json and "
-                "SHA256SUMS itself; RESULT.json digest is appended afterwards "
-                "to close the circular dependency"
+                "SHA256SUMS covers every frozen package member including RESULT.json; "
+                "the owner receipt is written after the complete list and binds its digest"
             ),
         }
-        (worker / "RESULT.json").write_text(json.dumps(result, ensure_ascii=False, indent=1))
-        checksums.append((sha_file(worker / "RESULT.json"), "RESULT.json"))
-        checksums.sort(key=lambda row: row[1])
-        with open(worker / "SHA256SUMS", "w") as fh:
-            for digest, rel in checksums:
-                fh.write(f"{digest}  {rel}\n")
-
-        owner = dict(result)
         owner["worker"] = {
             "root": str(final_worker),
             "result_sha256": sha_file(worker / "RESULT.json"),
@@ -597,6 +593,7 @@ class WindowBuilder:
         (tmp_root / "P10-OWNER-RETURN.json").write_text(
             json.dumps(owner, ensure_ascii=False, indent=1)
         )
+
 
         verify = self.verify_members(tmp_root)
         if verify is not True:

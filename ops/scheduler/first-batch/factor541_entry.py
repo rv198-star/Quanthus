@@ -82,6 +82,20 @@ def main() -> int:
     }
     if args.utility:
         budget["utility_contract_sha256"] = manifest["utility_contract_sha256"]
+    # The frozen budget binds the exact executable closure, computed from the
+    # fixed runtime checkout itself.
+    closure_proc = subprocess.run(
+        [args.python, "-c",
+         "import sys, json; sys.path.insert(0, sys.argv[1]); "
+         "from quanthus.stage_learning.factor_slice import execution_members; "
+         "from pathlib import Path; print(json.dumps(execution_members(Path(sys.argv[2]))))",
+         str(args.repo / "src"), str(args.repo)],
+        capture_output=True, text=True,
+    )
+    if closure_proc.returncode != 0:
+        print(json.dumps({"status": "CLOSURE_COMPUTE_FAILED", "stderr": closure_proc.stderr[-300:]}), file=sys.stderr)
+        return 2
+    budget["code_and_config_members"] = json.loads(closure_proc.stdout)
     budget_path = args.output.parent / "budget.json"
     budget_path.write_text(json.dumps(budget, indent=2))
 

@@ -1,0 +1,62 @@
+{
+  "candidates": [
+    {
+      "arm": "split",
+      "branch": "codex/issue-759-r0-eval-gemini",
+      "commit": "c06a5cece54bba50b09516dcc5793631d0809df7",
+      "configuration": "config/sentiment/evaluation.v2.6.14.json",
+      "configuration_sha256": "732969166fb3a951983ca595a676962401d3b41160a7b2994a8dd824076eba08",
+      "entry_points": {
+        "admitted_judgment": "quanthus.sentiment.evaluation_r1b:after_entry",
+        "entry": "quanthus.sentiment.evaluation_r1:entry_request",
+        "interpret": "quanthus.sentiment.evaluation_r1b:from_split",
+        "windows": "quanthus.sentiment.evaluation_r1b:receipt_window"
+      },
+      "entry_questions_sha256": "4ed07b1969ad0b3fbf402044473a71bee071e9fbe72dad4c27e8fb9664e12683",
+      "observed_remote_commit": "c06a5cece54bba50b09516dcc5793631d0809df7",
+      "runner_sha256": "d95d1c19b469c7c3b47357049377b0e11310d9f91ceeea6ced7b86559affdaa9",
+      "runner_version": "c06a5cece54bba50b09516dcc5793631d0809df7",
+      "stage_two_questions_sha256": "1f89d222ab2636b7bf8856ca49ceb4221aa9bbe82d7d015a7e845d82e94f44e9",
+      "stage_two_replies_sha256": "d0b4782b0d514fbbeae7498035a61db48639db8e69e9dfb6a2feb1d6c3635f54",
+      "tree": "565483fc07fd99a4e1aa7da24e347e98f98b248e",
+      "version": "v2.6.14"
+    },
+    {
+      "arm": "revised",
+      "branch": "codex/issue-759-r0-eval-gemini",
+      "commit": "c06a5cece54bba50b09516dcc5793631d0809df7",
+      "configuration": "config/sentiment/evaluation.v2.6.15.json",
+      "configuration_sha256": "427bda1527eb374552bf59a5f8e4f309662dd8e06ce05c614ff136e6e7b3a2ac",
+      "entry_points": {
+        "admitted_judgment": "quanthus.sentiment.evaluation_r1b:after_entry",
+        "admitted_judgment_kwargs": {
+          "revised": true
+        },
+        "entry": "quanthus.sentiment.evaluation_r1:entry_request",
+        "interpret": "quanthus.sentiment.evaluation_r1b:from_joint",
+        "windows": "quanthus.sentiment.evaluation_r1b:receipt_window"
+      },
+      "entry_questions_sha256": "4ed07b1969ad0b3fbf402044473a71bee071e9fbe72dad4c27e8fb9664e12683",
+      "observed_remote_commit": "c06a5cece54bba50b09516dcc5793631d0809df7",
+      "runner_sha256": "d95d1c19b469c7c3b47357049377b0e11310d9f91ceeea6ced7b86559affdaa9",
+      "runner_version": "c06a5cece54bba50b09516dcc5793631d0809df7",
+      "stage_two_questions_sha256": "b298bd84514c7562f7aeb6751c510667b3e885addec6fad7a4b737506fd6792f",
+      "stage_two_replies_sha256": "76847f4103bd13762bcea7805a6851141e302de253e6129458010c828b0d44f1",
+      "tree": "565483fc07fd99a4e1aa7da24e347e98f98b248e",
+      "version": "v2.6.15"
+    }
+  ],
+  "controls_sha256": "68e727b7864f30bb346ca467ca102db8cc008dd3ccc36f1e7871ea1d72ed4579",
+  "fixed_adapter": "8cdab48908d4598dfbdd67fba252ede34f525334",
+  "registered_model": "google/gemini-decision-1",
+  "request_runner_sha256": "1baf9d233baf4b2b158a251503621d453730a04c1ec15426aa3da2fa54f4efb2",
+  "results_sha256": "f8e59161543b9b2aa05d47e14b13c186e37d434eababc0152d8a6b51458b421f",
+  "schema": "quanthus.sentiment.r1b-candidates.v1",
+  "scorer_sha256": "200a7c479c3863ffc124413ab04c4e03de186f3abf8e8da096a76593726973eb",
+  "v2.6.15_criteria": {
+    "c01_at_least_three_market_headwinds": true,
+    "high_abstentions_at_least_split_minus_one": true,
+    "high_target_and_direction_at_least_split": true
+  },
+  "v2.6.15_frozen": true
+}

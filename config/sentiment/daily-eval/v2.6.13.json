@@ -1,0 +1,12 @@
+{
+  "schema": "quanthus.sentiment.daily-eval-baseline.v1",
+  "version": "v2.6.13",
+  "policy": "config/sentiment/dag.v2.6.json",
+  "policy_sha256": "b7cb975d5c02628ceb24d241d3f6156ca8a7eb0c521837672dcf06284c3a261f",
+  "questions": "config/sentiment/daily-eval/r0-questions.json",
+  "questions_sha256": "c1224dd42f5b3da5e2040cb92c692238c5a24e3051caac49654d6cdfaeb35fab",
+  "entry": "frozen_v2.6.13_keyword_runtime",
+  "model": "google/gemini-decision-1",
+  "adapter": "8cdab48908d4598dfbdd67fba252ede34f525334",
+  "candidate_reference": "c06a5cece54bba50b09516dcc5793631d0809df7"
+}

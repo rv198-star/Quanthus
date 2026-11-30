@@ -320,7 +320,9 @@ class WindowBuilder:
         repaired = False
         if batch == "0800" and not (news_root / "2230" / "P10-OWNER-RETURN.json").exists():
             repair_day = prev_trade_session or start.date().isoformat()
-            effective_start = datetime.fromisoformat(repair_day + "T08:00:00").replace(tzinfo=start.tzinfo)
+            effective_start = datetime.fromisoformat(repair_day + "T08:00:00").replace(
+                tzinfo=start.tzinfo
+            )
             repaired = True
 
         coverage = self.coverage_clock()

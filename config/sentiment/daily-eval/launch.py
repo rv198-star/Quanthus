@@ -81,6 +81,15 @@ def load_p10_slot(site, day, next_session, batch, start, end, seconds, *, whole=
     }
 
 
+def select_session(active: list[dict[str, str]], current_day: str) -> dict[str, str]:
+    """Choose the new result-day session when its input window has opened."""
+    same_day = [row for row in active if row["previous_session"] == current_day]
+    selected = same_day[0] if len(same_day) == 1 else min(active, key=lambda row: row["result_date"])
+    if sum(row["result_date"] == selected["result_date"] for row in active) != 1:
+        raise SystemExit("AMBIGUOUS_REGISTERED_SESSION")
+    return selected
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("check", "day", "night", "rolling", "seal"))
@@ -146,11 +155,7 @@ def main() -> None:
     # At 08:00 both adjacent result days can have a window. Once the new
     # session opens, prefer the row whose previous session is today so the
     # first hourly batch is assigned to the next result date.
-    current_day = now.date().isoformat()
-    same_day = [row for row in active if row["previous_session"] == current_day]
-    selected = same_day[0] if len(same_day) == 1 else min(active, key=lambda row: row["result_date"])
-    if sum(row["result_date"] == selected["result_date"] for row in active) != 1:
-        raise SystemExit("AMBIGUOUS_REGISTERED_SESSION")
+    selected = select_session(active, now.date().isoformat())
     day = Day(
         date.fromisoformat(selected["previous_session"]),
         date.fromisoformat(selected["result_date"]),

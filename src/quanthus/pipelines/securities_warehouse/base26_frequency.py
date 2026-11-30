@@ -1586,7 +1586,7 @@ def lane_project_composition(
                 if first_foreign_source is None:
                     raise BoundedError("BASE26_LANE_EMPTY_TABLE_WITHOUT_SCHEMA_SOURCE")
                 parquet = pq.ParquetFile(first_foreign_source)
-                target = projection_root / table / (table + "-empty-placeholder.parquet")
+                target = projection_root / table / (table + "-canonical-empty-placeholder.parquet")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 pq.write_table(pa.Table.from_batches([], schema=parquet.schema_arrow), target, compression="zstd")
                 source_item = {
@@ -1604,7 +1604,14 @@ def lane_project_composition(
                 counters["filtered_zero_lane_rows_written"]["bytes"] += source_item["size_bytes"]
             placeholder = dict(source_item)
             placeholder["partition"] = "empty"
-            if not placeholder.get("lane_projection", "").startswith("referenced_"):
+            if placeholder.get("lane_projection") == "referenced_vacuous_zero_rows":
+                # Renaming only the census partition of a referenced upstream member:
+                # the upstream bytes stay in place (never movable), the item keeps
+                # its original source identity, and the census rename is honest
+                # because zero rows carry no coordinate content.
+                placeholder["lane_projection"] = "referenced_vacuous_empty_placeholder"
+                placeholder.pop("job_local_movable", None)
+            elif not placeholder.get("lane_projection", "").startswith("referenced_"):
                 placeholder["lane_projection"] = "filtered_empty_placeholder_to_" + frequency
             entry["files"] = [placeholder]
             entry["expected_partition_rows"] = {"empty": 0}

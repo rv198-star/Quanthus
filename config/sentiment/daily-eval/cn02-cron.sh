@@ -14,7 +14,13 @@ if [ "$1" != check ]; then
     /usr/bin/flock -n 9 || exit 0
 fi
 if [ "$1" = seal ]; then
-    /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/launch.py" seal --root "$job_root"
+    seal_output=$(/usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/launch.py" seal --root "$job_root")
+    printf '%s\n' "$seal_output"
+    case "$seal_output" in
+        FIRST_FORMAL_SESSION_NOT_STARTED|PROCESSING_WINDOW_OPEN|OUTSIDE_REGISTERED_SESSIONS|WAIT_*)
+            exit 0
+            ;;
+    esac
     result_date=$(TZ=Asia/Shanghai /bin/date +%F)
     if [ ! -r /srv/agentdock/.config/quanthus-p10/operational-mail.env ]; then
         echo "RESEND_ENV_UNREADABLE" >&2

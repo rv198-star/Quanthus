@@ -143,8 +143,12 @@ def main() -> None:
     if not active:
         print("OUTSIDE_REGISTERED_SESSIONS")
         return
-    # At 08:00 both adjacent result days have a window. Finish the earlier one first.
-    selected = min(active, key=lambda row: row["result_date"])
+    # At 08:00 both adjacent result days can have a window. Once the new
+    # session opens, prefer the row whose previous session is today so the
+    # first hourly batch is assigned to the next result date.
+    current_day = now.date().isoformat()
+    same_day = [row for row in active if row["previous_session"] == current_day]
+    selected = same_day[0] if len(same_day) == 1 else min(active, key=lambda row: row["result_date"])
     if sum(row["result_date"] == selected["result_date"] for row in active) != 1:
         raise SystemExit("AMBIGUOUS_REGISTERED_SESSION")
     day = Day(

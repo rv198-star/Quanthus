@@ -1155,6 +1155,7 @@ def raw_security_inputs_from_history(
     proof_sinks: dict[str, dict[str, str]] | None = None,
     as_observed: bool = False,
     signed_publication: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+    historical_clock_role: bool = False,
 ) -> tuple[list[RawSecurityInput], list[dict[str, Any]]]:
     """Project raw_history.securities[] into RawSecurityInput[] + receipts.
 
@@ -1173,7 +1174,13 @@ def raw_security_inputs_from_history(
     # clock under the calendar_source_knowledge_from role.  Only consulted
     # inside the versioned as-observed replay.
     cal_knowledge: dict[tuple[str, date], datetime] = {}
-    if as_observed:
+    # Round fullpool-evaluation-dev1-r1 fix2 (P11 disposition 1beaa95b item 2):
+    # historical_clock_role enables ONLY the source-calendar knowledge-clock
+    # machinery (cal_knowledge population + matched-date derivation) inside the
+    # verified historical-replay token path - the member visibility gate and
+    # the P1-factor passthrough stay exactly strict/as_observed-shaped, so a
+    # member visible after the decision cutoff keeps its original refusal.
+    if as_observed or historical_clock_role:
         for row in history.calendar_rows:
             cal_knowledge[(row.venue_id, row.session_date)] = row.knowledge_from
     # Round fullpool-evaluation-dev1-r1 fix1 (P11 disposition 1beaa95b item 1):
@@ -1540,7 +1547,7 @@ def raw_security_inputs_from_history(
         # keeps its original identity (and a claimed role with no matching
         # source row names a real exclusion, never a silently-adopted label).
         matched_dates: frozenset[date] | None = None
-        if as_observed and knowledge_clock_role == "calendar_source_knowledge_from":
+        if (as_observed or historical_clock_role) and knowledge_clock_role == "calendar_source_knowledge_from":
             unmatched = [
                 d
                 for d, v in cutoff_map.items()
@@ -1781,16 +1788,6 @@ def run_daily_advice_from_history(
     # relabelled October-known.  Their business content date is checked by the
     # caller before entry; this only keeps the archival clocks honest.
     as_observed = kwargs.pop("as_observed", False)
-    # Round fullpool-evaluation-dev1-r1 fix2 (P11 disposition 1beaa95b item 2):
-    # the verified historical-replay token carries the same as-observed input
-    # semantics as the October entry - source-calendar knowledge clocks prove
-    # the warm-up rows' decision coordinates, sealed post-cutoff members are
-    # admitted as named post-cutoff archives (never relabelled), and the
-    # readability verdicts bind THIS run's real read instant.  A strict/forward
-    # caller never holds the private token, so the strict path keeps its exact
-    # byte-identical shape.
-    if kwargs.get("replay_context_token") is not None:
-        as_observed = True
     observed_sink = kwargs.pop("observed_sink", None)
     history = load_raw_history(raw_history, as_observed=as_observed, observed_sink=observed_sink)
     facts = kwargs.get("facts")
@@ -1839,6 +1836,7 @@ def run_daily_advice_from_history(
         proof_sinks=proof_sinks,
         as_observed=as_observed,
         signed_publication=signed_publication,
+        historical_clock_role=replay_context_token is not None,
     )
     envelope_identity = raw_history_digest(history)
     bound_receipts = [{**receipt, "raw_history_digest": envelope_identity} for receipt in receipts]

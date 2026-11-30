@@ -246,6 +246,17 @@
 
 ## Deployment and remote access
 
+- **Execution placement and remote access — Owner 2026-11-30 (supersedes the NexusAgent-default
+  rule below).** Keep Quanthus environment work off the Owner's Mac. Deployment, Docker builds and
+  containers, services, data processing, replays, backfills and long test chains run on **CN02**
+  (current production and development environment) or **OCI-US** (current Base 2.6 build
+  environment; its role will be re-planned). The Mac is limited to coordination, documents,
+  reading and small code edits; do not run Docker or long data jobs or keep large data copies there.
+  Reach nodes with the existing passwordless SSH (`BatchMode=yes`, `StrictHostKeyChecking=yes`)
+  by default; NexusDock/NexusAgent is a fallback only when SSH is unavailable. On CN02, development
+  uses isolated roots, users and loopback ports; production roots, timers and CURRENT pointers change
+  only through the P10 data line Owner with Owner approval, as do new system services and externally
+  reachable ports. GitHub distribution and release gates still apply.
 - **NexusAgent is the default remote execution and control channel for Quanthus,
   except for an explicit task-scoped Owner override.** For the ODS/DWD reliability
   programme (#424), the Owner explicitly instructed on 2026-09-22: prefer existing

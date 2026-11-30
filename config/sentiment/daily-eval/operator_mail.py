@@ -1,0 +1,217 @@
+"""Build an operator-only email draft from a sealed daily evaluation."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import tempfile
+from collections import OrderedDict
+from pathlib import Path
+from typing import Any
+
+MAX_CARDS = 5
+VERSIONS = ("v2.6.13", "v2.6.14", "v2.6.15")
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read(path: Path) -> Any:
+    return json.loads(path.read_bytes())
+
+
+def _value(card: dict[str, Any], names: tuple[str, ...], default: Any = None) -> Any:
+    for name in names:
+        if name in card and card[name] not in (None, ""):
+            return card[name]
+    return default
+
+
+def _confidence(card: dict[str, Any]) -> Any:
+    return _value(
+        card, ("joint_probability", "direction_confidence", "object_probability", "confidence")
+    )
+
+
+def _state(card: dict[str, Any]) -> str:
+    state = card.get("state")
+    if state == "JUDGED" and card.get("business_direction") in (
+        None,
+        "ABSTAINED",
+        "NEUTRAL_OR_UNCLEAR",
+    ):
+        return "ABSTAINED"
+    return str(state or "MISSING")
+
+
+def _card_key(card: dict[str, Any]) -> str:
+    return str(_value(card, ("matter", "id", "item_key"), "UNKNOWN"))
+
+
+def _data_missing(card: dict[str, Any]) -> list[str]:
+    fields = []
+    for name in ("body_available_at", "content_sha256", "business_direction", "instrument"):
+        if card.get(name) in (None, ""):
+            fields.append(name)
+    if _state(card) == "MISSING":
+        fields.append(str(card.get("stage", "answer")))
+    return sorted(set(fields))
+
+
+def _project_card(version: str, card: dict[str, Any]) -> dict[str, Any]:
+    direction = _value(card, ("business_direction", "direction"), "UNAVAILABLE")
+    return {
+        "version": version,
+        "event": _value(card, ("matter", "id", "item_key"), "UNNAMED"),
+        "impact_scope": _value(card, ("instrument", "target", "primary_target"), "UNAVAILABLE"),
+        "direction": direction,
+        "confidence": _confidence(card),
+        "evidence_time": _value(card, ("cutoff", "received_at", "first_seen"), "UNAVAILABLE"),
+        "data_missing": _data_missing(card),
+        "status": _state(card),
+        "ordinal": card.get("ordinal"),
+    }
+
+
+def _merge(brief: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    grouped: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
+    for version in VERSIONS:
+        for card in brief.get(version, []):
+            grouped.setdefault(_card_key(card), []).append(_project_card(version, card))
+    merged = []
+    for event, rows in grouped.items():
+        merged.append(
+            {
+                "event": event,
+                "impact_scope": sorted({str(row["impact_scope"]) for row in rows}),
+                "direction": {row["version"]: row["direction"] for row in rows},
+                "confidence": {row["version"]: row["confidence"] for row in rows},
+                "evidence_time": sorted({str(row["evidence_time"]) for row in rows}),
+                "data_missing": sorted({item for row in rows for item in row["data_missing"]}),
+                "status": {row["version"]: row["status"] for row in rows},
+                "versions": rows,
+            }
+        )
+        if len(merged) == MAX_CARDS:
+            break
+    return merged
+
+
+def build(sealed: Path, output: Path) -> dict[str, Any]:
+    publication_path = sealed / "PUBLICATION.json"
+    receipt_path = sealed / "SEALED.json"
+    brief_path = sealed / "BRIEF-CARDS.json"
+    for path in (publication_path, receipt_path, brief_path):
+        if not path.is_file():
+            raise ValueError(f"SEALED_MEMBER_MISSING:{path.name}")
+    publication = read(publication_path)
+    receipt = read(receipt_path)
+    if publication["receipt_sha256"] != digest(receipt_path):
+        raise ValueError("PUBLICATION_RECEIPT_DIGEST_MISMATCH")
+    if publication["status"] not in ("ON_TIME", "LATE"):
+        raise ValueError("PUBLICATION_STATUS_INVALID")
+    members = receipt.get("members", {})
+    expected_brief = members.get("BRIEF-CARDS.json")
+    if expected_brief is None or expected_brief != digest(brief_path):
+        raise ValueError("BRIEF_DIGEST_MISMATCH")
+    brief = read(brief_path)
+    cards = _merge(brief)
+    counts = receipt.get("counts", {})
+    summary = (
+        f"{receipt['result_date']} 舆情评测已封存，"
+        f"三版本共 {sum(sum(states.values()) for states in counts.values())} 个状态，"
+        f"简报展示 {len(cards)} 张卡片，封存状态为 {publication['status']}。"
+    )
+    package = {
+        "schema": "quanthus.sentiment.operator-email.v1",
+        "audience": "operator-only",
+        "transport": "draft-only",
+        "send_enabled": False,
+        "result_date": receipt["result_date"],
+        "summary": summary,
+        "cards": cards,
+        "sealed_package_sha256": digest(receipt_path),
+        "sealed_at": receipt.get("frozen_at"),
+        "published_at": publication["published_at"],
+        "publication_status": publication["status"],
+        "counts": counts,
+        "missing_windows": receipt.get("missing_windows", []),
+        "model_condition": receipt.get("model_condition"),
+    }
+    output.mkdir(mode=0o700, parents=True, exist_ok=True)
+    json_path = output / "EMAIL-PACKAGE.json"
+    md_path = output / "EMAIL-DRAFT.md"
+    payload = (json.dumps(package, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    with tempfile.NamedTemporaryFile(prefix=".email.", dir=output, delete=False) as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+        staging = Path(stream.name)
+    os.replace(staging, json_path)
+    lines = [
+        "Subject: Quanthus 舆情评测日报 " + receipt["result_date"],
+        "",
+        summary,
+        "",
+    ]
+    for index, card in enumerate(cards, start=1):
+        lines.extend(
+            [
+                f"{index}. 事件：{card['event']}",
+                f"   影响范围：{', '.join(card['impact_scope'])}",
+                f"   方向：{json.dumps(card['direction'], ensure_ascii=False, sort_keys=True)}",
+                f"   置信度：{json.dumps(card['confidence'], ensure_ascii=False, sort_keys=True)}",
+                f"   证据时点：{', '.join(card['evidence_time'])}",
+                f"   数据缺项：{', '.join(card['data_missing']) or '无'}",
+                f"   状态：{json.dumps(card['status'], ensure_ascii=False, sort_keys=True)}",
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            f"sealed package SHA256：{package['sealed_package_sha256']}",
+            f"封存时间：{package['sealed_at']}",
+            f"发布回执时间：{package['published_at']}",
+            "发送状态：operator-only draft，自动发送需另行通过 P6 notification transport。",
+        ]
+    )
+    md_path.write_text("\n".join(lines) + "\n")
+    return package
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--sealed", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    sealed = args.sealed
+    if not (sealed / "SEALED.json").is_file():
+        candidates = sorted(
+            path.parent
+            for path in sealed.glob("*/SEALED.json")
+            if (path.parent / "PUBLICATION.json").is_file()
+        )
+        if not candidates:
+            raise SystemExit("SEALED_PACKAGE_NOT_FOUND")
+        sealed = candidates[-1]
+    package = build(sealed, args.out / read(sealed / "SEALED.json")["result_date"])
+    print(
+        json.dumps(
+            {
+                "result_date": package["result_date"],
+                "cards": len(package["cards"]),
+                "sealed_package_sha256": package["sealed_package_sha256"],
+                "publication_status": package["publication_status"],
+                "json": str(args.out / "EMAIL-PACKAGE.json"),
+                "markdown": str(args.out / "EMAIL-DRAFT.md"),
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

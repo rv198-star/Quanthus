@@ -452,7 +452,7 @@ def validate_frequency_members(
     frequency: str,
     *,
     column: str = INTERVAL_COLUMN,
-    max_rows_per_member: int = 1_000_000,
+    max_rows_per_member: int | None = None,
     require_interval_members: bool = False,
     schema_absent_validator: str | None = None,
 ) -> dict[str, Any]:
@@ -461,7 +461,12 @@ def validate_frequency_members(
     Every parquet member whose schema carries the interval column must have
     every row in the declared frequency; one foreign-interval row fails the
     product closed.  Members without the column are schema-absent and owned by
-    their upstream table validators - recorded here, never guessed.
+    their upstream table validators - recorded here, never guessed.  Scan cost
+    is a bounded job resource like every other read: the outer Budget owns the
+    time/memory ceiling, so the scan covers complete members at production
+    scale instead of an arbitrary row cap that real lane members exceed.
+    max_rows_per_member remains an explicit optional diagnostic clamp for
+    callers that genuinely need one; it is never a silent default.
     """
     if frequency not in FREQUENCY_VALUES:
         raise BoundedError("BASE26_FREQUENCY_DECLARATION_INVALID")
@@ -492,7 +497,7 @@ def validate_frequency_members(
         rows = 0
         for batch in parquet.iter_batches(batch_size=65536, columns=[column]):
             rows += batch.num_rows
-            if rows > max_rows_per_member:
+            if max_rows_per_member is not None and rows > max_rows_per_member:
                 raise BoundedError("BASE26_FREQUENCY_SCAN_LIMIT")
             values = batch.column(0).to_pylist()
             bad = {str(v) for v in values if str(v) != frequency}

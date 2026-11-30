@@ -57,6 +57,7 @@ def observe(
     measured_seconds: float | None = None,
     formal_cutoff: datetime | None = None,
 ) -> dict[str, Any]:
+    owner = json.loads(owner_manifest.read_bytes())
     package = load_shadow(owner_manifest, owner_sha256, result_date)
     start = _clock(package["window"]["start_exclusive"])
     end = _clock(package["window"]["end_inclusive"])
@@ -86,6 +87,11 @@ def observe(
         "source_manifest_sha256": owner_sha256,
         "source_window": [start.isoformat(), end.isoformat()],
         "observation_window": [late_start.isoformat(), late_end.isoformat()],
+        "source_first_seen_at_range": clock_range("first_seen_at"),
+        "source_version_first_seen_at_range": clock_range("version_first_seen_at"),
+        "source_receipt_response_completed_at_range": clock_range("receipt_response_completed_at"),
+        "package_ready_recorded_at_utc": owner.get("recorded_at_utc"),
+        "package_ready_clock_semantics": "P10 owner package ready/recorded clock, not source first-seen clock",
         "arrived_count": len(rows),
         "local_pending_count": len(pending),
         "local_major_candidate_proxy_count": len(major),

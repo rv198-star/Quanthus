@@ -43,6 +43,32 @@ from quanthus.shared.fact_contracts import FactError
 COVERAGE_INPUT_SCHEMA = "p12.formal-coverage-input.v1"
 COVERAGE_UNAVAILABLE = "coverage_input_unavailable"
 
+# Venue identity dual-shape map (the warehouse venue_id hash <-> the exchange
+# short name the H1 calendar rows carry).  The same canonical pairs the replay
+# chain consumes via paper_replay._OCTOBER_VENUES - venue identity is a
+# fixed warehouse fact, never derived.  The coverage artifact signs rows by
+# warehouse hash; the H1 envelope calendar and securities carry the exchange
+# short name; both name the same trading venue.
+VENUE_EXCHANGE_TO_WAREHOUSE = {
+    "SSE": "venue_bec59e31eb6bb28111a10d7e6d2c689f",
+    "SZSE": "venue_8c0bd9088a0dc88f28e5e7fa8efdce87",
+}
+VENUE_WAREHOUSE_TO_EXCHANGE = {
+    v: k for k, v in VENUE_EXCHANGE_TO_WAREHOUSE.items()
+}
+
+
+def venue_aliases(venue_id: str) -> frozenset:
+    """Every admitted identity form of one venue (warehouse hash and exchange
+    short name); an unknown venue aliases only itself, never widened."""
+    out = {str(venue_id)}
+    for short, warehouse in VENUE_EXCHANGE_TO_WAREHOUSE.items():
+        if str(venue_id) in (short, warehouse):
+            out.add(short)
+            out.add(warehouse)
+    return frozenset(out)
+
+
 WINDOW_SCAN = "scan_two_session"
 WINDOW_RETURNS = "returns_61_session"
 VALID_WINDOWS = (WINDOW_SCAN, WINDOW_RETURNS)
@@ -913,7 +939,12 @@ def verify_binding(
         )
     window_defects: dict[str, list[str]] = {}
     for code, sec in cov.pool.items():
-        opens = tuple(venue_open_sessions.get(sec.venue_id) or ())
+        opens = ()
+        for alias in venue_aliases(sec.venue_id):
+            cand = tuple(venue_open_sessions.get(alias) or ())
+            if cand:
+                opens = cand
+                break
         if market_date not in opens:
             _fail(
                 "run market_date " + market_date.isoformat()
@@ -1010,9 +1041,15 @@ def derive_admission(
             }
             continue
         mismatch = [
-            key for key in ("security_id", "listing_id", "venue_id")
+            key for key in ("security_id", "listing_id")
             if str(getattr(entry, key)) != str(ident.get(key) or "")
         ]
+        # venue identity admits both warehouse forms verbatim (hash and
+        # exchange short name) - same trading venue, dual-keyed evidence.
+        if str(entry.venue_id) != str(ident.get("venue_id") or "") and not (
+            venue_aliases(str(entry.venue_id)) & venue_aliases(str(ident.get("venue_id") or ""))
+        ):
+            mismatch.append("venue_id")
         window_reports: dict[str, dict[str, Any]] = {}
         isolation = None
         # Addendum-1 item 2: an attributable verified-window mismatch found

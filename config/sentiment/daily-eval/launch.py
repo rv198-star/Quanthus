@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -17,6 +18,59 @@ ADAPTER_CONFIG = "2af9b10badc0b8e9df68ccf19d5c4d9b1d9c0c059b8b61306aa9b07edb7116
 
 def git(path: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
+
+
+def load_p10_slot(site, day, slot, start, end, seconds):
+    p10_code = Path(site["p10_code"])
+    if git(p10_code, "rev-parse", "HEAD") != site["p10_revision"]:
+        raise ValueError("P10_CODE_REVISION_MISMATCH")
+    command = [
+        "/usr/bin/python3",
+        "-B",
+        "-m",
+        "quanthus.forward_news_window",
+        "--result-date",
+        day.result.isoformat(),
+        "--start-exclusive",
+        start.isoformat(),
+        "--end-inclusive",
+        end.isoformat(),
+        "--batch",
+        {"day": "2230", "night": "0800"}[slot],
+        *site.get("producer_args", []),
+    ]
+    # The producer reads its existing archives and does not inherit gateway credentials.
+    producer_env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG") if k in os.environ}
+    producer_env["PYTHONPATH"] = str(p10_code / "src")
+    proc = subprocess.run(
+        command,
+        cwd=p10_code,
+        env=producer_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=seconds,
+    )
+    if proc.returncode == 75:
+        return None
+    if proc.returncode:
+        raise ValueError(f"P10_PRODUCER_FAILED_{proc.returncode}")
+    row = json.loads(proc.stdout)
+    if row["status"] != "ready" or row["result_date"] != day.result.isoformat():
+        raise ValueError("P10_READY_RECEIPT_MISMATCH")
+    if row["batch"] != {"day": "2230", "night": "0800"}[slot]:
+        raise ValueError("P10_READY_BATCH_MISMATCH")
+    expected = (
+        Path(site["input_root"]) / day.result.isoformat() / row["batch"] / "P10-OWNER-RETURN.json"
+    )
+    if Path(row["owner_manifest"]) != expected:
+        raise ValueError("P10_OWNER_RECEIPT_PATH_MISMATCH")
+    return {
+        "start_exclusive": start.isoformat(),
+        "end_inclusive": end.isoformat(),
+        "owner_path": row["owner_manifest"],
+        "owner_sha256": row["owner_manifest_sha256"],
+    }
 
 
 def main() -> None:
@@ -79,25 +133,29 @@ def main() -> None:
         print("WAIT_P10_INTERFACE")
         return
     site = read(site_path)
-    slots = {}
-    for slot in ("day", "night"):
-        lower, upper = day.bounds(slot)
-        if upper > now:
-            continue
-        receipt = Path(site["ready_template"].format(result_date=day.result.isoformat(), slot=slot))
-        if not receipt.is_file():
-            continue
-        row = read(receipt)
-        if row[site["status_field"]] not in site["ready_statuses"]:
-            continue
-        owner = row[site["owner_field"]]
-        owner_sha = row[site["sha_field"]]
-        slots[slot] = {
-            "start_exclusive": row[site["start_field"]],
-            "end_inclusive": row[site["end_field"]],
-            "owner_path": owner,
-            "owner_sha256": owner_sha,
-        }
+    control_folder = root / "control"
+    day_snapshot = control_folder / f"{day.result.isoformat()}-day.json"
+    night_snapshot = control_folder / f"{day.result.isoformat()}-night.json"
+    source_snapshot = night_snapshot if night_snapshot.is_file() else day_snapshot
+    slots = read(source_snapshot)["slots"] if source_snapshot.is_file() else {}
+    if args.mode != "seal":
+        wanted = "day" if args.mode == "day" else "night"
+        lower, upper = day.bounds(wanted)
+        if wanted not in slots and now >= upper:
+            if wanted == "night" and "day" not in slots:
+                lower = day.bounds("day")[0]
+            budget = min(180, (day.opening - now).total_seconds() - 35)
+            if budget > 1:
+                try:
+                    ready = load_p10_slot(site, day, wanted, lower, upper, budget)
+                except subprocess.TimeoutExpired:
+                    print("WAIT_P10_COMMAND_TIMEOUT")
+                    return
+                if ready:
+                    slots[wanted] = ready
+                    if wanted == "night" and "day" not in slots:
+                        slots["day"] = dict(ready, whole_window=True)
+                        slots["night"] = dict(ready, whole_window=True)
     control = root / "control" / f"{day.result.isoformat()}-{args.mode}.json"
     control.parent.mkdir(exist_ok=True)
     _atomic(

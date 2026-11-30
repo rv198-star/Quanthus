@@ -153,26 +153,53 @@ def load_slot(control: Path, day: Day, slot: str, now: datetime) -> dict[str, An
     owner_sha = sources["owner_sha256"]
     owner = read(owner_path, owner_sha)
     lower, upper = day.bounds(slot)
-    if (parse_clock(sources["start_exclusive"]), parse_clock(sources["end_inclusive"])) != (
-        lower,
-        upper,
+    expected = (
+        (day.bounds("day")[0], day.bounds("night")[1])
+        if sources.get("whole_window")
+        else (lower, upper)
+    )
+    metadata = owner["window"]
+    if (
+        (parse_clock(metadata["start_exclusive"]), parse_clock(metadata["end_inclusive"]))
+        != expected
+        or (parse_clock(sources["start_exclusive"]), parse_clock(sources["end_inclusive"]))
+        != expected
+        or metadata["prev_trade_session"] != day.previous.isoformat()
+        or metadata["result_date"] != day.result.isoformat()
+        or (
+            descriptor.get("next_session")
+            and metadata["next_trade_session"] != descriptor["next_session"]
+        )
     ):
         raise ValueError("P10_WINDOW_MISMATCH")
     package = load_shadow(owner_path, owner_sha, day.result.isoformat())
     if date.fromisoformat(package["signal_date"]) != day.previous:
         raise ValueError("P10_SIGNAL_DAY_MISMATCH")
     first_seen = {
-        row["source_document_id"]: parse_clock(row["version_first_seen_at"])
-        for row in owner["window"]["rows"]
+        row["source_document_id"]: parse_clock(
+            row.get("first_seen_at") or row["version_first_seen_at"]
+        )
+        for row in metadata["rows"]
     }
+    admitted = []
     for row in package["records"]:
-        if row["kind"] != "news" or not lower < first_seen[row["id"]] <= upper:
+        seen = first_seen[row["id"]]
+        if row["kind"] != "news" or not expected[0] < seen <= expected[1]:
             raise ValueError("P10_ROW_OUTSIDE_WINDOW")
+        if not lower < seen <= upper:
+            continue
         ready_at = parse_clock(row["received_at"])
-        if ready_at > now:
-            raise ValueError("P10_BODY_NOT_AVAILABLE")
+        if ready_at > min(now, expected[1]):
+            raise ValueError("P10_BODY_NOT_AVAILABLE_BY_WINDOW")
         row["body_available_at"] = ready_at.isoformat()
-        row["received_at"] = first_seen[row["id"]].isoformat()
+        row["received_at"] = seen.isoformat()
+        admitted.append(row)
+    package["records"] = admitted
+    package["input_rejections"] = [
+        rejection
+        for rejection in package["input_rejections"]
+        if lower < first_seen[rejection["id"]] <= upper
+    ]
     package["owner_sha256"] = owner_sha
     return package
 

@@ -4,6 +4,7 @@ The flow layer only delivers the versioned business entry and maps its result
 through the three-layer idempotency contract. Business receipts stay the
 authority; nothing here rewrites admission, PIT or business state.
 """
+
 import json
 import os
 import subprocess
@@ -15,7 +16,7 @@ from prefect import flow, task
 from prefect.states import Completed, Failed
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from prefect_adapter import completed_receipt, run_business_entry, send_alert
+from prefect_adapter import run_business_entry, send_alert
 
 ROOT = Path(os.environ.get("PILOT_ROOT", "/srv/agentdock/scheduler-first-batch"))
 STANDIN = ROOT / "adapter" / "standin_business.py"
@@ -44,15 +45,28 @@ def factor541_verdict(run_dir: Path, result: dict) -> dict:
     ready = run_dir / "READY"
     entry = run_dir.parent / "entry-result.json"
     if result["exit_code"] == 0 and receipt.exists() and ready.exists():
-        return {"mapping": "SUCCESS", "state_type": "COMPLETED", "state_name": "Completed",
-                "reason": "factor541 receipt and READY verified", "entry": entry.name}
+        return {
+            "mapping": "SUCCESS",
+            "state_type": "COMPLETED",
+            "state_name": "Completed",
+            "reason": "factor541 receipt and READY verified",
+            "entry": entry.name,
+        }
     if entry.exists():
         data = json.loads(entry.read_text())
         if not data.get("ready_exists") and result["exit_code"] == 0:
-            return {"mapping": "FAILED", "state_type": "FAILED", "state_name": "Failed",
-                    "reason": "exit zero without READY"}
-    return {"mapping": "FAILED", "state_type": "FAILED", "state_name": "Failed",
-            "reason": f"factor541 entry failed: exit {result['exit_code']}"}
+            return {
+                "mapping": "FAILED",
+                "state_type": "FAILED",
+                "state_name": "Failed",
+                "reason": "exit zero without READY",
+            }
+    return {
+        "mapping": "FAILED",
+        "state_type": "FAILED",
+        "state_name": "Failed",
+        "reason": f"factor541 entry failed: exit {result['exit_code']}",
+    }
 
 
 @task
@@ -61,18 +75,31 @@ def deliver_factor541(source: str, repo: str, output: str, utility: bool) -> dic
     receipt = out / "receipt.safe.json"
     ready = out / "READY"
     if receipt.exists() and ready.exists():
-        return Completed(name="Skipped", message="same #541 output already complete with receipt/READY",
-                         data={"mapping": "SKIPPED_IDEMPOTENT", "output": output})
+        return Completed(
+            name="Skipped",
+            message="same #541 output already complete with receipt/READY",
+            data={"mapping": "SKIPPED_IDEMPOTENT", "output": output},
+        )
     parent = out.parent
     parent.mkdir(parents=True, exist_ok=True)
     started = utcnow()
-    argv = [sys.executable, str(REAL_ENTRY), "--source", source, "--repo", repo,
-            "--output", output] + (["--utility"] if utility else [])
+    argv = [
+        sys.executable,
+        str(REAL_ENTRY),
+        "--source",
+        source,
+        "--repo",
+        repo,
+        "--output",
+        output,
+    ] + (["--utility"] if utility else [])
     proc = subprocess.run(argv, capture_output=True, text=True)
     result = {
-        "exit_code": proc.returncode, "stdout_tail": proc.stdout[-500:],
+        "exit_code": proc.returncode,
+        "stdout_tail": proc.stdout[-500:],
         "stderr_tail": proc.stderr[-500:],
-        "started_at": started.isoformat(), "finished_at": utcnow().isoformat(),
+        "started_at": started.isoformat(),
+        "finished_at": utcnow().isoformat(),
     }
     (parent / "flow-invocation.json").write_text(json.dumps(result, indent=2))
     verdict = factor541_verdict(out, result)
@@ -99,4 +126,3 @@ def factor541_flow(source: str, repo: str, output: str, utility: bool = True) ->
 
 if __name__ == "__main__":
     first_batch_flow(*sys.argv[1:])
-

@@ -12,16 +12,15 @@ Business receipts remain the authority for data admission and idempotency;
 the platform layer only records delivery, queueing, attempts, terminal state
 and alert linkage.
 """
+
 from __future__ import annotations
 
 import json
 import os
-import signal
 import subprocess
 import sys
 import time
 import urllib.request
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -38,7 +37,9 @@ def utcnow() -> datetime:
 def api_request(path: str, body: dict | None = None, method: str = "POST", timeout: int = 10):
     data = json.dumps(body if body is not None else {}).encode() if body is not None else None
     req = urllib.request.Request(
-        f"{API}/{path}", data=data, method=method,
+        f"{API}/{path}",
+        data=data,
+        method=method,
         headers={"Content-Type": "application/json"},
     )
     raw = urllib.request.urlopen(req, timeout=timeout).read()
@@ -70,15 +71,21 @@ def send_alert(kind: str, subject: str, detail: dict, evidence_dir: Path) -> dic
     error = None
     try:
         req = urllib.request.Request(
-            ALERT_SINK, data=json.dumps(alert).encode(),
-            headers={"Content-Type": "application/json"}, method="POST",
+            ALERT_SINK,
+            data=json.dumps(alert).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
         )
         resp = urllib.request.urlopen(req, timeout=5)
         delivered = 200 <= resp.status < 300
     except Exception as exc:  # delivery failure must be visible, never silent
         error = str(exc)
-    alert["delivery"] = {"sink": ALERT_SINK, "delivered": delivered, "error": error,
-                         "recorded_at": utcnow().isoformat()}
+    alert["delivery"] = {
+        "sink": ALERT_SINK,
+        "delivered": delivered,
+        "error": error,
+        "recorded_at": utcnow().isoformat(),
+    }
     evidence_dir.mkdir(parents=True, exist_ok=True)
     name = f"alert-{kind}-{utcnow().strftime('%Y%m%dT%H%M%S%f')}.json"
     (evidence_dir / name).write_text(json.dumps(alert, indent=2))
@@ -88,6 +95,7 @@ def send_alert(kind: str, subject: str, detail: dict, evidence_dir: Path) -> dic
 # ---------------------------------------------------------------------------
 # Layer 1-3 idempotency
 # ---------------------------------------------------------------------------
+
 
 def business_key(flow_name: str, market_date: str, input_digest: str) -> str:
     return f"{flow_name}:{market_date}:{input_digest[:16]}"
@@ -123,22 +131,41 @@ def classify_business_outcome(run_dir: Path, exit_code: int) -> dict:
     """Map the business result onto one distinct platform-level outcome."""
     refusal = refusal_receipt(run_dir)
     if refusal is not None:
-        return {"mapping": "REJECTED_DUPLICATE", "state_type": "FAILED",
-                "state_name": "RejectedDuplicate",
-                "reason": "concurrent duplicate refused by the business lock"}
+        return {
+            "mapping": "REJECTED_DUPLICATE",
+            "state_type": "FAILED",
+            "state_name": "RejectedDuplicate",
+            "reason": "concurrent duplicate refused by the business lock",
+        }
     receipt = completed_receipt(run_dir)
     if receipt is not None and exit_code == 0:
-        return {"mapping": "SUCCESS", "state_type": "COMPLETED", "state_name": "Completed",
-                "reason": "business receipt complete", "receipt": receipt}
+        return {
+            "mapping": "SUCCESS",
+            "state_type": "COMPLETED",
+            "state_name": "Completed",
+            "reason": "business receipt complete",
+            "receipt": receipt,
+        }
     if receipt is not None and exit_code != 0:
-        return {"mapping": "REJECTED_CONFLICT", "state_type": "FAILED",
-                "state_name": "RejectedConflict",
-                "reason": "exit nonzero while a complete receipt exists"}
+        return {
+            "mapping": "REJECTED_CONFLICT",
+            "state_type": "FAILED",
+            "state_name": "RejectedConflict",
+            "reason": "exit nonzero while a complete receipt exists",
+        }
     if exit_code != 0:
-        return {"mapping": "FAILED", "state_type": "FAILED", "state_name": "Failed",
-                "reason": f"business entry exited {exit_code}"}
-    return {"mapping": "FAILED", "state_type": "FAILED", "state_name": "Failed",
-            "reason": "exit zero without a complete business receipt"}
+        return {
+            "mapping": "FAILED",
+            "state_type": "FAILED",
+            "state_name": "Failed",
+            "reason": f"business entry exited {exit_code}",
+        }
+    return {
+        "mapping": "FAILED",
+        "state_type": "FAILED",
+        "state_name": "Failed",
+        "reason": "exit zero without a complete business receipt",
+    }
 
 
 def run_business_entry(standin: Path, run_dir: str, market_date: str, extra: list[str]) -> dict:
@@ -147,21 +174,27 @@ def run_business_entry(standin: Path, run_dir: str, market_date: str, extra: lis
     existing = completed_receipt(out)
     if existing is not None and "--force" not in extra:
         return {
-            "exit_code": 0, "mapping": "SKIPPED_IDEMPOTENT",
-            "state_type": "COMPLETED", "state_name": "Skipped",
+            "exit_code": 0,
+            "mapping": "SKIPPED_IDEMPOTENT",
+            "state_type": "COMPLETED",
+            "state_name": "Skipped",
             "reason": "same business key already complete; adapter short-circuit",
             "receipt": existing,
         }
     started = utcnow()
     proc = subprocess.run(
         [sys.executable, str(standin), run_dir, "--market-date", market_date, *extra],
-        capture_output=True, text=True,
+        capture_output=True,
+        text=True,
     )
     record = {
-        "run_dir": run_dir, "market_date": market_date,
-        "started_at": started.isoformat(), "finished_at": utcnow().isoformat(),
+        "run_dir": run_dir,
+        "market_date": market_date,
+        "started_at": started.isoformat(),
+        "finished_at": utcnow().isoformat(),
         "exit_code": proc.returncode,
-        "stdout_tail": proc.stdout[-600:], "stderr_tail": proc.stderr[-400:],
+        "stdout_tail": proc.stdout[-600:],
+        "stderr_tail": proc.stderr[-400:],
     }
     out.mkdir(parents=True, exist_ok=True)
     (out / "adapter-record.json").write_text(json.dumps(record, indent=2))
@@ -173,6 +206,7 @@ def run_business_entry(standin: Path, run_dir: str, market_date: str, extra: lis
 # ---------------------------------------------------------------------------
 # Stop-intake and full-pool cleanup (B3)
 # ---------------------------------------------------------------------------
+
 
 def pause_deployments(names: list[str] | None = None) -> list[dict]:
     results = []
@@ -210,13 +244,24 @@ def full_pool_cleanup(evidence_dir: Path, message: str = "first-batch stop-intak
     for run in runs:
         if run["state_type"] in CANCELABLE_TYPES:
             resp = cancel_run(run["id"], message)
-            timeline.append({"run": run["name"], "was": run["state_type"],
-                             "action": "cancel", "result": resp.get("status"),
-                             "at": utcnow().isoformat()})
+            timeline.append(
+                {
+                    "run": run["name"],
+                    "was": run["state_type"],
+                    "action": "cancel",
+                    "result": resp.get("status"),
+                    "at": utcnow().isoformat(),
+                }
+            )
         else:
-            timeline.append({"run": run["name"], "was": run["state_type"],
-                             "action": "leave-in-flight-for-drain",
-                             "at": utcnow().isoformat()})
+            timeline.append(
+                {
+                    "run": run["name"],
+                    "was": run["state_type"],
+                    "action": "leave-in-flight-for-drain",
+                    "at": utcnow().isoformat(),
+                }
+            )
     deadline = time.monotonic() + 120
     remaining = []
     while time.monotonic() < deadline:
@@ -239,6 +284,7 @@ def full_pool_cleanup(evidence_dir: Path, message: str = "first-batch stop-intak
 # Worker-zombie watchdog (B4)
 # ---------------------------------------------------------------------------
 
+
 def workers(pool: str) -> list[dict]:
     try:
         return api_request(f"work_pools/{pool}/workers/filter", {})
@@ -246,8 +292,13 @@ def workers(pool: str) -> list[dict]:
         return []
 
 
-def watchdog_once(pool: str, pending_grace_s: float, running_grace_s: float,
-                  evidence_dir: Path, alert: bool = True) -> dict:
+def watchdog_once(
+    pool: str,
+    pending_grace_s: float,
+    running_grace_s: float,
+    evidence_dir: Path,
+    alert: bool = True,
+) -> dict:
     """Detect zombie runs: PENDING/Submitting or RUNNING beyond grace without progress.
 
     A run counts as zombie when no worker heartbeats at all, or when the run
@@ -274,12 +325,20 @@ def watchdog_once(pool: str, pending_grace_s: float, running_grace_s: float,
         if not zombie:
             continue
         finding = {
-            "run": run["name"], "run_id": run["id"], "state": run["state_type"],
-            "age_seconds": age, "live_workers": len(live_workers),
+            "run": run["name"],
+            "run_id": run["id"],
+            "state": run["state_type"],
+            "age_seconds": age,
+            "live_workers": len(live_workers),
         }
         findings.append(finding)
-        body = {"state": {"type": "CRASHED", "name": "Crashed",
-                          "message": "watchdog: zombie run auto-disposed (worker loss or no progress)"}}
+        body = {
+            "state": {
+                "type": "CRASHED",
+                "name": "Crashed",
+                "message": "watchdog: zombie run auto-disposed (worker loss or no progress)",
+            }
+        }
         try:
             resp = api_request(f"flow_runs/{run['id']}/set_state", body)
             finding["disposal"] = resp.get("status")
@@ -287,23 +346,33 @@ def watchdog_once(pool: str, pending_grace_s: float, running_grace_s: float,
         except Exception as exc:
             finding["disposal"] = f"error: {exc}"
     report = {
-        "checked_at": now.isoformat(), "pool": pool,
+        "checked_at": now.isoformat(),
+        "pool": pool,
         "live_workers": [w.get("name") for w in live_workers],
-        "findings": findings, "disposed": len(disposals),
+        "findings": findings,
+        "disposed": len(disposals),
     }
     evidence_dir.mkdir(parents=True, exist_ok=True)
     # Only findings earn a durable report; routine checks overwrite one heartbeat.
     if findings:
-        (evidence_dir / f"watchdog-{now.strftime('%Y%m%dT%H%M%S%f')}.json").write_text(json.dumps(report, indent=2))
+        (evidence_dir / f"watchdog-{now.strftime('%Y%m%dT%H%M%S%f')}.json").write_text(
+            json.dumps(report, indent=2)
+        )
     (evidence_dir / "watchdog-heartbeat.json").write_text(json.dumps(report, indent=2))
     if disposals and alert:
-        send_alert("worker-zombie", f"{len(disposals)} zombie run(s) auto-disposed",
-                   report, evidence_dir)
+        send_alert(
+            "worker-zombie", f"{len(disposals)} zombie run(s) auto-disposed", report, evidence_dir
+        )
     return report
 
 
-def watchdog_loop(pool: str, pending_grace_s: float, running_grace_s: float,
-                  evidence_dir: Path, interval_s: float = 5.0) -> None:
+def watchdog_loop(
+    pool: str,
+    pending_grace_s: float,
+    running_grace_s: float,
+    evidence_dir: Path,
+    interval_s: float = 5.0,
+) -> None:
     while True:
         try:
             watchdog_once(pool, pending_grace_s, running_grace_s, evidence_dir)
@@ -347,6 +416,7 @@ def run_alert_sink(port: int, spool: Path) -> None:
 
 def main() -> None:
     import argparse
+
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("sink")
@@ -362,11 +432,12 @@ def main() -> None:
     if args.cmd == "sink":
         run_alert_sink(4299, evidence / "alert-spool")
     elif args.cmd == "watchdog":
-        watchdog_loop(args.pool, args.pending_grace, args.running_grace, evidence / "watchdog", args.interval)
+        watchdog_loop(
+            args.pool, args.pending_grace, args.running_grace, evidence / "watchdog", args.interval
+        )
     elif args.cmd == "cleanup":
         print(json.dumps(full_pool_cleanup(Path(args.evidence)), indent=2))
 
 
 if __name__ == "__main__":
     main()
-

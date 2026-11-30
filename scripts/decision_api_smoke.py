@@ -184,9 +184,17 @@ def main() -> int:
         if endpoint_error:
             print(endpoint_error, file=sys.stderr)
             return 2
+        try:
+            transport = UrllibJsonTransport(proxy_url=args.proxy_url) if args.proxy_url else None
+        except DecisionError as error:
+            # proxy configuration errors are configuration errors: they use
+            # the same exit-2 boundary as every other config defect instead
+            # of escaping main() as an uncaught exception.
+            print(f"SMOKE_PROXY_CONFIG: {error}", file=sys.stderr)
+            return 2
         backend = OpenAIDecisionsBackend(
             HttpBackendConfig(url=url, api_key=api_key, timeout_seconds=args.timeout),
-            transport=(UrllibJsonTransport(proxy_url=args.proxy_url) if args.proxy_url else None),
+            transport=transport,
         )
         dialect = DECISIONS_DIALECT_OPENAI_GA
         request = build_request(args.model)

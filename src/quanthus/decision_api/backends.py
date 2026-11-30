@@ -426,16 +426,33 @@ class UrllibJsonTransport:
             sock = self._establish_tunnel(sock, host, port, deadline, budget)
         if not use_tls:
             return sock
-        # the handshake consumes the budget left at handshake start, never
-        # the stale connect-time snapshot
-        self._rearm(sock, deadline)
+        # TLS context acquisition can consume real local time (first-time
+        # initialization loads the platform trust store), so the budget is
+        # fixed only after the context is ready: an already-expired deadline
+        # closes the connection without ever entering the handshake, and a
+        # live one re-arms with the remainder current at this point, never
+        # the stale pre-acquisition snapshot.
+        context = _tls_context()
         try:
-            wrapped = _tls_context().wrap_socket(sock, server_hostname=host)
+            self._require_budget(deadline, budget, "CONNECT")
+            self._rearm(sock, deadline)
+            wrapped = context.wrap_socket(sock, server_hostname=host)
         except BaseException:
+            # the exception branch explicitly closes the connection object
+            # this phase holds: the pre-wrap socket, which either never
+            # entered the handshake or was abandoned mid-handshake.
             with contextlib.suppress(Exception):
                 sock.close()
             raise
-        self._require_budget(deadline, budget, "CONNECT")
+        try:
+            # a handshake that completes only past the wall is still a
+            # deadline failure, and this branch closes the TLS connection
+            # it now holds rather than leaking it to the caller's finally.
+            self._require_budget(deadline, budget, "CONNECT")
+        except BaseException:
+            with contextlib.suppress(Exception):
+                wrapped.close()
+            raise
         return wrapped
 
     def _establish_tunnel(

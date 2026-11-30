@@ -7,6 +7,9 @@ export PYTHONDONTWRITEBYTECODE=1
 if [ "$1" != check ] && [ -f "$job_root/REGISTRATION.json" ] && [ -f "$job_root/P10-INTERFACE.json" ]; then
     set -a
     . "$HOME/.quanthus/decision-api.env" >/dev/null 2>&1
+    if [ -r /srv/agentdock/.config/quanthus-p10/operational-mail.env ]; then
+        . /srv/agentdock/.config/quanthus-p10/operational-mail.env >/dev/null 2>&1
+    fi
     set +a
 fi
 if [ "$1" != check ]; then
@@ -15,7 +18,8 @@ if [ "$1" != check ]; then
 fi
 if [ "$1" = seal ]; then
     /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/launch.py" seal --root "$job_root"
-    /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/resend_notifier.py"         --sealed "$job_root/sealed" --out "$job_root/operator-mail"
+    result_date=$(TZ=Asia/Shanghai /bin/date +%F)
+    /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/resend_notifier.py"         --sealed "$job_root/sealed" --result-date "$result_date" --out "$job_root/operator-mail"
     exit 0
 fi
 exec /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/launch.py" "$1" --root "$job_root"

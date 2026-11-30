@@ -41,7 +41,10 @@ def _fixture(tmp_path):
         "result_date": "2026-12-01",
         "frozen_at": "2026-12-01T09:29:59+08:00",
         "members": {"BRIEF-CARDS.json": hashlib.sha256(brief_bytes).hexdigest()},
-        "counts": {version: {"JUDGED": 1, "FILTERED": 0, "MISSING": 0} for version in operator_mail.VERSIONS},
+        "counts": {
+            version: {"JUDGED": 1, "FILTERED": 0, "MISSING": 0}
+            for version in operator_mail.VERSIONS
+        },
         "model_condition": "UNCHANGED",
     }
     receipt_bytes = (json.dumps(receipt, indent=2) + "\n").encode()
@@ -59,11 +62,13 @@ def test_build_operator_only_package(tmp_path):
     sealed = _fixture(tmp_path)
     package = operator_mail.build(sealed, tmp_path / "mail")
     assert package["audience"] == "operator-only"
-    assert package["transport"] == "draft-only"
-    assert package["send_enabled"] is False
+    assert package["transport"] == "resend-or-manual-review"
+    assert package["send_enabled"] is True
     assert len(package["cards"]) == 1
     assert set(package["cards"][0]["direction"]) == set(operator_mail.VERSIONS)
-    assert "sealed package SHA256" in (tmp_path / "mail/EMAIL-DRAFT.md").read_text()
+    draft = (tmp_path / "mail/EMAIL-DRAFT.md").read_text()
+    assert "sealed package SHA256" in draft
+    assert "P6 notification transport" not in draft
 
 
 def test_rejects_unbound_brief(tmp_path):

@@ -133,8 +133,8 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
     package = {
         "schema": "quanthus.sentiment.operator-email.v1",
         "audience": "operator-only",
-        "transport": "draft-only",
-        "send_enabled": False,
+        "transport": "resend-or-manual-review",
+        "send_enabled": True,
         "result_date": receipt["result_date"],
         "summary": summary,
         "cards": cards,
@@ -180,7 +180,10 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
             f"sealed package SHA256：{package['sealed_package_sha256']}",
             f"封存时间：{package['sealed_at']}",
             f"发布回执时间：{package['published_at']}",
-            "发送状态：operator-only draft，自动发送需另行通过 P6 notification transport。",
+            (
+                "发送状态：operator-only 只读通告。Resend transport receipt "
+                "独立记录提交与送达状态，不触碰交易与计分。"
+            ),
         ]
     )
     md_path.write_text("\n".join(lines) + "\n")

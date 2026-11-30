@@ -61,7 +61,7 @@ def _retryable_http(code: int) -> bool:
     return code == 429 or 500 <= code <= 599
 
 
-def send(sealed: Path, output: Path) -> dict[str, object]:
+def send(sealed: Path, output: Path, expected_result_date: str | None = None) -> dict[str, object]:
     receipt_path = sealed / "SEALED.json"
     publication_path = sealed / "PUBLICATION.json"
     if not receipt_path.is_file() or not publication_path.is_file():
@@ -72,15 +72,20 @@ def send(sealed: Path, output: Path) -> dict[str, object]:
     if publication.get("receipt_sha256") != package_sha:
         raise RuntimeError("PUBLICATION_RECEIPT_DIGEST_MISMATCH")
     result_date = str(receipt["result_date"])
+    if expected_result_date is not None and result_date != expected_result_date:
+        return {"status": "not_ready", "reason": "SEALED_RESULT_DATE_MISMATCH"}
+    if publication.get("status") != "ON_TIME":
+        return {"status": "not_ready", "reason": "PUBLICATION_NOT_ON_TIME"}
     package_dir = output / result_date
     transport = package_dir / "TRANSPORT-RECEIPT.json"
     if transport.is_file():
         prior = json.loads(transport.read_bytes())
-        return {
-            "status": "skipped",
-            "receipt": str(transport),
-            "idempotency_key": prior["idempotency_key"],
-        }
+        if prior.get("delivery_status") in {"submitted_unverified", "delivered"}:
+            return {
+                "status": "skipped",
+                "receipt": str(transport),
+                "idempotency_key": prior["idempotency_key"],
+            }
     build(sealed, package_dir)
     draft = json.loads((package_dir / "EMAIL-PACKAGE.json").read_bytes())
     api_key, sender, api_url, recipient = _settings()
@@ -196,20 +201,19 @@ def send(sealed: Path, output: Path) -> dict[str, object]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sealed", type=Path, required=True)
+    parser.add_argument("--result-date", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     sealed = args.sealed
     if not (sealed / "SEALED.json").is_file():
-        candidates = sorted(
-            path.parent
-            for path in sealed.glob("*/SEALED.json")
-            if (path.parent / "PUBLICATION.json").is_file()
+        sealed = sealed / args.result_date
+    print(
+        json.dumps(
+            send(sealed, args.out, expected_result_date=args.result_date),
+            ensure_ascii=False,
+            sort_keys=True,
         )
-        if not candidates:
-            print(json.dumps({"status": "not_ready"}))
-            return
-        sealed = candidates[-1]
-    print(json.dumps(send(sealed, args.out), ensure_ascii=False, sort_keys=True))
+    )
 
 
 if __name__ == "__main__":

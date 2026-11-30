@@ -111,3 +111,41 @@ def test_four_xx_fails_without_retry(tmp_path, monkeypatch):
     assert result["delivery_status"] == "failed"
     assert result["attempts"] == 1
     assert len(calls) == 1
+
+
+def test_failed_receipt_allows_later_retry_and_exact_date_gate(tmp_path, monkeypatch):
+    sealed = fixture(tmp_path)
+    monkeypatch.setenv("QUANTHUS_RESEND_API_KEY", "secret")
+    monkeypatch.setenv("QUANTHUS_RESEND_FROM", "report@example.com")
+    monkeypatch.setenv("QUANTHUS_RESEND_RETRIES", "0")
+    from urllib.error import HTTPError
+
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append("failed")
+        raise HTTPError("https://api.resend.com/emails", 500, "busy", {}, None)
+
+    monkeypatch.setattr(resend.request, "urlopen", fail)
+    first = resend.send(sealed, tmp_path / "out", expected_result_date="2026-12-01")
+    assert first["delivery_status"] == "failed"
+    assert first["attempts"] == 1
+    monkeypatch.setattr(resend.request, "urlopen", lambda *args, **kwargs: Response())
+    second = resend.send(sealed, tmp_path / "out", expected_result_date="2026-12-01")
+    assert second["delivery_status"] == "submitted_unverified"
+    assert len(calls) == 1
+    assert (
+        resend.send(sealed, tmp_path / "out", expected_result_date="2026-12-02")["reason"]
+        == "SEALED_RESULT_DATE_MISMATCH"
+    )
+
+
+def test_late_publication_is_not_sent(tmp_path, monkeypatch):
+    sealed = fixture(tmp_path)
+    publication = json.loads((sealed / "PUBLICATION.json").read_text())
+    publication["status"] = "LATE"
+    (sealed / "PUBLICATION.json").write_text(json.dumps(publication) + "\n")
+    assert (
+        resend.send(sealed, tmp_path / "out", expected_result_date="2026-12-01")["reason"]
+        == "PUBLICATION_NOT_ON_TIME"
+    )

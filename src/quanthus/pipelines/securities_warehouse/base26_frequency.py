@@ -1671,6 +1671,16 @@ def lane_project_composition(
     desc_path.write_text(_json2.dumps(descriptor, ensure_ascii=False, indent=1, sort_keys=True) + chr(10))
     lane_plan["sources"]["lane_projection"]["descriptor_sha256"] = file_sha(desc_path)
     lane_plan["lane_projection_counters"] = counters
+    # Honest capacity admission for the lane output: the assembler copies (or
+    # renames) every surviving member once.  Registering the total input byte
+    # census here lets the job-level budget fail fast BEFORE the assembly loop
+    # instead of discovering the shortfall mid-write at the filesystem floor.
+    estimated_output_bytes = sum(
+        item["size_bytes"] for table_entry in lane_plan["tables"].values() for item in table_entry["files"]
+    )
+    if budget is not None:
+        budget.check(reserve=estimated_output_bytes)
+    lane_plan["lane_estimated_output_bytes"] = estimated_output_bytes
     return lane_plan
 
 

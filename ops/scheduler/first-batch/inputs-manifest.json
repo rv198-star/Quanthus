@@ -1,0 +1,15 @@
+{
+  "schema": "quanthus.scheduler-first-batch.inputs-manifest.v1",
+  "note": "The handoff member is verified here; the seven inner members (selection + six native tables) are verified byte-exact inside the fixed business entry read_admissions, which fails closed on any mismatch. Eight members total per the acceptance ledger.",
+  "source_handoff_sha256": "b2242cbd4bf39a63bb1fee717aabef7d3b7dbbb86e634f29e8e21373b1b58615",
+  "utility_contract_sha256": "c88414b9a6c5ccbb6963461bae43bb9120c6daad06f9a4f5a4239985e629aa87",
+  "members": [
+    {
+      "path": "evidence/p10-source-handoff.safe.json",
+      "sha256": "b2242cbd4bf39a63bb1fee717aabef7d3b7dbbb86e634f29e8e21373b1b58615",
+      "size_bytes": 0,
+      "size_note": "size verified live when the custodian copy arrives; sha256 is the fixed identity"
+    }
+  ]
+}
+

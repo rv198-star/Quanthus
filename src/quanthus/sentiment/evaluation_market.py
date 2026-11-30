@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, localcontext
 from pathlib import Path
@@ -237,10 +237,17 @@ def freeze_references(
     sessions: Iterable[date],
     closes: Iterable[DailyClose],
     signal_days: Iterable[date],
+    *,
+    close_known_at: time | None = None,
 ) -> str:
-    """Freeze the three references using only the last complete session at each cutoff."""
+    """Freeze cutoff references from actual arrival or a declared diagnostic close clock."""
     calendar = _calendar(sessions)
-    snapshot = tuple(closes)
+    snapshot = tuple(
+        replace(row, available_at=datetime.combine(row.session, close_known_at, BJT))
+        if close_known_at is not None
+        else row
+        for row in closes
+    )
     rows = []
     with localcontext() as context:
         context.prec = 40
@@ -270,5 +277,10 @@ def freeze_references(
             "schema": "quanthus.sentiment.references.v1",
             "sealed_at": datetime.now(timezone.utc).isoformat(),
             "rows": rows,
+            **(
+                {"diagnostic_close_known_at_bjt": close_known_at.isoformat()}
+                if close_known_at is not None
+                else {}
+            ),
         },
     )

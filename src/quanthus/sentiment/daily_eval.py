@@ -192,7 +192,9 @@ def load_slot(control: Path, day: Day, slot: str, now: datetime) -> dict[str, An
         if ready_at > min(now, expected[1]):
             raise ValueError("P10_BODY_NOT_AVAILABLE_BY_WINDOW")
         row["body_available_at"] = ready_at.isoformat()
-        row["received_at"] = seen.isoformat()
+        row["first_seen"] = seen.isoformat()
+        row["input_cutoff"] = expected[1].isoformat()
+        row["received_at"] = max(seen, ready_at).isoformat()
         admitted.append(row)
     package["records"] = admitted
     package["input_rejections"] = [
@@ -302,8 +304,9 @@ def evaluate(
         matter=row["id"],
         result_date=day.result.isoformat(),
         signal_date=day.previous.isoformat(),
-        cutoff=day.bounds(slot)[1].isoformat(),
-        first_seen=row["received_at"],
+        cutoff=row.get("input_cutoff", day.bounds(slot)[1].isoformat()),
+        first_seen=row.get("first_seen", row["received_at"]),
+        received_at=row["received_at"],
         body_available_at=row["body_available_at"],
         content_sha256=row["content_sha256"],
     )

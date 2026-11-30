@@ -28,6 +28,12 @@ def main():
     p.add_argument("--fail-once", action="store_true", help="fail first attempt only")
     p.add_argument("--cutoff", default=None, help="ISO business cutoff for timeliness record")
     p.add_argument(
+        "--allocate-mb",
+        type=int,
+        default=0,
+        help="commit this many MB of memory before finishing (cgroup drill only)",
+    )
+    p.add_argument(
         "--arrival", default=None, help="ISO input arrival/commit time for timeliness record"
     )
     args = p.parse_args()
@@ -53,6 +59,16 @@ def main():
     state_path.write_text(json.dumps(state))
     if args.hold_seconds:
         time.sleep(args.hold_seconds)
+    if args.allocate_mb > 0:
+        chunks = []
+        total = max(1, args.allocate_mb // 16)
+        for _i in range(total):
+            chunks.append(bytearray(16 * 1024 * 1024))
+            time.sleep(0.2)
+        (run / "allocation-committed.json").write_text(
+            json.dumps({"allocated_mb": args.allocate_mb, "chunks": len(chunks)})
+        )
+        del chunks
     if args.fail or (args.fail_once and state["attempts"] == 1):
         state["failed_once"] = True
         state_path.write_text(json.dumps(state))

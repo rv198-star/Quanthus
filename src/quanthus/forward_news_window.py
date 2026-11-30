@@ -129,10 +129,43 @@ class WindowBuilder:
         return items
 
     def coverage_clock(self):
-        db = sqlite3.connect("file:{}?mode=ro".format(self.trial_root / "state.sqlite3"), uri=True)
-        row = db.execute("SELECT max(first_seen) FROM items").fetchone()
-        db.close()
-        return row[0] if row else None
+        """Latest archived successful, untruncated sina-7x24 collection receipt clock.
+
+        Reads run RESULT.json receipts newest-first. A missing run entry, a
+        non-200 or truncated sina receipt stops the scan at the previous good
+        coverage point; other sources never substitute for sina coverage.
+        """
+        runs = self.trial_root / "runs"
+        if not runs.is_dir():
+            return None
+        best = None
+        for child in sorted(runs.iterdir(), reverse=True):
+            if not child.is_dir():
+                continue
+            result_path = child / "RESULT.json"
+            if not result_path.exists():
+                break
+            try:
+                result = json.loads(result_path.read_bytes())
+            except Exception:
+                break
+            receipts = result.get("source_receipts") or []
+            sina = [
+                rc
+                for rc in receipts
+                if rc.get("source") == "sina-7x24"
+                and rc.get("http_status") == 200
+                and rc.get("truncated") is False
+                and rc.get("response_completed_at")
+            ]
+            if not sina:
+                if best is not None:
+                    break
+                continue
+            for rc in sina:
+                if best is None or rc["response_completed_at"] > best:
+                    best = rc["response_completed_at"]
+        return best
 
     def resolve_version_at_cutoff(self, member_sha: str, end: datetime):
         """Walk the revision chain back to the body version visible at the window end."""
@@ -269,16 +302,29 @@ class WindowBuilder:
             winners.append(item)
         return winners, stats
 
-    def load_prior_representatives(self, news_root: Path, batch: str) -> list:
-        """Frozen representatives of earlier batches of the same result date."""
+    def batch_committed_cutoff(self, owner: dict):
+        window = owner.get("window") or {}
+        end = window.get("end_inclusive")
+        if not end:
+            return None
+        try:
+            return parse_clock(end)
+        except Exception:
+            return None
+
+    def load_prior_representatives(self, news_root: Path, batch: str, end: datetime) -> list:
+        """Frozen representatives of earlier committed batches for the same result date.
+
+        A batch counts as earlier when its committed end_inclusive is at or
+        before the current window end; ties never happen because batch roots
+        are unique. The current batch identity never re-enters because its own
+        owner file is absent during the build.
+        """
         reps = []
         if not news_root.exists():
             return reps
-        order = {"2230": 0, "0800": 1}
         for child in sorted(news_root.iterdir()):
             if not child.is_dir() or child.name.startswith(".") or child.name.startswith("tmp"):
-                continue
-            if child.name in order and order[child.name] >= order[batch]:
                 continue
             owner = child / "P10-OWNER-RETURN.json"
             if not owner.exists():
@@ -286,6 +332,9 @@ class WindowBuilder:
             try:
                 data = json.loads(owner.read_bytes())
             except Exception:
+                continue
+            cutoff = self.batch_committed_cutoff(data)
+            if cutoff is None or cutoff > end:
                 continue
             for row in (data.get("window") or {}).get("rows") or []:
                 reps.append(
@@ -307,7 +356,23 @@ class WindowBuilder:
         signal_date: str = "",
         prev_trade_session: str = "",
         next_trade_session: str = "",
+        whole_window: bool = False,
     ) -> dict:
+        if not (
+            batch in ("2230", "0800")
+            or (
+                len(batch) == 13 and batch[:8].isdigit() and batch[8] == "T" and batch[9:].isdigit()
+            )
+        ):
+            return {
+                "status": "error",
+                "payload": {
+                    "error": "BATCH_ID_INVALID",
+                    "detail": "use 2230, 0800 or YYYYMMDDTHHMM (BJT cutoff)",
+                },
+                "exit_code": 2,
+            }
+
         news_root = self.out_root / "news" / result_date
         batch_root = news_root / batch
         started = time.monotonic()
@@ -318,8 +383,11 @@ class WindowBuilder:
 
         effective_start = start
         repaired = False
-        if batch == "0800" and not (news_root / "2230" / "P10-OWNER-RETURN.json").exists():
-            repair_day = prev_trade_session or start.date().isoformat()
+        # whole-window repair: an explicit --whole-window batch re-covers the
+        # frozen span prev_trade_session 08:00 .. result-day 08:00; callers
+        # deduplicate already processed members downstream by identity keys.
+        repair_day = prev_trade_session or start.date().isoformat()
+        if whole_window:
             effective_start = datetime.fromisoformat(repair_day + "T08:00:00").replace(
                 tzinfo=start.tzinfo
             )
@@ -377,7 +445,7 @@ class WindowBuilder:
 
         items = self.items_in_window(effective_start, end)
         admitted, admit_stats = self.admit(items, end)
-        prior = [] if repaired else self.load_prior_representatives(news_root, batch)
+        prior = [] if repaired else self.load_prior_representatives(news_root, batch, end)
         winners, dedup_stats = self.dedup(admitted, prior)
 
         tmp_root = news_root / (
@@ -594,7 +662,6 @@ class WindowBuilder:
             json.dumps(owner, ensure_ascii=False, indent=1)
         )
 
-
         verify = self.verify_members(tmp_root)
         if verify is not True:
             shutil.rmtree(tmp_root, ignore_errors=True)
@@ -703,7 +770,7 @@ def parse_args(argv):
     parser.add_argument("--result-date", required=True)
     parser.add_argument("--start-exclusive", required=True)
     parser.add_argument("--end-inclusive", required=True)
-    parser.add_argument("--batch", required=True, choices=["2230", "0800"])
+    parser.add_argument("--batch", required=True)
     parser.add_argument("--code-sha256", required=True)
     parser.add_argument("--config-sha256", required=True)
     parser.add_argument("--config-file-sha256", required=True)
@@ -711,6 +778,7 @@ def parse_args(argv):
     parser.add_argument("--signal-date", default="")
     parser.add_argument("--prev-trade-session", default="")
     parser.add_argument("--next-trade-session", default="")
+    parser.add_argument("--whole-window", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -734,6 +802,7 @@ def main(argv=None) -> int:
         signal_date=args.signal_date,
         prev_trade_session=args.prev_trade_session,
         next_trade_session=args.next_trade_session,
+        whole_window=args.whole_window,
     )
     print(json.dumps(outcome["payload"], ensure_ascii=False))
     return outcome["exit_code"]

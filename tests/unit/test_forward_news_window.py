@@ -140,6 +140,16 @@ class Fixture:
 
     def close(self):
         self.db.close()
+        run = self.trial / "runs" / "20991231T235959000000Z-coverage"
+        run.mkdir(parents=True, exist_ok=True)
+        receipt = {
+            "source": "sina-7x24",
+            "http_status": 200,
+            "truncated": False,
+            "response_completed_at": "2026-12-31T23:59:59.000000+00:00",
+            "request_url": "https://zhibo.sina.com.cn/api/zhibo/feed?page=1",
+        }
+        (run / "RESULT.json").write_text(json.dumps({"source_receipts": [receipt]}))
 
 
 class WindowTests(unittest.TestCase):
@@ -160,10 +170,15 @@ class WindowTests(unittest.TestCase):
         batch="2230",
         start="2026-11-30T08:00:00+08:00",
         end="2026-11-30T22:30:00+08:00",
+        whole_window=False,
     ):
         b = self.builder(root)
         return b.build(
-            result_date, batch, datetime.fromisoformat(start), datetime.fromisoformat(end)
+            result_date,
+            batch,
+            datetime.fromisoformat(start),
+            datetime.fromisoformat(end),
+            whole_window=whole_window,
         )
 
     def test_boundary_and_atomic_publish(self):
@@ -398,6 +413,7 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(outcome["payload"]["rows"], 0)
 
     def test_not_ready_when_coverage_short(self):
+        # this test uses a shallow coverage receipt older than the window end
         with TemporaryDirectory() as td:
             root = Path(td)
             fx = Fixture(root)
@@ -409,6 +425,10 @@ class WindowTests(unittest.TestCase):
                 "2026-11-30T02:00:00.000000+00:00",
             )
             fx.close()
+            run = root / "trial" / "runs" / "20991231T235959000000Z-coverage" / "RESULT.json"
+            data = json.loads(run.read_text())
+            data["source_receipts"][0]["response_completed_at"] = "2026-11-30T06:00:00.000000+00:00"
+            run.write_text(json.dumps(data))
             outcome = self.run_build(root, end="2026-12-01T08:00:00+08:00")
             self.assertEqual(outcome["status"], "not_ready")
             self.assertEqual(outcome["exit_code"], 75)
@@ -468,6 +488,7 @@ class WindowTests(unittest.TestCase):
                 batch="0800",
                 start="2026-11-30T22:30:00+08:00",
                 end="2026-12-01T08:00:00+08:00",
+                whole_window=True,
             )
             self.assertEqual(outcome["status"], "ready", outcome)
             self.assertEqual(outcome["payload"]["rows"], 1)
@@ -478,6 +499,60 @@ class WindowTests(unittest.TestCase):
             )
             self.assertTrue(owner["window"]["whole_window_repair"])
             self.assertTrue(owner["window"]["start_exclusive"].endswith("08:00:00+08:00"))
+
+    def test_hourly_increment_cross_batch_dedup(self):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            fx = Fixture(root)
+            fx.add_item(
+                "8001",
+                "小时批事项甲",
+                "正文甲",
+                "2026-11-30T09:30:00+08:00",
+                "2026-11-30T01:30:00.000000+00:00",
+            )
+            fx.add_item(
+                "8002",
+                "小时批事项甲",
+                "正文甲转发",
+                "2026-11-30T10:30:00+08:00",
+                "2026-11-30T02:30:00.000000+00:00",
+            )
+            fx.coverage_beyond()
+            fx.close()
+            first = self.run_build(
+                root,
+                batch="20261130T1000",
+                start="2026-11-30T08:00:00+08:00",
+                end="2026-11-30T10:00:00+08:00",
+            )
+            self.assertEqual(first["status"], "ready", first)
+            self.assertEqual(first["payload"]["rows"], 1)
+            second = self.run_build(
+                root,
+                batch="20261130T1100",
+                start="2026-11-30T10:00:00+08:00",
+                end="2026-11-30T11:00:00+08:00",
+            )
+            self.assertEqual(second["status"], "ready", second)
+            # 8002 repeats the same matter as 8001 -> cross-batch near-dup drop
+            self.assertEqual(second["payload"]["rows"], 0)
+            owner = json.loads(
+                (
+                    root / "out" / "news" / "2026-12-01" / "20261130T1100" / "P10-OWNER-RETURN.json"
+                ).read_text()
+            )
+            self.assertEqual(owner["selection_stats"]["prior_batch_representatives"], 1)
+            self.assertEqual(owner["selection_stats"]["near_dups_removed"], 1)
+
+    def test_batch_id_invalid_rejected(self):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            fx = Fixture(root)
+            fx.close()
+            outcome = self.run_build(root, batch="banana")
+            self.assertEqual(outcome["status"], "error")
+            self.assertEqual(outcome["payload"]["error"], "BATCH_ID_INVALID")
 
 
 if __name__ == "__main__":

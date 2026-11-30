@@ -20,7 +20,7 @@ def git(path: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
 
 
-def load_p10_slot(site, day, next_session, batch, start, end, seconds):
+def load_p10_slot(site, day, next_session, batch, start, end, seconds, *, whole=False):
     p10_code = Path(site["p10_code"])
     if git(p10_code, "rev-parse", "HEAD") != site["p10_revision"]:
         raise ValueError("P10_CODE_REVISION_MISMATCH")
@@ -44,6 +44,7 @@ def load_p10_slot(site, day, next_session, batch, start, end, seconds):
         "--batch",
         batch,
         *site.get("producer_args", []),
+        *(("--whole-window",) if whole else ()),
     ]
     # The producer reads its existing archives and does not inherit gateway credentials.
     producer_env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG") if k in os.environ}
@@ -190,10 +191,15 @@ def main() -> None:
             whole = False
             if now >= end and boundary != end:
                 # The scheduled morning batch collects a missed span up to T 08:00.
-                boundary, batch, lower, whole = end, "0800", opening_input, True
+                boundary, batch, lower, whole = (
+                    end,
+                    end.strftime("%Y%m%dT%H%M"),
+                    opening_input,
+                    True,
+                )
             try:
                 ready = load_p10_slot(
-                    site, day, selected["next_session"], batch, lower, boundary, budget
+                    site, day, selected["next_session"], batch, lower, boundary, budget, whole=whole
                 )
             except subprocess.TimeoutExpired:
                 print("WAIT_P10_COMMAND_TIMEOUT")

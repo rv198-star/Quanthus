@@ -676,9 +676,6 @@ def _live(control: Path, out: Path, config: Path, adapter: Path, slot: str) -> N
         for row, item in zip(package["records"], slots[name]["items"], strict=True):
             if item["key"] in wanted:
                 jobs.append((segment, row, item))
-    if not jobs:
-        print(json.dumps({"slots": sorted(slots), "time": datetime.now(BJT).isoformat()}))
-        return
     all_rows = [row for _, row, _ in jobs]
     seed = next(iter(packages.values()))[1]
     gates = {

@@ -579,6 +579,15 @@ class P11FormalProductionRunner:
         resolved it for this market date; the resolution logic lives in
         exactly one place.  Returns cov_input/verdicts/resolution/parsed_sha/
         window_defects.  Fail-closed FactError on any defect, verbatim."""
+
+        from quanthus.p12_daily.coverage_admission import (
+            derive_admission,
+            verify_binding,
+        )
+        from quanthus.p12_daily.coverage_registration import (
+            resolve_registered_coverage,
+        )
+        from quanthus.p12_daily.coverage_admission import parse_coverage_input as _parse_cov
         coverage_decl = self._config.get("coverage_input")
         registration_decl = (
             coverage_decl.get("registration") if isinstance(coverage_decl, dict) else None

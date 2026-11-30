@@ -432,8 +432,11 @@ class UrllibJsonTransport:
         # closes the connection without ever entering the handshake, and a
         # live one re-arms with the remainder current at this point, never
         # the stale pre-acquisition snapshot.
-        context = _tls_context()
         try:
+            # context acquisition itself may fail (trust store I/O), so it
+            # stays inside the cleanup branch: any failure from here on
+            # closes the held connection exactly once.
+            context = _tls_context()
             self._require_budget(deadline, budget, "CONNECT")
             self._rearm(sock, deadline)
             wrapped = context.wrap_socket(sock, server_hostname=host)

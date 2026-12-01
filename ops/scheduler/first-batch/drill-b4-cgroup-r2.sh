@@ -664,8 +664,10 @@ except Exception:
   done
   if [ "$alertbound" -eq 0 ]; then
     echo "VERIFY-FAIL: no sink-delivered alert bound to target run $trid after the trigger - crash-loss/visibility chain broken" >> $VERDICT
+  elif [ "$alertbound" -eq 1 ]; then
+    echo "verify-pass: exactly one alert bound to target run $trid delivered after trigger (single-delivery)" >> $VERDICT
   else
-    echo "verify-pass: $alertbound alert(s) bound to target run $trid delivered after trigger" >> $VERDICT
+    echo "VERIFY-FAIL: $alertbound alerts bound to target run $trid - expected exactly one delivery for the attended one-shot drill" >> $VERDICT
   fi
   census $EV/verify-census.txt
   cat $VERDICT | tee -a $EV/verify.log

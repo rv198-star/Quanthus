@@ -126,7 +126,7 @@ except Exception as e:
   # fp-acc-*.scope); standing docker container scopes are long-lived node
   # infrastructure and excluded, their memory still bounded by the RSS gate;
   # drill units are .service.
-  scopes=$(systemctl list-units --no-legend --type=scope --state=active 2>/dev/null | grep -vE '(session-|user-|init.scope|^docker-)' || true)
+  scopes=$(systemctl list-units --no-legend --type=scope --state=active 2>/dev/null | grep -vE '(session-|user-|init.scope|docker-)' || true)
   if [ -n "$scopes" ]; then
     log "active scopes detected:"
     echo "$scopes" | tee -a $EV/preflight.log

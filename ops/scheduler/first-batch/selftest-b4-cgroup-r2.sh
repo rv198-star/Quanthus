@@ -143,6 +143,16 @@ fi
 
 # N3b: valid hashes -> hash gate passes; the run then proceeds and must fail
 # safely at the stand-in service launch (bad binary path), never touching real units.
+# The N3 die wiped the chain receipts by design; verify the wipe, then re-seed.
+if [ -f $TEV/runstate ]; then
+  echo "FAIL: chain receipts survived a failing phase - wipe-on-die broken" | tee -a $REPORT
+  fail=$((fail+1))
+else
+  echo "PASS: chain receipts wiped by the N3 die (wipe-on-failure verified)" | tee -a $REPORT
+  pass=$((pass+1))
+fi
+cdig=$(sha256sum $B4_GO_CLOCK | awk '{print $1}' | cut -c1-16)
+echo "preflight ok $cdig reseed" > $TEV/runstate
 ( cd $B4_ROOT_PREFECT_DIR && sha256sum prefect.db prefect.db-wal memo_store.toml ) |   awk -v d=$B4_ROOT_PREFECT_DIR '{print $1" "d"/"$2}' > $B4_PREP_SHA
 bash $SRC infra > $TEV/n3b.out 2>&1
 n3b=$?

@@ -87,6 +87,57 @@ def test_one_time_exact_gap_fill_qualification_pair_is_closed():
             n.validate_selection(damaged, rules, descriptors)
 
 
+def test_declared_nullability_relaxation_is_closed_and_one_way():
+    pa = pytest.importorskip("pyarrow")
+    from quanthus.pipelines.securities_warehouse.base23_native_image import (
+        _schema_matches_declared_nullability,
+    )
+
+    expected = pa.schema([
+        pa.field("req_text", pa.string(), nullable=False),
+        pa.field("opt_num", pa.int64(), nullable=True),
+    ])
+    relaxed_actual = pa.schema([
+        pa.field("req_text", pa.string(), nullable=True),
+        pa.field("opt_num", pa.int64(), nullable=True),
+    ])
+    # undeclared sources never get the relaxation
+    with pytest.raises(BoundedError):
+        _schema_matches_declared_nullability(
+            relaxed_actual, expected, nullability_relaxed=False,
+            error_code="NATIVE_IMAGE_INPUT_SCHEMA_OR_ROWS_CHANGED",
+        )
+    # declared relaxation passes only when types and names match exactly
+    _schema_matches_declared_nullability(
+        relaxed_actual, expected, nullability_relaxed=True,
+        error_code="NATIVE_IMAGE_INPUT_SCHEMA_OR_ROWS_CHANGED",
+    )
+    wrong_type = pa.schema([
+        pa.field("req_text", pa.int64(), nullable=True),
+        pa.field("opt_num", pa.int64(), nullable=True),
+    ])
+    with pytest.raises(BoundedError):
+        _schema_matches_declared_nullability(
+            wrong_type, expected, nullability_relaxed=True,
+            error_code="NATIVE_IMAGE_INPUT_SCHEMA_OR_ROWS_CHANGED",
+        )
+    missing = pa.schema([pa.field("req_text", pa.string(), nullable=True)])
+    with pytest.raises(BoundedError):
+        _schema_matches_declared_nullability(
+            missing, expected, nullability_relaxed=True,
+            error_code="NATIVE_IMAGE_INPUT_SCHEMA_OR_ROWS_CHANGED",
+        )
+    inverse = pa.schema([
+        pa.field("req_text", pa.string(), nullable=False),
+        pa.field("opt_num", pa.int64(), nullable=False),
+    ])
+    with pytest.raises(BoundedError):
+        _schema_matches_declared_nullability(
+            inverse, expected, nullability_relaxed=True,
+            error_code="NATIVE_IMAGE_INPUT_SCHEMA_OR_ROWS_CHANGED",
+        )
+
+
 def test_complete_33_table_successor_materialization_and_offline_native_scan(tmp_path, monkeypatch):
     f, config, _, plan = _native_fixture(tmp_path)
     plan["through_date"] = "2026-09-30"

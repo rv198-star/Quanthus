@@ -181,6 +181,40 @@ def validate_selection(
             raise BoundedError("NATIVE_IMAGE_EXTRA_OR_RENAMED_EMPTY_PARTITION")
 
 
+def _schema_matches_declared_nullability(
+    actual: Any,
+    expected: Any,
+    *,
+    nullability_relaxed: bool,
+    error_code: str,
+) -> None:
+    """Exact schema comparison with one closed, declared metadata relaxation.
+
+    Default behavior is unchanged: field names, types AND nullability must be
+    byte-equal.  The relaxation exists only for the registered one-time
+    exact-gap supplement whose generator wrote correct values with all-null
+    metadata; it never widens types, never permits missing/extra/renamed
+    fields, and is invalid for any field whose REQUIRED nullability flipped
+    in the other direction or whose value set actually contains nulls in a
+    required column (proven separately by the copy path).
+    """
+    if actual.equals(expected, check_metadata=False):
+        return
+    if not nullability_relaxed:
+        raise BoundedError(error_code)
+    if len(actual) != len(expected):
+        raise BoundedError(error_code)
+    for left, right in zip(actual, expected):
+        if left.name != right.name or left.type != right.type:
+            raise BoundedError(error_code)
+        # Relaxation is one-way only: the actual file may declare nullable
+        # where the contract requires non-null.  A file declaring non-null
+        # where the contract allows nulls is a different producer contract
+        # and never passes through this seam.
+        if right.nullable and not left.nullable:
+            raise BoundedError(error_code)
+
+
 def _normalized_batches(paths: list[Path], schema: Any, rows: int) -> Iterator[Any]:
     """Fixed-size Arrow batches, independent of source files/row-group boundaries."""
     pa, pc, pq = (
@@ -325,6 +359,17 @@ def materialize_native_image(
     # Freeze caller-owned mappings before any writes.
     plan = json.loads(json.dumps(plan))
     roots = {k: physical_path(Path(v["root"])) for k, v in plan["sources"].items()}
+    relaxed_sources = set()
+    for sid, source in plan["sources"].items():
+        relaxation = source.get("nullability_relaxation")
+        if relaxation is not None:
+            if (
+                relaxation != "schema_metadata_only_values_proven_non_null"
+                or source.get("role") != "one_time_exact_gap_fill"
+                or source.get("quality_gate") != "PER_KEY_PASS_EXACT_ADMISSION_VERDICTS"
+            ):
+                raise BoundedError("NATIVE_IMAGE_NULLABILITY_RELAXATION_INVALID")
+            relaxed_sources.add(sid)
     output = disjoint_output(output, list(roots.values()) + list(local_evidence.values()))
     if output.exists():
         raise BoundedError("NATIVE_IMAGE_OUTPUT_ALREADY_EXISTS")
@@ -388,10 +433,13 @@ def materialize_native_image(
             for item in entry["files"]:
                 path = _member(roots[item["source_id"]], item["path"])
                 pf = pq.ParquetFile(path)
-                if (
-                    not pf.schema_arrow.equals(expected_schemas[table], check_metadata=False)
-                    or pf.metadata.num_rows != item["rows"]
-                ):
+                _schema_matches_declared_nullability(
+                    pf.schema_arrow,
+                    expected_schemas[table],
+                    nullability_relaxed=item["source_id"] in relaxed_sources,
+                    error_code="NATIVE_IMAGE_INPUT_SCHEMA_OR_ROWS_CHANGED",
+                )
+                if pf.metadata.num_rows != item["rows"]:
                     raise BoundedError("NATIVE_IMAGE_INPUT_SCHEMA_OR_ROWS_CHANGED")
                 parts.setdefault(item["partition"], []).append(path)
                 counts[item["partition"]] += item["rows"]
@@ -498,11 +546,23 @@ def materialize_native_image(
             ):
                 raise BoundedError("NATIVE_IMAGE_INPUT_CHANGED_DURING_COPY")
             pf = pq.ParquetFile(target)
-            if (
-                not pf.schema_arrow.equals(expected_schemas[table], check_metadata=False)
-                or pf.metadata.num_rows != item["rows"]
-            ):
+            _schema_matches_declared_nullability(
+                pf.schema_arrow,
+                expected_schemas[table],
+                nullability_relaxed=item["source_id"] in relaxed_sources,
+                error_code="NATIVE_IMAGE_INPUT_SCHEMA_OR_ROWS_CHANGED",
+            )
+            if pf.metadata.num_rows != item["rows"]:
                 raise BoundedError("NATIVE_IMAGE_INPUT_SCHEMA_OR_ROWS_CHANGED")
+            if item["source_id"] in relaxed_sources:
+                # The relaxation is metadata-only by contract: every field the
+                # image schema requires must carry a non-null value in the
+                # copied rows themselves.  This is cheap (one pass over the
+                # already-copied member) and keeps the relaxation honest.
+                table_values = pf.read()
+                for field in expected_schemas[table]:
+                    if not field.nullable and table_values[field.name].null_count:
+                        raise BoundedError("NATIVE_IMAGE_NULLABILITY_RELAXATION_NULL_VALUES")
             files.append({**item, "archive_source_path": item["path"], "path": relative})
         layout[table] = {
             "files": files,

@@ -521,6 +521,7 @@ def inject_quark_supplement_composition(
         "descriptor_sha256": file_sha(manifest_path),
         "role": "one_time_exact_gap_fill",
         "quality_gate": "PER_KEY_PASS_EXACT_ADMISSION_VERDICTS",
+        "nullability_relaxation": "schema_metadata_only_values_proven_non_null",
     }
     disposition = out["table_dispositions"].get(HIST1D_BAR_TABLE)
     if isinstance(disposition, dict):

@@ -1,23 +1,25 @@
 #!/bin/bash
-# B4-cgroup r2 drill driver (round scheduler-prefect-first-batch-b4-cgroup-20261130-r2).
+# B4-cgroup r2 drill driver, review revision 2 (round
+# scheduler-prefect-first-batch-b4-cgroup-20261130-r2).
 #
-# What this proves: a Worker and its task run in SEPARATE transient systemd
-# services with MemoryMax/CPUQuota/KillMode=control-group; a controlled task
-# memory overrun kills only the task side while sshd, the SSH control session,
-# the Prefect server, sink, watchdog and the Worker stay usable; business
-# lock/receipt/platform state stay consistent and an alert is delivered.
-# The control plane itself is rebuilt with User=agentdock + WorkingDirectory +
-# PREFECT_HOME/PREFECT_API_URL, replacing the round-1 root/empty-DB deviation,
-# and /root/.prefect is hash-verified then reclaimed.
+# Proves: worker and task in SEPARATE transient systemd services with
+# MemoryMax/CPUQuota/KillMode=control-group; a controlled task memory overrun
+# kills only the task side while sshd, the SSH control session, server, sink,
+# watchdog and worker stay usable; business lock/receipt/platform state stay
+# consistent; a crash-loss or consistency alert is delivered. Control plane is
+# rebuilt as User=agentdock with WorkingDirectory + PREFECT_HOME/PREFECT_API_URL
+# and /root/.prefect is hash-verified against the preserved capture before
+# reclamation.
 #
-# HARD GATES enforced in preflight:
-#   - Owner-relayed P12 idle go-clock file must exist
-#   - never inside 05:30-09:30 / 17:30-22:30 CST
-#   - no other heavy (>1.5G RSS) process; MemAvailable headroom for the 1G slot
-#   - B4 slot: worker 600M + task 400M = exactly 1 GiB MemoryMax sum
+# Failure discipline: set -euo pipefail, every external effect is asserted,
+# any failure pins evidence then runs a safe closeout of this drill's own
+# transient units (never touching production) before exiting nonzero.
 #
 # Phases: preflight | infra | run | verify | teardown
-set -u
+# HARD GATES in preflight: go-clock file with a fresh ISO timestamp; never in
+# 05:30-09:30 / 17:30-22:30 CST; no active non-infrastructure systemd scopes;
+# no >1.5G RSS non-pilot process; MemAvailable >= 3 GiB; pilot db readable.
+set -euo pipefail
 ROOT=/srv/agentdock/scheduler-first-batch
 export PREFECT_HOME=$ROOT/prefect-home
 export PREFECT_API_URL=http://127.0.0.1:4200/api
@@ -35,14 +37,36 @@ TSK=sched-fb-task.service
 
 phase=$1
 
-say() { echo "$@" | tee -a $EV/$phase.log; }
+log() { echo "$@" | tee -a $EV/$phase.log; }
 
-unit_props() {
-  systemctl show $1 -p Id,ActiveState,SubState,MainPID,User,MemoryMax,MemoryCurrent,CPUQuotaPerSecUSec,KillMode,ControlGroup,Transient,ExecMainStatus,Result 2>/dev/null > $2
-  pid=$(systemctl show $1 -p MainPID --value 2>/dev/null)
-  if [ -n "$pid" ] && [ "$pid" != 0 ]; then
-    echo "proc-cgroup: $(cat /proc/$pid/cgroup 2>/dev/null)" >> $2
-    echo "proc-user: $(ps -o user= -p $pid 2>/dev/null | tr -d ' ')" >> $2
+closeout() {
+  # Safe closeout of drill-owned units only; idempotent, best-effort, evidence-pinned.
+  {
+    echo "=== closeout $(date -Is) reason: $1 ==="
+    sudo -n systemctl stop $TSK $WRK 2>&1 || true
+    sleep 2
+    for u in $TSK $WRK; do
+      echo "$u: $(systemctl show $u -p ActiveState,SubState --value 2>/dev/null | tr '
+' ' ')"
+    done
+    echo "leftover drill processes:"
+    ps -eo pid,cmd | grep -E 'standin_business|worker start' | grep -v grep || echo none
+    free -m | sed -n 2p
+  } > $EV/closeout-$(date +%H%M%S).txt 2>&1 || true
+}
+
+die() {
+  echo "FAIL($phase): $1" | tee -a $EV/$phase.log
+  closeout "die: $1"
+  exit 1
+}
+
+assert_unit_active() { # $1 unit $2 context
+  st=$(systemctl show $1 -p ActiveState --value 2>/dev/null || echo unknown)
+  sub=$(systemctl show $1 -p SubState --value 2>/dev/null || echo unknown)
+  if [ "$st" != active ]; then
+    journalctl -u $1 -n 8 --no-pager > $EV/$1-failure-journal.txt 2>&1 || sudo -n journalctl -u $1 -n 8 --no-pager > $EV/$1-failure-journal.txt 2>&1 || true
+    die "$2: unit $1 not active (state=$st/$sub, journal pinned)"
   fi
 }
 
@@ -55,9 +79,11 @@ census() {
       echo "pid $pid user=$(ps -o user= -p $pid 2>/dev/null | tr -d ' '): $(cat /proc/$pid/cgroup 2>/dev/null)"
     done
     echo '--- sshd:'
-    systemctl is-active ssh.service 2>/dev/null
+    systemctl is-active ssh.service 2>/dev/null || echo unknown
     echo '--- locks:'
     lslocks 2>/dev/null | grep -iE 'first-batch|standin|overrun' || echo '(no pilot lock holders)'
+    echo '--- scopes active:'
+    systemctl list-units --no-legend '*.scope' 2>/dev/null || echo none
     echo '--- mem:'
     free -m | sed -n 2p
     uptime
@@ -67,32 +93,52 @@ census() {
 case $phase in
 
 preflight)
-  say "== preflight $(date -Is) =="
+  log "== preflight $(date -Is) =="
   AUTH=/srv/agentdock/scheduler-first-batch/evidence/b4-cgroup/b4-r2-go-clock.txt
   if [ ! -f "$AUTH" ]; then
-    say "BLOCKED: go-clock file $AUTH absent - wait for the Owner relayed P12-verified idle clock"
-    exit 2
+    die "go-clock file $AUTH absent - Owner relay of the P12-verified idle clock required"
   fi
-  say "go-clock: $(cat $AUTH)"
+  clock_line=$(cat $AUTH)
+  log "go-clock: $clock_line"
+  age=$($PY -c "
+import sys
+from datetime import datetime, timezone
+try:
+    line = open('$AUTH').read().strip().split()[0]
+    t = datetime.fromisoformat(line.replace('Z', '+00:00'))
+    print(int((datetime.now(timezone.utc) - t.astimezone(timezone.utc)).total_seconds()))
+except Exception as e:
+    print('parse-error')
+" 2>/dev/null)
+  if [ "$age" = parse-error ]; then
+    die "go-clock first token is not an ISO timestamp: $clock_line"
+  fi
+  if [ "$age" -gt 2400 ] || [ "$age" -lt -120 ]; then
+    die "go-clock age $age seconds outside the 2400s validity window - P12 must re-verify idle state"
+  fi
+  log "go-clock age $age seconds within 40min validity"
   hm=$(date +%H%M)
   if [ $hm -ge 530 -a $hm -lt 930 ] || [ $hm -ge 1730 -a $hm -lt 2230 ]; then
-    say "BLOCKED: inside protected window"; exit 2
+    die "inside protected window"
   fi
-  if systemctl list-units --no-legend 'serial-final*' 'corrupt*' 2>/dev/null | grep -q .; then
-    say "BLOCKED: P12 units still active:"
-    systemctl list-units --no-legend 'serial-final*' 'corrupt*' 2>/dev/null | tee -a $EV/preflight.log
-    exit 2
+  # Generic non-infrastructure scope gate: any active foreign .scope is a heavy
+  # task signal (P12 runs replays in .scope units); drill units are .service.
+  scopes=$(systemctl list-units --no-legend --type=scope --state=active 2>/dev/null | grep -vE '(session-|user-|init.scope)' || true)
+  if [ -n "$scopes" ]; then
+    log "active scopes detected:"
+    echo "$scopes" | tee -a $EV/preflight.log
+    die "foreign active scope present - node is not idle by the generic scope gate"
   fi
   avail=$(awk '/MemAvailable/{print int($2/1024/1024)}' /proc/meminfo)
-  say "MemAvailable: $avail GiB"
+  log "MemAvailable: $avail GiB"
   if [ $avail -lt 3 ]; then
-    say "BLOCKED: memory headroom under 3 GiB for the 1 GiB B4 slot"; exit 2
+    die "memory headroom under 3 GiB for the 1 GiB B4 slot"
   fi
-  heavy=$(ps -eo rss,cmd --sort=-rss | awk '$1>1500000 && !/sshd|systemd|tailscaled|codex|prefect server/' | head -2)
+  heavy=$(ps -eo rss,cmd --sort=-rss | awk '$1>1500000' | grep -vE 'sshd|systemd|tailscaled|/codex|prefect server' || true)
   if [ -n "$heavy" ]; then
-    say "BLOCKED: heavy non-pilot process present:"
-    say "$heavy"
-    exit 2
+    log "heavy processes:"
+    echo "$heavy" | tee -a $EV/preflight.log
+    die "heavy non-pilot process present (>1.5G RSS) - single heavy task rule"
   fi
   $PY -c "
 import sqlite3, sys
@@ -101,62 +147,109 @@ try:
     print('pilot db flow runs:', con.execute('select count(*) from flow_run').fetchone()[0])
     print('pilot db deployments:', con.execute('select count(*) from deployment').fetchone()[0])
 except Exception as e:
-    print('BLOCKED pilot db:', e); sys.exit(2)
-" 2>&1 | tee -a $EV/preflight.log
+    print('pilot db unreadable:', e); sys.exit(2)
+" 2>&1 | tee -a $EV/preflight.log || die "pilot db unreadable or empty"
   census $EV/preflight-census.txt
-  say "preflight PASS"
+  log "preflight PASS"
   ;;
 
 infra)
-  say "== infra rebuild $(date -Is) =="
-  say "1) stop round-1 deviation server"
-  sudo -n systemctl stop $SRV 2>&1 | tee -a $EV/infra.log
-  sudo -n systemctl reset-failed $SNK $WDG 2>/dev/null
-  say "2) hash-verify then reclaim /root/.prefect"
-  sudo -n sha256sum /root/.prefect/prefect.db /root/.prefect/prefect.db-wal /root/.prefect/memo_store.toml 2>/dev/null | tee $EV/root-prefect-final-sha256.txt | tee -a $EV/infra.log
-  sudo -n rm -rf /root/.prefect && say "root artifact reclaimed"
-  say "3) start control plane with correct identity"
-  sudo -n systemd-run --system --unit=$SRV --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$ROOT     --property=MemoryMax=600M --property=CPUQuota=150% --property=KillMode=control-group     --property=Description='first-batch prefect server r2'     --property=Environment=PREFECT_HOME=$ROOT/prefect-home     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     $ROOT/env/bin/prefect server start --host 127.0.0.1 --port 4200 2>&1 | tee -a $EV/infra.log
-  sudo -n systemd-run --system --unit=$SNK --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$AD     --property=MemoryMax=100M --property=CPUQuota=50% --property=KillMode=control-group     --property=Description='first-batch alert sink r2'     --property=Environment=PILOT_ROOT=$ROOT     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     $PY $AD/prefect_adapter.py sink 2>&1 | tee -a $EV/infra.log
-  sudo -n systemd-run --system --unit=$WDG --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$AD     --property=MemoryMax=200M --property=CPUQuota=50% --property=KillMode=control-group     --property=Description='first-batch watchdog r2'     --property=Environment=PILOT_ROOT=$ROOT     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     $PY $AD/prefect_adapter.py watchdog --pool first-batch-pool --pending-grace 30 --running-grace 90 --interval 4 2>&1 | tee -a $EV/infra.log
+  log "== infra rebuild $(date -Is) =="
+  sudo -n systemctl stop $SRV 2>&1 | tee -a $EV/infra.log || die "systemctl stop $SRV command failed"
+  for w in 1 2 3 4 5 6; do
+    st=$(systemctl show $SRV -p ActiveState --value 2>/dev/null || echo unknown)
+    [ "$st" != active ] && [ "$st" != deactivating ] && break
+    sleep 1
+  done
+  sub=$(systemctl show $SRV -p SubState --value 2>/dev/null || echo unknown)
+  log "server after stop: $st/$sub"
+  if [ "$st" = active ]; then
+    die "server still active after stop - refusing to rebuild over a live unknown-state service"
+  fi
+  sudo -n systemctl reset-failed $SNK $WDG 2>/dev/null || true
+  prep_sha=$EV/root-prefect-prep-sha256.txt
+  if [ ! -f $prep_sha ]; then
+    die "prep hash file $prep_sha missing - cannot verify root artifact identity"
+  fi
+  mismatches=0
+  while read -r want file; do
+    got=$(sudo -n sha256sum "$file" 2>/dev/null | awk '{print $1}' || echo unreadable)
+    echo "$file want=$want got=$got" >> $EV/root-prefect-verify.txt
+    if [ "$want" != "$got" ]; then mismatches=$((mismatches+1)); fi
+  done < <(awk '{print $1, $2}' $prep_sha | grep -v db-shm)
+  if sudo -n test -f /root/.prefect/prefect.db-shm 2>/dev/null; then
+    echo "note: db-shm presence is runtime-dependent, excluded from identity check" >> $EV/root-prefect-verify.txt
+  fi
+  cat $EV/root-prefect-verify.txt | tee -a $EV/infra.log
+  if [ $mismatches -gt 0 ]; then
+    die "root artifact hash mismatch in $mismatches file(s) - identity uncertain, artifact preserved, no deletion"
+  fi
+  sudo -n rm -rf /root/.prefect || die "rm -rf /root/.prefect failed"
+  if sudo -n test -e /root/.prefect; then
+    die "/root/.prefect still exists after rm"
+  fi
+  log "root artifact verified identical to prep capture and reclaimed"
+  sudo -n systemd-run --system --unit=$SRV --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$ROOT     --property=MemoryMax=600M --property=CPUQuota=150% --property=KillMode=control-group     --property=Description='first-batch prefect server r2'     --property=Environment=PREFECT_HOME=$ROOT/prefect-home     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     $ROOT/env/bin/prefect server start --host 127.0.0.1 --port 4200 > $EV/infra-server-launch.txt 2>&1 || die "systemd-run server command failed"
+  sudo -n systemd-run --system --unit=$SNK --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$AD     --property=MemoryMax=100M --property=CPUQuota=50% --property=KillMode=control-group     --property=Description='first-batch alert sink r2'     --property=Environment=PILOT_ROOT=$ROOT     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     $PY $AD/prefect_adapter.py sink > $EV/infra-sink-launch.txt 2>&1 || die "systemd-run sink command failed"
+  sudo -n systemd-run --system --unit=$WDG --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$AD     --property=MemoryMax=200M --property=CPUQuota=50% --property=KillMode=control-group     --property=Description='first-batch watchdog r2'     --property=Environment=PILOT_ROOT=$ROOT     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     $PY $AD/prefect_adapter.py watchdog --pool first-batch-pool --pending-grace 30 --running-grace 90 --interval 4 > $EV/infra-watchdog-launch.txt 2>&1 || die "systemd-run watchdog command failed"
   sleep 8
-  for u in $SRV $SNK $WDG; do unit_props $u $EV/infra-$u.txt; done
-  say '--- health:'
-  curl -s -m 5 http://127.0.0.1:4200/api/health 2>&1 | tee -a $EV/infra.log; echo
-  n=$(curl -s -m 8 -X POST http://127.0.0.1:4200/api/flow_runs/count -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
-  say "server-side flow run count (must be 14+, proves correct db): $n"
-  ss -tln 2>/dev/null | grep -E ':(4200|4299)' | tee -a $EV/infra.log
+  for u in $SRV $SNK $WDG; do
+    systemctl show $u -p Id,ActiveState,SubState,MainPID,User,MemoryMax,MemoryCurrent,CPUQuotaPerSecUSec,KillMode,ControlGroup,Transient,ExecMainStatus,Result 2>/dev/null > $EV/infra-$u.txt || true
+    pid=$(systemctl show $u -p MainPID --value 2>/dev/null)
+    if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+      echo "proc-cgroup: $(cat /proc/$pid/cgroup 2>/dev/null)" >> $EV/infra-$u.txt
+      echo "proc-user: $(ps -o user= -p $pid 2>/dev/null | tr -d ' ')" >> $EV/infra-$u.txt
+    fi
+    assert_unit_active $u "infra"
+    mpid=$(systemctl show $u -p MainPID --value 2>/dev/null)
+    uuser=$(ps -o user= -p $mpid 2>/dev/null | tr -d ' ')
+    if [ "$uuser" != agentdock ]; then
+      die "unit $u running as $uuser instead of agentdock"
+    fi
+  done
+  n=$(curl -sf -m 8 -X POST http://127.0.0.1:4200/api/flow_runs/count -H 'Content-Type: application/json' -d '{}' 2>/dev/null) || die "server api count probe failed"
+  log "server flow run count: $n"
+  case "$n" in
+    ''|*[!0-9]*) die "server count probe non-numeric: $n";;
+  esac
+  if [ "$n" -lt 14 ]; then
+    die "server sees only $n flow runs - wrong database binding, abort before any drill"
+  fi
+  ss -tln 2>/dev/null | grep 127.0.0.1:4200 >> $EV/infra.log || die "4200 not listening on loopback"
+  ss -tln 2>/dev/null | grep 127.0.0.1:4299 >> $EV/infra.log || die "4299 sink not listening on loopback"
+  log "infra PASS: control plane correct identity, correct db, loopback-only"
   ;;
 
 run)
-  say "== controlled overrun run $(date -Is) =="
+  log "== controlled overrun run $(date -Is) =="
   RUNDIR=$EV/overrun-case
   rm -rf $RUNDIR; mkdir -p $RUNDIR
-  sudo -n systemd-run --system --unit=$WRK --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$ROOT     --property=MemoryMax=600M --property=CPUQuota=100% --property=KillMode=control-group     --property=Description='first-batch isolated worker r2'     --property=Environment=PREFECT_HOME=$ROOT/prefect-home     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     --property=Environment=PILOT_ROOT=$ROOT     $P worker start --pool first-batch-pool --work-queue daily-q 2>&1 | tee -a $EV/run.log
+  sudo -n systemd-run --system --unit=$WRK --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$ROOT     --property=MemoryMax=600M --property=CPUQuota=100% --property=KillMode=control-group     --property=Description='first-batch isolated worker r2'     --property=Environment=PREFECT_HOME=$ROOT/prefect-home     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     --property=Environment=PILOT_ROOT=$ROOT     $P worker start --pool first-batch-pool --work-queue daily-q > $EV/run-worker-launch.txt 2>&1 || die "systemd-run worker failed"
   sleep 7
-  unit_props $WRK $EV/run-worker-props.txt
-  grep -q ActiveState=active $EV/run-worker-props.txt || { say "BLOCKED: worker unit not active"; exit 2; }
-  sudo -n systemd-run --system --unit=$TSK --replace     --property=Type=exec --property=User=agentdock     --property=MemoryMax=400M --property=CPUQuota=100% --property=KillMode=control-group     --property=Description='first-batch task cgroup shell r2'     /bin/sleep infinity 2>&1 | tee -a $EV/run.log
-  unit_props $TSK $EV/run-task-props.txt
-  say "worker 600M + task 400M = 1.0 GiB B4 slot"
+  assert_unit_active $WRK "run"
+  sudo -n systemd-run --system --unit=$TSK --replace     --property=Type=exec --property=User=agentdock     --property=MemoryMax=400M --property=CPUQuota=100% --property=KillMode=control-group     --property=Description='first-batch task cgroup shell r2'     /bin/sleep infinity > $EV/run-task-launch.txt 2>&1 || die "systemd-run task shell failed"
+  assert_unit_active $TSK "run"
+  log "worker 600M + task 400M = 1.0 GiB B4 slot"
   (
     echo 't sshd_active worker_state server_state task_mem_mb worker_mem_mb'
     for i in $(seq 1 90); do
-      tm=$(cat /sys/fs/cgroup/system.slice/$TSK/memory.current 2>/dev/null || echo x)
-      if [ "$tm" != x ]; then tm=$((tm/1024/1024)); fi
-      wm=$(systemctl show $WRK -p MemoryCurrent --value 2>/dev/null)
-      case "$wm" in ''|'[not-set]') wm=x;; *) wm=$((wm/1024/1024));; esac
+      tm=$(cat /sys/fs/cgroup/system.slice/$TSK/memory.current 2>/dev/null || echo 0)
+      tm=$((tm/1024/1024))
+      wm=$(systemctl show $WRK -p MemoryCurrent --value 2>/dev/null || echo 0)
+      case "$wm" in ''|'[not-set]') wm=0;; *) wm=$((wm/1024/1024));; esac
       echo "$(date +%H:%M:%S) $(systemctl is-active ssh.service 2>/dev/null) $(systemctl is-active $WRK 2>/dev/null) $(systemctl is-active $SRV 2>/dev/null) $tm $wm"
       sleep 2
     done
   ) > $EV/controlplane-probe.txt 2>&1 &
-  say "controlplane probe pid $!"
-  $P deployment run 'first-batch-daily/first-batch-daily' -p market_date=2026-11-20     -p "run_dir=$RUNDIR" -p 'extra=["--hold-seconds","8","--allocate-mb","768"]' > $EV/overrun-trigger.txt 2>&1
-  say "overrun triggered at $(date -Is) - 8s pre-hold then 768MB at ~80MB/s against 400M task cap"
+  probe_pid=$!
+  log "controlplane probe pid $probe_pid"
+  $P deployment run 'first-batch-daily/first-batch-daily' -p market_date=2026-11-20     -p "run_dir=$RUNDIR" -p 'extra=["--hold-seconds","8","--allocate-mb","768"]' > $EV/overrun-trigger.txt 2>&1 || die "deployment run trigger failed"
+  log "overrun triggered at $(date -Is) - 8s pre-hold then 768MB at ~80MB/s against 400M task cap"
   WPID=$(systemctl show $WRK -p MainPID --value 2>/dev/null)
+  if [ -z "$WPID" ] || [ "$WPID" = 0 ]; then die "worker MainPID unreadable"; fi
   MIGRATED=0
   for i in $(seq 1 22); do
-    kids=$(cat /proc/$WPID/task/$WPID/children 2>/dev/null)
+    kids=$(cat /proc/$WPID/task/$WPID/children 2>/dev/null || true)
     if [ -n "$kids" ]; then
       TREE=""
       frontier="$kids"
@@ -164,50 +257,139 @@ run)
         TREE="$TREE $frontier"
         next=""
         for fp in $frontier; do
-          more=$(cat /proc/$fp/task/$fp/children 2>/dev/null)
+          more=$(cat /proc/$fp/task/$fp/children 2>/dev/null || true)
           if [ -n "$more" ]; then next="$next $more"; fi
         done
         if [ -z "$next" ]; then break; fi
         frontier="$next"
       done
       COUNT=$(echo $TREE | wc -w)
-      if [ $COUNT -le 12 ] && [ $COUNT -ge 1 ]; then
-        OK=1
-        for pid in $TREE; do
-          echo $pid | sudo -n tee /sys/fs/cgroup/system.slice/$TSK/cgroup.procs > /dev/null 2>&1 || OK=0
+      if [ $COUNT -gt 12 ]; then
+        die "runner tree size $COUNT > 12 - refusing blind migration"
+      fi
+      idfail=""
+      for pid in $TREE; do
+        if [ ! -d /proc/$pid ]; then idfail="$idfail $pid(vanished)"; continue; fi
+        cmd=$(ps -o cmd= -p $pid 2>/dev/null || echo gone)
+        case "$cmd" in
+          *scheduler-first-batch*) : ;;
+          *) idfail="$idfail $pid(foreign-cmd)";;
+        esac
+        anc=$pid; belongs=0
+        for hop in 1 2 3 4 5 6; do
+          pp=$(ps -o ppid= -p $anc 2>/dev/null | tr -d ' ')
+          if [ -z "$pp" ]; then break; fi
+          if [ "$pp" = "$WPID" ]; then belongs=1; break; fi
+          if [ "$pp" -le 1 ] 2>/dev/null; then break; fi
+          anc=$pp
         done
-        if [ $OK -eq 1 ]; then
-          echo $TREE | tr ' ' '
-' > $EV/migrated-pids.txt
-          say "migrated $COUNT runner-tree pids into $TSK at $(date -Is):$TREE"
-          MIGRATED=1
+        if [ $belongs -eq 0 ]; then idfail="$idfail $pid(not-under-worker)"; fi
+      done
+      if [ -n "$idfail" ]; then
+        die "runner tree identity check failed:$idfail - no migration performed"
+      fi
+      moved=""
+      failpid=""
+      for pid in $TREE; do
+        if echo $pid | sudo -n tee /sys/fs/cgroup/system.slice/$TSK/cgroup.procs > /dev/null 2>&1; then
+          moved="$moved $pid"
+        else
+          failpid=$pid
           break
         fi
-      else
-        say "runner tree size $COUNT outside 1..12 - refusing blind migration"
-        exit 3
+      done
+      if [ -n "$failpid" ]; then
+        {
+          echo "=== partial migration recovery $(date -Is) ==="
+          echo "failed pid: $failpid; rolling back:$moved"
+          for pid in $moved; do
+            if echo $pid | sudo -n tee /sys/fs/cgroup/system.slice/$WRK/cgroup.procs > /dev/null 2>&1; then
+              echo "pid $pid rolled back: $(cat /proc/$pid/cgroup 2>/dev/null)"
+            else
+              echo "pid $pid rollback write failed (process may have exited): last cgroup $(cat /proc/$pid/cgroup 2>/dev/null || echo gone)"
+            fi
+          done
+        } > $EV/migration-recovery.txt 2>&1
+        die "partial migration at pid $failpid - rollback evidence pinned in migration-recovery.txt"
       fi
+      misread=""
+      for pid in $moved; do
+        cg=$(cat /proc/$pid/cgroup 2>/dev/null || echo gone)
+        case "$cg" in
+          *$TSK*) : ;;
+          gone) misread="$misread $pid(exited-before-verify)";;
+          *) misread="$misread $pid(wrong-cgroup)";;
+        esac
+      done
+      case "$misread" in
+        *wrong-cgroup*) die "post-migration residency verification failed:$misread";;
+      esac
+      echo $moved | tr ' ' '
+' | grep -v '^$' > $EV/migrated-pids.txt
+      cnt=$(echo $moved | wc -w)
+      log "migrated $cnt runner-tree pids into $TSK at $(date -Is):$moved $misread"
+      MIGRATED=1
+      break
     fi
     sleep 1
   done
+  if [ $MIGRATED -eq 1 ]; then
+    # Race closeout: the allocating standin is usually born AFTER the engine
+    # runner. Sweep worker children repeatedly through the pre-hold window so
+    # late-born members join the task cgroup before allocation starts.
+    for sweep in $(seq 1 14); do
+      sleep 1
+      skids=$(cat /proc/$WPID/task/$WPID/children 2>/dev/null || true)
+      [ -z "$skids" ] && continue
+      for pid in $skids; do
+        cg=$(cat /proc/$pid/cgroup 2>/dev/null || echo gone)
+        case "$cg" in
+          *$TSK*) : ;;
+          gone) : ;;
+          *scheduler-first-batch*) : ;;
+          *)
+            # descendant of the worker not yet in the task cgroup: check its
+            # own children too, verify identity, migrate this pid
+            cmd=$(ps -o cmd= -p $pid 2>/dev/null || echo gone)
+            case "$cmd" in
+              *scheduler-first-batch*)
+                if echo $pid | sudo -n tee /sys/fs/cgroup/system.slice/$TSK/cgroup.procs > /dev/null 2>&1; then
+                  newcg=$(cat /proc/$pid/cgroup 2>/dev/null || echo gone)
+                  case "$newcg" in
+                    *$TSK*)
+                      echo "$pid" >> $EV/migrated-pids.txt
+                      log "sweep $sweep: late member pid $pid joined $TSK ($(echo $cmd | cut -c1-50))"
+                      ;;
+                    *) log "sweep $sweep: pid $pid residency mismatch after write";;
+                  esac
+                fi
+                ;;
+            esac
+            ;;
+        esac
+      done
+    done
+    log "migration sweep complete at $(date -Is)"
+  fi
   if [ $MIGRATED -eq 0 ]; then
-    say "BLOCKED: no runner tree migrated within 22s - no valid task-cgroup evidence"
-    exit 3
+    die "no runner tree appeared within 22s - no valid task-cgroup evidence"
   fi
   {
     echo "=== post-migration $(date -Is) ==="
     for pid in $(cat $EV/migrated-pids.txt); do
-      echo "pid $pid: $(cat /proc/$pid/cgroup 2>/dev/null) | $(ps -o cmd= -p $pid 2>/dev/null | cut -c1-90)"
+      echo "pid $pid: $(cat /proc/$pid/cgroup 2>/dev/null || echo exited) | $(ps -o cmd= -p $pid 2>/dev/null | cut -c1-90)"
     done
     echo "--- worker main pid stays in own cgroup:"
     echo "pid $WPID: $(cat /proc/$WPID/cgroup 2>/dev/null)"
   } > $EV/post-migration-cgroups.txt 2>&1
-  say "migration proof captured; overrun outcome develops over the next ~40s"
+  log "migration proof captured; overrun outcome develops over the next ~40s"
   ;;
 
 verify)
-  say "== verify $(date -Is) =="
+  log "== verify $(date -Is) =="
   RUNDIR=$EV/overrun-case
+  VERDICT=$EV/verify-verdict.txt
+  : > $VERDICT
   $PY -c "
 import json, urllib.request
 req = urllib.request.Request('http://127.0.0.1:4200/api/flow_runs/filter',
@@ -216,16 +398,26 @@ req = urllib.request.Request('http://127.0.0.1:4200/api/flow_runs/filter',
 for r in json.load(urllib.request.urlopen(req, timeout=8)):
     msg = str((r.get('state') or {}).get('message'))[:130]
     print('run:', r['name'], r['state_type'], '|', msg)
-" 2>&1 | tee $EV/platform-state.txt | tee -a $EV/verify.log
-  for u in $SRV $SNK $WDG $WRK $TSK; do
-    say "unit $u: $(systemctl show $u -p ActiveState,SubState,MainPID --value 2>/dev/null | tr '
-' ' ')"
+" 2>&1 | tee $EV/platform-state.txt | tee -a $EV/verify.log || echo "VERIFY-FAIL: platform state probe error" >> $VERDICT
+  topstate=$(grep '^run:' $EV/platform-state.txt 2>/dev/null | head -1 | awk '{print $3}' || echo none)
+  case "$topstate" in
+    FAILED|CRASHED) echo "verify-pass: overrun run terminal as $topstate" >> $VERDICT;;
+    *) echo "VERIFY-FAIL: overrun run not in expected terminal state (got $topstate)" >> $VERDICT;;
+  esac
+  for u in $SRV $SNK $WDG $WRK; do
+    st=$(systemctl show $u -p ActiveState --value 2>/dev/null || echo unknown)
+    if [ "$st" = active ]; then
+      echo "verify-pass: unit $u survived (active)" >> $VERDICT
+    else
+      echo "VERIFY-FAIL: unit $u state $st" >> $VERDICT
+    fi
+    systemctl show $u -p Id,ActiveState,SubState,MainPID,MemoryMax,MemoryCurrent,CPUQuotaPerSecUSec,KillMode 2>/dev/null > $EV/verify-$u.txt || true
   done
   {
     echo "=== business evidence $(date -Is) ==="
     ls -la $RUNDIR/ 2>/dev/null
     echo '--- adapter-record:'
-    cat $RUNDIR/adapter-record.json 2>/dev/null | head -14
+    cat $RUNDIR/adapter-record.json 2>/dev/null | head -14 || echo '(absent)'
     echo '--- receipt present:'
     ls $RUNDIR/standin-receipt.json 2>/dev/null || echo 'no receipt (expected for OOM-killed task)'
     echo '--- allocation committed:'
@@ -235,46 +427,65 @@ for r in json.load(urllib.request.urlopen(req, timeout=8)):
     echo '--- attempts state:'
     cat $RUNDIR/state.json 2>/dev/null
   } > $EV/business-evidence.txt 2>&1
-  head -16 $EV/business-evidence.txt | tee -a $EV/verify.log
-  ORPHAN=$(ps -eo pid,ppid,cmd | awk '$2==1' | grep -E 'standin_business|prefect' | grep -v 'server start' | grep -v grep)
-  if [ -z "$ORPHAN" ]; then ORPHAN=clean; fi
-  say "orphans: $ORPHAN"
-  say '--- controlplane probe tail:'
-  tail -5 $EV/controlplane-probe.txt 2>/dev/null | tee -a $EV/verify.log
-  badrows=$(awk 'NR>1 && $2!="active"' $EV/controlplane-probe.txt 2>/dev/null | wc -l)
-  if [ "$badrows" -gt 0 ]; then
-    say "SSH-PROBE-FAIL: ssh.service read inactive in $badrows probe rows"
+  head -16 $EV/business-evidence.txt | tee -a $EV/verify.log || true
+  if [ -e $RUNDIR/standin-receipt.json ]; then
+    echo "VERIFY-FAIL: standin-receipt.json exists for an OOM-killed task - completion inconsistent with terminal state" >> $VERDICT
   else
-    say 'in-node probe: ssh.service stayed active in every row'
+    echo "verify-pass: no business receipt for the killed task (consistent)" >> $VERDICT
   fi
-  say '--- watchdog + alerts:'
-  ls -t $ROOT/evidence/alert-spool/delivered-*.json 2>/dev/null | head -3 | tee -a $EV/verify.log
-  latest=$(ls -t $ROOT/evidence/alert-spool/delivered-*.json 2>/dev/null | head -1)
-  if [ -n "$latest" ]; then
-    $PY -c "
-import json
-d=json.load(open('$latest'))
-print('latest delivered alert:', d.get('kind'), '|', str(d.get('subject'))[:110])
-" 2>/dev/null | tee -a $EV/verify.log
+  if lslocks 2>/dev/null | grep -q overrun-case; then
+    echo "VERIFY-FAIL: chain.lock still held after task death" >> $VERDICT
+  else
+    echo "verify-pass: business lock released" >> $VERDICT
   fi
-  $PY -c "
-import pathlib
-run = pathlib.Path('$RUNDIR')
-started = (run/'state.json').exists() or (run/'chain.lock').exists()
-receipt = (run/'standin-receipt.json').exists()
-print('consistency inputs: business_started=%s receipt=%s' % (started, receipt))
-" 2>/dev/null | tee -a $EV/verify.log
+  ORPHAN=$(ps -eo pid,ppid,cmd | awk '$2==1' | grep -E 'standin_business|prefect' | grep -v 'server start' | grep -v grep || true)
+  if [ -n "$ORPHAN" ]; then
+    echo "VERIFY-FAIL: orphan processes: $ORPHAN" >> $VERDICT
+  else
+    echo "verify-pass: no orphan runner/standin processes" >> $VERDICT
+  fi
+  badrows=$(awk 'NR>1 && $2!="active"' $EV/controlplane-probe.txt 2>/dev/null | wc -l)
+  rows=$(awk 'NR>1' $EV/controlplane-probe.txt 2>/dev/null | wc -l)
+  if [ "$badrows" -gt 0 ]; then
+    echo "VERIFY-FAIL: ssh.service read inactive in $badrows of $rows probe rows" >> $VERDICT
+  elif [ "$rows" -lt 10 ]; then
+    echo "VERIFY-FAIL: controlplane probe captured only $rows rows - insufficient survival evidence" >> $VERDICT
+  else
+    echo "verify-pass: ssh.service active in all $rows in-node probe rows" >> $VERDICT
+  fi
+  tail -5 $EV/controlplane-probe.txt 2>/dev/null | tee -a $EV/verify.log || true
+  since=$(date -d '10 minutes ago' +%s 2>/dev/null || echo 0)
+  hits=0
+  for f in $(ls -t $ROOT/evidence/alert-spool/delivered-*.json 2>/dev/null | head -12); do
+    mt=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+    if [ "$mt" -ge "$since" ]; then
+      kind=$($PY -c "import json;print(json.load(open('$f')).get('kind',''))" 2>/dev/null || echo "")
+      echo "recent alert: $f kind=$kind" | tee -a $EV/verify.log
+      hits=$((hits+1))
+    fi
+  done
+  if [ "$hits" -eq 0 ]; then
+    echo "VERIFY-FAIL: no alert delivered to the sink within the drill window" >> $VERDICT
+  else
+    echo "verify-pass: $hits alert(s) delivered to the sink within the drill window" >> $VERDICT
+  fi
   census $EV/verify-census.txt
-  say 'verify capture complete'
+  cat $VERDICT | tee -a $EV/verify.log
+  if grep -q '^VERIFY-FAIL' $VERDICT; then
+    echo "VERIFY RESULT: FAIL" | tee -a $EV/verify.log
+    closeout "verify-fail"
+    exit 1
+  fi
+  echo "VERIFY RESULT: PASS" | tee -a $EV/verify.log
   ;;
 
 teardown)
-  say "== teardown $(date -Is) =="
-  sudo -n systemctl stop $TSK $WRK 2>&1 | tee -a $EV/teardown.log
-  sleep 3
-  LEFT=$(ps -eo pid,cmd | grep -E 'standin_business|worker start' | grep -v grep)
+  log "== teardown $(date -Is) =="
+  closeout "planned teardown"
+  sleep 1
+  LEFT=$(ps -eo pid,cmd | grep -E 'standin_business|worker start' | grep -v grep || true)
   if [ -z "$LEFT" ]; then LEFT=none; fi
-  say "leftover worker/task processes: $LEFT"
+  log "leftover worker/task processes: $LEFT"
   ACTIVE=$($PY -c "
 import json, urllib.request
 req = urllib.request.Request('http://127.0.0.1:4200/api/flow_runs/count',
@@ -283,11 +494,11 @@ req = urllib.request.Request('http://127.0.0.1:4200/api/flow_runs/count',
 try:
     print(json.load(urllib.request.urlopen(req, timeout=6)))
 except Exception as e:
-    print('api-error', e)" 2>/dev/null)
-  say "active flow runs after teardown: $ACTIVE"
+    print('api-error', e)" 2>/dev/null || echo probe-error)
+  log "active flow runs after teardown: $ACTIVE"
   free -m | sed -n 2p | tee -a $EV/teardown.log
   census $EV/teardown-census.txt
-  say 'teardown complete; server/sink/watchdog retained as loopback observation plane'
+  log 'teardown complete; server/sink/watchdog retained as loopback observation plane'
   ;;
 
 *)

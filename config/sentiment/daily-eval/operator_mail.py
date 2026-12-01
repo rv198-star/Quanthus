@@ -132,6 +132,8 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
         raise ValueError("PUBLICATION_RECEIPT_DIGEST_MISMATCH")
     if publication["status"] not in ("ON_TIME", "LATE"):
         raise ValueError("PUBLICATION_STATUS_INVALID")
+    if not receipt.get("sealed_at"):
+        raise ValueError("SEALED_AT_MISSING")
     members = receipt.get("members", {})
     expected_brief = members.get("BRIEF-CARDS.json")
     if expected_brief is None or expected_brief != digest(brief_path):

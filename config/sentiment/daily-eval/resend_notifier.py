@@ -118,6 +118,8 @@ def send(sealed: Path, output: Path, expected_result_date: str | None = None) ->
         return {"status": "not_ready", "reason": "SEALED_RESULT_DATE_MISMATCH"}
     if publication.get("status") != "ON_TIME":
         return {"status": "not_ready", "reason": "PUBLICATION_NOT_ON_TIME"}
+    if not receipt.get("sealed_at"):
+        return {"status": "not_ready", "reason": "SEALED_AT_MISSING"}
     if receipt.get("missing_windows") or receipt.get("missing_slots"):
         return _skip_receipt(
             output,

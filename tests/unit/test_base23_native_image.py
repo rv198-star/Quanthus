@@ -66,6 +66,27 @@ def test_shanghai_september_boundary_and_original_august_date_predicate():
     assert "2026-09-30" in predicate
 
 
+def test_one_time_exact_gap_fill_qualification_pair_is_closed():
+    plan, rules, descriptors = copy.deepcopy(selection())
+    plan["through_date"] = "2026-09-30"
+    source = plan["sources"]["native"]
+    source["role"] = "one_time_exact_gap_fill"
+    source["quality_gate"] = "PER_KEY_PASS_EXACT_ADMISSION_VERDICTS"
+    n.validate_selection(plan, rules, descriptors)
+
+    for role, gate in [
+        ("one_time_exact_gap_fill", "QUALIFIED_FOR_GOVERNANCE_RETENTION"),
+        ("retained_native", "PER_KEY_PASS_EXACT_ADMISSION_VERDICTS"),
+        ("arbitrary_gap_fill", "PER_KEY_PASS_EXACT_ADMISSION_VERDICTS"),
+        ("one_time_exact_gap_fill", "vendor_claimed_accurate"),
+    ]:
+        damaged, _, _ = copy.deepcopy((plan, rules, descriptors))
+        damaged["sources"]["native"]["role"] = role
+        damaged["sources"]["native"]["quality_gate"] = gate
+        with pytest.raises(BoundedError, match="SOURCE_PURPOSE_OR_QUALIFICATION"):
+            n.validate_selection(damaged, rules, descriptors)
+
+
 def test_complete_33_table_successor_materialization_and_offline_native_scan(tmp_path, monkeypatch):
     f, config, _, plan = _native_fixture(tmp_path)
     plan["through_date"] = "2026-09-30"

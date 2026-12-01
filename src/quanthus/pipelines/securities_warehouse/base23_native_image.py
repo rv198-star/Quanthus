@@ -124,10 +124,20 @@ def validate_selection(
         raise BoundedError("NATIVE_IMAGE_SELECTION_SCOPE_INVALID")
     members = {name: _declared_hashes(body) for name, body in descriptors.items()}
     for name, source in plan["sources"].items():
+        qualified = (
+            source.get("quality_gate") == "QUALIFIED_FOR_GOVERNANCE_RETENTION"
+            and source.get("role") in {"retained_native", "qualified_domain_output"}
+        ) or (
+            # One-time exact-gap fill admitted by per-key PASS_EXACT verdicts.
+            # This is a closed additional qualification pair, not a widening of
+            # the existing retained/native qualification; arbitrary roles or
+            # gates remain invalid.
+            source.get("quality_gate") == "PER_KEY_PASS_EXACT_ADMISSION_VERDICTS"
+            and source.get("role") == "one_time_exact_gap_fill"
+        )
         if (
             not name.isidentifier()
-            or source.get("quality_gate") != "QUALIFIED_FOR_GOVERNANCE_RETENTION"
-            or source.get("role") not in {"retained_native", "qualified_domain_output"}
+            or not qualified
         ):
             raise BoundedError("NATIVE_IMAGE_SOURCE_PURPOSE_OR_QUALIFICATION_INVALID")
     for table, entry in plan["tables"].items():

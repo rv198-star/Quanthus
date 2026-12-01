@@ -567,6 +567,32 @@ def test_classify_quark_supplement_members():
     assert classify_quark_supplement_member("manifest.json") == "archive_only"
 
 
+def test_prepare_deliveries_accepts_supplement_evidence_without_treating_it_as_delivery(tmp_path):
+    """historical_supplement_input must pass the external-reference gate and must
+    NOT be appended to the delivery list."""
+    from quanthus.pipelines.securities_warehouse.base_build_standard_daily import deliveries
+
+    class Inputs:
+        pass
+
+    inputs = Inputs()
+    inputs.frozen = {"content": {"selection": {
+        "packages": [],
+        "evidence": [
+            {"id": "quark-supp", "purpose": "historical_supplement_input",
+             "parent_manifests": [SHA0], "files": []},
+        ],
+    }}}
+    inputs.roots = {}
+    assert deliveries(inputs) == []
+
+    inputs.frozen["content"]["selection"]["evidence"] = [
+        {"id": "mystery", "purpose": "not_a_real_purpose", "parent_manifests": [SHA0], "files": []},
+    ]
+    with pytest.raises(BoundedError, match="BUILD_STANDARD_EXTERNAL_REFERENCE_PREPARATION_NOT_ALLOWED"):
+        deliveries(inputs)
+
+
 def test_build_formal_classification_fails_on_uncovered_member():
     class Inputs:
         pass

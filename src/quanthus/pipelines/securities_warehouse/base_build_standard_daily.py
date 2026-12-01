@@ -229,7 +229,7 @@ def deliveries(inputs: VerifiedInputs) -> list[tuple[str, Path, dict[str, Any]]]
     for entry in selection["evidence"]:
         if entry["purpose"] == "daily_source_evidence":
             ids.append(entry["id"])
-        elif entry["purpose"] not in {"historical_quality", "historical_input"}:
+        elif entry["purpose"] not in {"historical_quality", "historical_input", "historical_supplement_input"}:
             raise BoundedError("BUILD_STANDARD_EXTERNAL_REFERENCE_PREPARATION_NOT_ALLOWED")
     result = [(sid, Path(inputs.roots[sid]), inspect(Path(inputs.roots[sid]))) for sid in ids]
     if len({body["market_date"] for _, _, body in result}) != len(result):

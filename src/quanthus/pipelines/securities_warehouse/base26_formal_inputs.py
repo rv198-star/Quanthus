@@ -434,7 +434,12 @@ def inject_quark_supplement_composition(
         raise BoundedError("BASE26_QUARK_SUPPLEMENT_KIND_INVALID")
     declared = {row["path"]: row for row in manifest.get("members", [])}
     frozen_rows = {row["path"]: row for row in entry["files"]}
+    # The frozen evidence closure includes the manifest plus the replacement
+    # receipt when the staged root carries one; payload members must match the
+    # manifest declaration exactly either way.
     expected = set(declared) | {"manifest.json"}
+    if "REPLACEMENT-RECEIPT.json" in frozen_rows:
+        expected.add("REPLACEMENT-RECEIPT.json")
     if set(frozen_rows) != expected:
         raise BoundedError("BASE26_QUARK_SUPPLEMENT_MEMBER_SET_CHANGED")
 
@@ -442,7 +447,7 @@ def inject_quark_supplement_composition(
 
     bar_items = []
     for row in sorted(entry["files"], key=lambda r: r["path"]):
-        if row["path"] == "manifest.json":
+        if row["path"] in {"manifest.json", "REPLACEMENT-RECEIPT.json"}:
             continue
         parsed = _bar_partition(row["path"])
         if parsed is None:

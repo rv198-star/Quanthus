@@ -464,6 +464,42 @@ def _supplement_fixture(tmp_path: Path, *, interval: str = "1d", rows: int = 3):
     return root, files
 
 
+def test_inject_quark_supplement_accepts_replacement_receipt_member(tmp_path, monkeypatch):
+    """Frozen closures carrying REPLACEMENT-RECEIPT.json alongside manifest.json
+    must not be rejected as a member-set change (production failure R3-dwd-1d)."""
+    pytest.importorskip("pyarrow")
+    from quanthus.pipelines.securities_warehouse.base26_formal_inputs import (
+        inject_quark_supplement_composition,
+    )
+
+    monkeypatch.setattr(
+        "quanthus.pipelines.securities_warehouse.base_build_composition._lineage",
+        lambda paths, budget: [["quark_exact_supplement_v1", "quark-merge-cecb8b2f", "sha256:test"]],
+    )
+    root, files = _supplement_fixture(tmp_path)
+    (root / "REPLACEMENT-RECEIPT.json").write_text(json.dumps({"kind": "receipt"}))
+    files.append({
+        "path": "REPLACEMENT-RECEIPT.json",
+        "sha256": file_sha(root / "REPLACEMENT-RECEIPT.json"),
+        "size_bytes": (root / "REPLACEMENT-RECEIPT.json").stat().st_size,
+    })
+
+    class Inputs:
+        pass
+
+    inputs = Inputs()
+    inputs.frozen = {"content": {"selection": {"evidence": [
+        {"id": "quark-supp", "purpose": "historical_supplement_input",
+         "parent_manifests": [SHA0], "files": files},
+    ]}}}
+    inputs.roots = {"quark-supp": str(root)}
+    binding = {"predecessor_manifest_sha256": "sha256:" + "8" * 64, "predecessor_through": "2026-10-31"}
+    out = inject_quark_supplement_composition(
+        _plan_fixture(), inputs=inputs, binding=binding, frequency="1d", budget=None,
+    )
+    assert "quark_exact_supplement" in out["tables"]["dwd_security_bar"]["source_ids"]
+
+
 def test_inject_quark_supplement_appends_members(tmp_path, monkeypatch):
     pytest.importorskip("pyarrow")
     from quanthus.pipelines.securities_warehouse.base26_formal_inputs import (

@@ -12,8 +12,8 @@ from pathlib import Path
 
 import quanthus
 
-ADAPTER = "8cdab48908d4598dfbdd67fba252ede34f525334"
-ADAPTER_CONFIG = "2af9b10badc0b8e9df68ccf19d5c4d9b1d9c0c059b8b61306aa9b07edb71169c"
+ADAPTER = "c5632f71ccbe8a947bee24436eae17551510611d"
+ADAPTER_CONFIG = "54461d06edf1ce228ebbdf3a517c05ed7e59ff2cd5445e851e7de5d13f7a499a"
 
 
 def git(path: Path, *args: str) -> str:
@@ -84,7 +84,9 @@ def load_p10_slot(site, day, next_session, batch, start, end, seconds, *, whole=
 def select_session(active: list[dict[str, str]], current_day: str) -> dict[str, str]:
     """Choose the new result-day session when its input window has opened."""
     same_day = [row for row in active if row["previous_session"] == current_day]
-    selected = same_day[0] if len(same_day) == 1 else min(active, key=lambda row: row["result_date"])
+    selected = (
+        same_day[0] if len(same_day) == 1 else min(active, key=lambda row: row["result_date"])
+    )
     if sum(row["result_date"] == selected["result_date"] for row in active) != 1:
         raise SystemExit("AMBIGUOUS_REGISTERED_SESSION")
     return selected
@@ -123,7 +125,7 @@ def main() -> None:
     from quanthus.sentiment.daily_eval import main as evaluate
     from quanthus.sentiment.evaluation_market import BJT
 
-    provider = adapter / "config/decision-providers-primary-gemini.v2.json"
+    provider = adapter / "config/decision-providers-three-model.v2.json"
     if digest(provider) != ADAPTER_CONFIG:
         raise SystemExit("ADAPTER_CONFIG_MISMATCH")
     config = repo / "config/sentiment"

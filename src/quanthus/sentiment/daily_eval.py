@@ -63,6 +63,24 @@ from .shadow_input import load_shadow
 from .trees import Policy
 
 MODEL = "google/gemini-decision-1"
+PRIMARY_PROVIDER_ID = "gemini-decision-gemini-decision-1"
+PRIMARY_WIRE_MODEL = "gemini-decision/gemini-decision-1"
+DECISION_CHAIN_PROVIDER_IDS = (
+    PRIMARY_PROVIDER_ID,
+    "magpie-gpt-6-luna",
+    "magpie-jev-latest",
+    "opencode-go-gemini-decision-1",
+    "opencode-go-gpt-6-luna-decision",
+    "opencode-go-jev-1-14",
+)
+DECISION_CHAIN_MODELS = (
+    PRIMARY_WIRE_MODEL,
+    "gpt-6-luna",
+    "typesafe/jev-latest",
+    "opencode-go/gemini-decision-1",
+    "opencode-go/gpt-6-luna-decision",
+    "opencode-go/jev-1.14",
+)
 VERSIONS = ("v2.6.13", "v2.6.14", "v2.6.15")
 R0_SHA = "c1224dd42f5b3da5e2040cb92c692238c5a24e3051caac49654d6cdfaeb35fab"
 R1B_SHA = "096c213e1bbcb2aa41aed33ece35b543d5dd4eb7327650be6d741ab126974cc2"
@@ -79,6 +97,36 @@ def read(path: Path, expected: str | None = None) -> Any:
     if expected is not None and sha256(blob).hexdigest() != expected:
         raise ValueError(f"EVIDENCE_SHA256_MISMATCH:{path.name}")
     return json.loads(blob)
+
+
+def validate_decision_chain(chain: Any) -> tuple[Any, ...]:
+    """Validate the exact unified six-channel chain pinned for this runtime revision."""
+    enabled = chain.enabled()
+    expected_types = (
+        "openai-ga",
+        "openai-ga",
+        "openai-ga",
+        "opencode-go-ga",
+        "opencode-go-ga",
+        "opencode-go-ga",
+    )
+    if (
+        tuple(spec.id for spec in enabled) != DECISION_CHAIN_PROVIDER_IDS
+        or tuple(spec.model for spec in enabled) != DECISION_CHAIN_MODELS
+        or tuple(spec.type for spec in enabled) != expected_types
+        or chain.max_attempts != 6
+    ):
+        raise ValueError("DECISION_CHAIN_CONFIGURATION_MISMATCH")
+    for spec in enabled:
+        if (
+            spec.api_key_env != "QUANTHUS_DECISION_KEY_MAGPIE"
+            or spec.base_url != "https://gw.72live.com"
+            or spec.endpoint_path != "/v1/decisions"
+            or spec.input_price_usd_per_mtok != 0
+            or spec.output_price_usd_per_mtok != 0
+        ):
+            raise ValueError("DECISION_CHAIN_CONFIGURATION_MISMATCH")
+    return enabled
 
 
 def wire(request: DecisionRequest) -> DecisionRequest:
@@ -241,7 +289,12 @@ class Calls:
         self.next_dispatch = 0.0
 
     def request(self, request: DecisionRequest, directory: Path) -> Any:
-        from quanthus.decision_api import DecisionDeadline
+        class FallbackDeadline:
+            def __init__(self, deadline: float):
+                self.deadline = deadline
+
+        decision_api = __import__("quanthus.decision_api", fromlist=["DecisionDeadline"])
+        deadline_type = getattr(decision_api, "DecisionDeadline", FallbackDeadline)
 
         directory.mkdir(parents=True, exist_ok=True)
         outgoing = wire(request)
@@ -273,9 +326,7 @@ class Calls:
                 )
                 _atomic(path, {**pin, "state": "started"})
             try:
-                reply = self.backend.decide(
-                    outgoing, deadline=DecisionDeadline(monotonic() + seconds)
-                )
+                reply = self.backend.decide(outgoing, deadline=deadline_type(monotonic() + seconds))
             except DecisionError as error:
                 payload = {
                     "state": type(error).__name__,
@@ -690,19 +741,11 @@ def _live(control: Path, out: Path, config: Path, adapter: Path, slot: str) -> N
         for card in stage["cards"]
     }
     chain = load_provider_chain(adapter)
-    (provider,) = chain.enabled()
-    if (
-        provider.id != "gw72-gemini-decision-1"
-        or provider.model != MODEL
-        or chain.max_attempts != 1
-        or provider.input_price_usd_per_mtok != 0
-        or provider.output_price_usd_per_mtok != 0
-    ):
-        raise ValueError("GEMINI_CONFIGURATION_MISMATCH")
-    key = os.environ[provider.api_key_env]
+    providers = validate_decision_chain(chain)
+    key = os.environ[providers[0].api_key_env]
     backend = build_priority_backend(
-        replace(chain, providers=(replace(provider, timeout_seconds=60),)),
-        environ={provider.api_key_env: key},
+        replace(chain, providers=tuple(replace(spec, timeout_seconds=60) for spec in providers)),
+        environ={providers[0].api_key_env: key},
     )
     boundary = next(
         (

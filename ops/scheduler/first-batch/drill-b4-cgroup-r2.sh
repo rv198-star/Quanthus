@@ -25,7 +25,10 @@ set -euo pipefail
 ROOT=${B4_ROOT:-/srv/agentdock/scheduler-first-batch}
 export PREFECT_HOME=$ROOT/prefect-home
 export PREFECT_API_URL=http://127.0.0.1:4200/api
-PY=$ROOT/env/bin/python
+# Utility probes (clock parsing, sqlite inspection, API checks) only use the
+# standard library, so the system python3 is fine and keeps selftests runnable
+# inside stand-in roots that have no venv. Fall back to the venv interpreter.
+if command -v python3 >/dev/null 2>&1; then PY=$(command -v python3); else PY=$ROOT/env/bin/python; fi
 P=$ROOT/env/bin/prefect
 AD=$ROOT/adapter
 

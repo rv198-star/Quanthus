@@ -122,8 +122,11 @@ except Exception as e:
     die "inside protected window"
   fi
   # Generic non-infrastructure scope gate: any active foreign .scope is a heavy
-  # task signal (P12 runs replays in .scope units); drill units are .service.
-  scopes=$(systemctl list-units --no-legend --type=scope --state=active 2>/dev/null | grep -vE '(session-|user-|init.scope)' || true)
+  # task signal (P12 runs replays in transient .scope units such as
+  # fp-acc-*.scope); standing docker container scopes are long-lived node
+  # infrastructure and excluded, their memory still bounded by the RSS gate;
+  # drill units are .service.
+  scopes=$(systemctl list-units --no-legend --type=scope --state=active 2>/dev/null | grep -vE '(session-|user-|init.scope|^docker-)' || true)
   if [ -n "$scopes" ]; then
     log "active scopes detected:"
     echo "$scopes" | tee -a $EV/preflight.log

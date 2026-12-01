@@ -47,8 +47,43 @@ PREP_SHA=${B4_PREP_SHA:-$EV/root-prefect-prep-sha256.txt}
 mkdir -p $EV
 
 phase=$1
+RUNSTATE=$EV/runstate
 
 log() { echo "$@" | tee -a $EV/$phase.log; }
+
+write_receipt() {
+  echo "$1 ok $(date -Is)" >> $RUNSTATE
+}
+
+need_receipt() {
+  grep -q "^$1 ok " $RUNSTATE 2>/dev/null || die "phase-chain broken: missing success receipt for $1 - run phases in order through the controlled entry"
+}
+
+check_window() {
+  [ -f "$AUTH_FILE" ] || die "go-clock file $AUTH_FILE absent - effect phases require the same release as preflight"
+  wend=$($PY -c "
+import sys
+from datetime import datetime, timezone
+try:
+    toks = open('$AUTH_FILE').read().strip().split()
+    start = datetime.fromisoformat(toks[0].replace('Z', '+00:00'))
+    end = datetime.fromisoformat(toks[1].replace('Z', '+00:00'))
+    now = datetime.now(timezone.utc)
+    print(int((end.astimezone(timezone.utc) - now).total_seconds()), int((now - start.astimezone(timezone.utc)).total_seconds()))
+except Exception:
+    print('parse-error')
+" 2>/dev/null)
+  [ "$wend" = parse-error ] && die "go-clock unparseable in effect phase revalidation"
+  rem=$(echo $wend | awk '{print $1}')
+  age=$(echo $wend | awk '{print $2}')
+  if [ "$age" -gt 2400 ] || [ "$age" -lt -120 ]; then
+    die "go-clock no longer fresh (age $age seconds) - effect phases need the same released idle verification"
+  fi
+  if [ "$rem" -lt 240 ]; then
+    die "window-end is only $rem seconds away - refusing to start or continue an effect phase this close to the window boundary"
+  fi
+  log "window revalidation ok: $rem seconds to window end"
+}
 
 closeout() {
   # Safe closeout of drill-owned units only; idempotent, best-effort, evidence-pinned.
@@ -172,7 +207,7 @@ except Exception:
   avail=$(awk '/MemAvailable/{print int($2/1024/1024)}' /proc/meminfo)
   log "MemAvailable: $avail GiB"
   if [ $avail -lt 3 ]; then
-    die "memory headroom under 3 GiB for the 1 GiB B4 slot"
+    die "memory headroom under 3 GiB for the 1.9 GiB B4 drill footprint (never parallel with P12 heavy)"
   fi
   heavy=$(ps -eo rss,cmd --sort=-rss | awk '$1>1500000' | grep -vE 'sshd|systemd|tailscaled|/codex|prefect server' || true)
   if [ -n "$heavy" ]; then
@@ -195,10 +230,13 @@ except Exception as e:
 " 2>&1 | tee -a $EV/preflight.log || die "pilot db unreadable or empty"
   census $EV/preflight-census.txt
   log "preflight PASS"
+  write_receipt preflight
   ;;
 
 infra)
   log "== infra rebuild $(date -Is) =="
+  need_receipt preflight
+  check_window
   if systemctl status $SRV --no-pager >/dev/null 2>&1; then
     sudo -n systemctl stop $SRV 2>&1 | tee -a $EV/infra.log || die "systemctl stop $SRV command failed"
   else
@@ -275,10 +313,13 @@ infra)
   ss -tln 2>/dev/null | grep 127.0.0.1:4200 >> $EV/infra.log || die "4200 not listening on loopback"
   ss -tln 2>/dev/null | grep 127.0.0.1:4299 >> $EV/infra.log || die "4299 sink not listening on loopback"
   log "infra PASS: control plane correct identity, correct db, loopback-only"
+  write_receipt infra
   ;;
 
 run)
   log "== controlled overrun run $(date -Is) =="
+  need_receipt infra
+  check_window
   RUNDIR=$EV/overrun-case
   rm -rf $RUNDIR; mkdir -p $RUNDIR
   sudo -n systemd-run --system --unit=$WRK --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$ROOT     --property=MemoryMax=600M --property=CPUQuota=100% --property=KillMode=control-group     --property=Description='first-batch isolated worker r2'     --property=Environment=PREFECT_HOME=$ROOT/prefect-home     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     --property=Environment=PILOT_ROOT=$ROOT     $P worker start --pool first-batch-pool --work-queue daily-q > $EV/run-worker-launch.txt 2>&1 || die "systemd-run worker failed"
@@ -286,7 +327,7 @@ run)
   assert_unit_active $WRK "run"
   sudo -n systemd-run --system --unit=$TSK --replace     --property=Type=exec --property=User=agentdock     --property=MemoryMax=400M --property=CPUQuota=100% --property=KillMode=control-group     --property=Description='first-batch task cgroup shell r2'     /bin/sleep infinity > $EV/run-task-launch.txt 2>&1 || die "systemd-run task shell failed"
   assert_unit_active $TSK "run"
-  log "worker 600M + task 400M = 1.0 GiB B4 slot"
+  log "ledger: server 600 + sink 100 + watchdog 200 + worker 600 + task 400 = 1.9 GiB total drill footprint (planner-approved, never parallel with P12 heavy)"
   (
     echo 't sshd_active worker_state server_state task_mem_mb worker_mem_mb'
     for i in $(seq 1 90); do
@@ -300,7 +341,7 @@ run)
   ) > $EV/controlplane-probe.txt 2>&1 &
   probe_pid=$!
   log "controlplane probe pid $probe_pid"
-  $P deployment run 'first-batch-daily/first-batch-daily' -p market_date=2026-11-20     -p "run_dir=$RUNDIR" -p 'extra=["--hold-seconds","8","--allocate-mb","768"]' > $EV/overrun-trigger.txt 2>&1 || die "deployment run trigger failed"
+  $P deployment run 'first-batch-daily/first-batch-daily' -p market_date=2026-11-20     -p "run_dir=$RUNDIR" -p 'extra=["--hold-seconds","8","--allocate-mb","640"]' > $EV/overrun-trigger.txt 2>&1 || die "deployment run trigger failed"
   TARGET=$($PY -c "
 import json, sys, urllib.request
 req = urllib.request.Request('http://127.0.0.1:4200/api/flow_runs/filter',
@@ -316,7 +357,7 @@ except Exception:
     AMBIGUOUS*|LOOKUP-FAIL|'') die "target run identity not uniquely pinned ($TARGET) after trigger - refusing to drill blind";;
   esac
   echo "$TARGET" > $EV/target-run.txt
-  log "overrun triggered at $(date -Is) - target run $TARGET - 8s pre-hold then 768MB against 400M cap"
+  log "overrun triggered at $(date -Is) - target run $TARGET - 8s pre-hold then 640MB against 400M cap"
   WPID=$(systemctl show $WRK -p MainPID --value 2>/dev/null)
   if [ -z "$WPID" ] || [ "$WPID" = 0 ]; then die "worker MainPID unreadable"; fi
   MIGRATED=0
@@ -396,6 +437,10 @@ except Exception:
       case "$misread" in
         *wrong-cgroup*) die "post-migration residency verification failed:$misread";;
       esac
+      {
+        echo "=== task cgroup memory.events before migration $(date -Is) ==="
+        cat /sys/fs/cgroup/system.slice/$TSK/memory.events 2>/dev/null
+      } > $EV/memory-events-before.txt 2>&1
       echo $moved | tr ' ' '
 ' | grep -v '^$' > $EV/migrated-pids.txt
       cnt=$(echo $moved | wc -w)
@@ -455,10 +500,13 @@ except Exception:
     echo "pid $WPID: $(cat /proc/$WPID/cgroup 2>/dev/null)"
   } > $EV/post-migration-cgroups.txt 2>&1
   log "migration proof captured; overrun outcome develops over the next ~40s"
+  write_receipt run
   ;;
 
 verify)
   log "== verify $(date -Is) =="
+  need_receipt run
+  check_window
   RUNDIR=$EV/overrun-case
   VERDICT=$EV/verify-verdict.txt
   : > $VERDICT
@@ -487,8 +535,15 @@ except Exception:
     topstate=$(grep '^run:' $EV/platform-state.txt 2>/dev/null | head -1 | awk '{print $3}' || echo none)
   fi
   case "$topstate" in
-    FAILED|CRASHED) echo "verify-pass: overrun run terminal as $topstate" >> $VERDICT;;
-    *) echo "VERIFY-FAIL: overrun run not in expected terminal state (got $topstate)" >> $VERDICT;;
+    FAILED)
+      echo "verify-pass: overrun run terminal FAILED - engine survived the member kill and reported the failure itself (consistent branch)" >> $VERDICT
+      ;;
+    CRASHED)
+      echo "verify-pass: overrun run terminal CRASHED - engine died with the runner tree; crash-loss consistency alert is mandatory and checked below" >> $VERDICT
+      ;;
+    *)
+      echo "VERIFY-FAIL: overrun run not in expected terminal state (got $topstate)" >> $VERDICT
+      ;;
   esac
   for u in $SRV $SNK $WDG $WRK; do
     st=$(systemctl show $u -p ActiveState --value 2>/dev/null || echo unknown)
@@ -540,20 +595,53 @@ except Exception:
     echo "verify-pass: ssh.service active in all $rows in-node probe rows" >> $VERDICT
   fi
   tail -5 $EV/controlplane-probe.txt 2>/dev/null | tee -a $EV/verify.log || true
-  since=$(date -d '10 minutes ago' +%s 2>/dev/null || echo 0)
-  hits=0
-  for f in $(ls -t $ROOT/evidence/alert-spool/delivered-*.json 2>/dev/null | head -12); do
+  # OOM evidence bound to the task cgroup: oom_kill must have increased since
+  # the pre-migration baseline, otherwise FAILED/CRASHED cannot be attributed
+  # to the memory cap.
+  {
+    echo "=== task cgroup memory.events after drill $(date -Is) ==="
+    cat /sys/fs/cgroup/system.slice/$TSK/memory.events 2>/dev/null || echo "cgroup gone"
+    echo "--- before baseline:"
+    cat $EV/memory-events-before.txt 2>/dev/null
+  } > $EV/memory-events-after.txt 2>&1
+  oomline=$(awk '/^oom_kill/{print $2}' /sys/fs/cgroup/system.slice/$TSK/memory.events 2>/dev/null || echo 0)
+  oombase=$(awk '/^oom_kill/{print $2}' $EV/memory-events-before.txt 2>/dev/null | head -1 || echo 0)
+  [ -z "$oomline" ] && oomline=0
+  [ -z "$oombase" ] && oombase=0
+  if [ "$oomline" -gt "$oombase" ] 2>/dev/null; then
+    echo "verify-pass: task cgroup oom_kill delta $oombase -> $oomline (OOM inside the task cgroup evidenced)" >> $VERDICT
+  else
+    echo "VERIFY-FAIL: no oom_kill increment in the task cgroup ($oombase -> $oomline) - overrun not attributable to the memory cap" >> $VERDICT
+  fi
+  # alerts must bind the pinned target run: any delivered alert after the
+  # trigger whose payload carries this exact run id. watchdog contract unified:
+  # CRASHED (engine died too) means the platform state alone cannot represent
+  # the business outcome, so a crash-loss consistency alert is mandatory; a
+  # FAILED terminal state is itself the consistent report and the same binding
+  # still proves the visibility chain.
+  trig=$(stat -c %Y $EV/overrun-trigger.txt 2>/dev/null || echo 0)
+  trid=$(awk '{print $1}' $EV/target-run.txt 2>/dev/null || echo none)
+  alertbound=0
+  for f in $(ls -t $ROOT/evidence/alert-spool/delivered-*.json 2>/dev/null | head -20); do
     mt=$(stat -c %Y "$f" 2>/dev/null || echo 0)
-    if [ "$mt" -ge "$since" ]; then
-      kind=$($PY -c "import json;print(json.load(open('$f')).get('kind',''))" 2>/dev/null || echo "")
-      echo "recent alert: $f kind=$kind" | tee -a $EV/verify.log
-      hits=$((hits+1))
+    [ "$mt" -lt "$trig" ] && continue
+    hit=$($PY -c "
+import json
+try:
+    d = json.load(open('$f'))
+    print('hit' if '$trid' in json.dumps(d) else '')
+except Exception:
+    print('')
+" 2>/dev/null)
+    if [ "$hit" = hit ]; then
+      echo "target-bound alert: $f" | tee -a $EV/verify.log
+      alertbound=$((alertbound+1))
     fi
   done
-  if [ "$hits" -eq 0 ]; then
-    echo "VERIFY-FAIL: no alert delivered to the sink within the drill window" >> $VERDICT
+  if [ "$alertbound" -eq 0 ]; then
+    echo "VERIFY-FAIL: no sink-delivered alert bound to target run $trid after the trigger - crash-loss/visibility chain broken" >> $VERDICT
   else
-    echo "verify-pass: $hits alert(s) delivered to the sink within the drill window" >> $VERDICT
+    echo "verify-pass: $alertbound alert(s) bound to target run $trid delivered after trigger" >> $VERDICT
   fi
   census $EV/verify-census.txt
   cat $VERDICT | tee -a $EV/verify.log

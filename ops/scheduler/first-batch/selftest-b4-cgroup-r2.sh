@@ -152,9 +152,31 @@ else
   fail=$((fail+1))
 fi
 
-# N5: verify inconsistency (fabricated receipt) -> verdict FAIL, nonzero exit
+# phase-chain negative gate: verify without run/infra/preflight receipts must
+# die at the chain gate before touching anything else.
+rm -f $TEV/runstate
 mkdir -p $TEV/overrun-case
 echo '{"status":"COMPLETE","simulated_contract":true}' > $TEV/overrun-case/standin-receipt.json
+echo "fake-run-id fake-name" > $TEV/target-run.txt
+echo "x" > $TEV/overrun-trigger.txt
+bash $SRC verify > $TEV/n5-chain.out 2>&1
+n5c=$?
+if [ $n5c -ne 0 ] && grep -q 'phase-chain broken' $TEV/n5-chain.out; then
+  echo "PASS: N5a-phase-chain-gate (exit $n5c, verify refused without predecessor receipts)" | tee -a $REPORT
+  pass=$((pass+1))
+else
+  echo "FAIL: N5a - verify did not enforce the phase chain (exit $n5c)" | tee -a $REPORT
+  fail=$((fail+1))
+fi
+
+# with forged receipts the chain passes and the verdict logic itself must
+# still catch the fabricated inconsistency.
+echo "preflight ok fake" > $TEV/runstate
+echo "infra ok fake" >> $TEV/runstate
+echo "run ok fake" >> $TEV/runstate
+date -Is > $B4_GO_CLOCK
+end_long=$(date -Is -d '+30 minutes' 2>/dev/null || date -v+30M -Iseconds)
+echo "$(date -Is) $end_long" > $B4_GO_CLOCK
 bash $SRC verify > $TEV/n5.out 2>&1
 record N5-verify-inconsistency $?
 grep -q 'VERIFY-FAIL' $TEV/verify-verdict.txt 2>/dev/null && echo "  evidence: verdict FAIL pinned" >> $REPORT

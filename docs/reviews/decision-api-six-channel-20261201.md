@@ -2,7 +2,7 @@
 
 ## 结论
 
-已交付一个纯 Magpie、可离线验证的六通道/三模型适配包装。消费面按 Gemini > OpenAI/GPT Luna > Jev 组织；OpenCode Go 三条通道作为同一 Magpie 故障域下的独立 wire/计费路由保留，普通 opencode-go chat 模型没有被冒充为 Decision API。默认历史链 `config/decision-providers.v1.json` / `v2.json` 与两份单 provider 配置未改变。
+已交付一个纯 Magpie、可离线验证的六通道/三模型适配包装。消费面按 Gemini > OpenAI/GPT Luna > Jev 组织；三方独立 API key 经 Magpie System One 转换后是主用通道，OpenCode Go 订阅三条通道是同一三模型的备用。普通 opencode-go chat 模型没有被冒充为 Decision API。默认历史链 `config/decision-providers.v1.json` / `v2.json` 与两份单 provider 配置未改变。
 
 ## 已实现
 
@@ -15,20 +15,22 @@
 
 ## 通道状态
 
-| 通道 | 状态 | 调用方法 | 证据 |
-| --- | --- | --- | --- |
-| opencode-go-gemini-decision-1 | qualified | Magpie `/v1/decisions` + `opencode-go/gemini-decision-1` | smoke 200 1.932s, fixture `81c79ea0…fcaf` |
-| magpie-gpt-6-luna-decision | qualified | Magpie `/v1/decisions` + `gpt-6-luna-decision` | smoke 200 1.074s, fixture `ef0916e9…cb5c` |
-| magpie-jev-latest | qualified | Magpie `/v1/decisions` + `typesafe/jev-latest` | smoke 200 0.748s, 回传 `jev-1.14.0`, fixture `1be7478f…f0f6` |
-| magpie-gemini-decision-1 | degraded | Magpie `/v1/decisions` + `google/gemini-decision-1` | 30s 预算 smoke 200 8.712s, fixture `2d648c92…ba3e`; 12s 预算两次 timeout |
-| opencode-go-gpt-6-luna-decision | qualified | Magpie `/v1/decisions` + `opencode-go/gpt-6-luna-decision` | smoke 200 1.587s, fixture `095e3b72…5297` |
-| opencode-go-jev-1-14 | qualified | Magpie `/v1/decisions` + `opencode-go/jev-1.14` | smoke 200 0.849s, fixture `d4078092…7151` |
+| 通道 | 角色 | 状态 | 调用方法 | 证据 |
+| --- | --- | --- | --- | --- |
+| gemini-decision-gemini-decision-1 | 主用 Gemini | qualified | Magpie `/v1/decisions` + `gemini-decision/gemini-decision-1` | smoke 200 1.648s, fixture `a4120d23…203c` |
+| magpie-gpt-6-luna | 主用 OpenAI/GPT Luna | qualified | Magpie `/v1/decisions` + `gpt-6-luna` | smoke 200 2.383s, fixture `38fcb6cd…40ac` |
+| magpie-jev-latest | 主用 Jev | qualified | Magpie `/v1/decisions` + `typesafe/jev-latest` | smoke 200 0.773s, 回传 `jev-1.14.0`, fixture `75cd3def…9459` |
+| opencode-go-gemini-decision-1 | 备用 Gemini | qualified | Magpie `/v1/decisions` + `opencode-go/gemini-decision-1` | smoke 200 1.932s, fixture `81c79ea0…fcaf` |
+| opencode-go-gpt-6-luna-decision | 备用 GPT Luna | qualified | Magpie `/v1/decisions` + `opencode-go/gpt-6-luna-decision` | smoke 200 1.587s, fixture `095e3b72…5297` |
+| opencode-go-jev-1-14 | 备用 Jev | qualified | Magpie `/v1/decisions` + `opencode-go/jev-1.14` | smoke 200 0.849s, fixture `d4078092…7151` |
 
 ## 已排除/未资格化
 
 * `typesafe/jev-1.14`：canonical 路径 400，不是合法 wire model。
 * `opencode-go/jev-latest`：400，`jev-latest` 不是 OpenCode Go 模型。
-* `gpt-6-luna`、`auto/gpt-6-luna`、`g-openai/gpt-6-luna`：普通会话模型，`/v1/decisions` 400，不能用于 Decision API。
+* `openai/gpt-6-luna`：OpenAI provider namespace 在 Magpie 中关闭，404；独立 key 的有效入口是裸 `gpt-6-luna` 经 System One 转换。
+* `chatgpt/gpt-6-luna`、`g-openai/gpt-6-luna`、`auto/gpt-6-luna`：普通会话模型，`/v1/decisions` 400，不能用于 Decision API。
+* 裸 `gemini-decision-1`：命名歧义/未登记；主用 Gemini 必须写 `gemini-decision/gemini-decision-1`，旧 canonical 可写 `google/gemini-decision-1`，备用写 `opencode-go/gemini-decision-1`。
 * OpenAI 直连 `api.openai.com`：历史配置兼容保留，但本次恢复链按 Owner 约束不走直连，也不依赖 CN02 proxy。
 
 ## 验证
@@ -36,14 +38,18 @@
 * 定向测试：`tests/unit/test_decision_six_channels.py` + `test_decision_api.py` + `test_decision_providers.py` + `test_decision_smoke.py` + `test_decision_transport.py`，204 passed。
 * ruff：变更文件 `ruff check` 与 `ruff format --check` 通过；整仓 `ruff check .` 候选与精确 base 均为 278 个既有错误，数量一致。
 * mypy：`PYTHONPATH=src .venv/bin/python -m mypy src/quanthus/decision_api`，6 个源文件无问题。
-* maintenance：`scripts/maintenance_checks.py --base e9e46e138bff2322cf79a2123fdc9dd2368d5a12 --run` exit 0，无触发规则。
-* make check：用主仓库既有 Python 3.10.16 环境运行完成，结果为 9078 passed / 819 failed / 41 skipped / 6 errors（4m58s）。失败主体是 macOS 无 `/proc`、平台依赖和既有 P10/P11 数据/发布测试；其中 `test_p11_registered_release_boundary` 的 8 failed/6 errors 与 Decision API 语义闭包漂移有关。精确 base `e9e46e13` 在真实 worktree 中同组测试同样为 8 failed / 15 passed / 6 errors，漂移列表已包含 Decision API，因此该组属于继承的未闭合 release 绑定问题；本候选额外新增了 registry/chain/test 三个语义面文件，不改变 release 绑定状态。
-* 第一次轻量 `.venv` 的 make check 在 pytest collection 阶段因缺 `pyarrow/duckdb` 报 148 个 import error；该结果只记录为本机环境依赖不完整，不作为代码失败。
+* maintenance：任务基线 `scripts/maintenance_checks.py --base e9e46e138bff2322cf79a2123fdc9dd2368d5a12 --run` exit 0，无触发规则；`make check` 内嵌 maintenance 使用 merge-base `fe7da56be5309b1ee2bedb2ae7cfbc80b731368b`，同样 exit 0，无触发规则。
+* make check：修正提交后的干净工作树用主仓库 Python 3.10.16 运行完成，结果为 9078 passed / 819 failed / 41 skipped / 6 errors（4m57s），前置 maintenance、doctor、compile 已通过。失败主体是 macOS 无 `/proc`、平台依赖和既有 P10/P11 数据/发布测试。`pytest` lastfailed 缓存中 `tests/unit/test_decision*` 数量为 0；`test_p11_registered_release_boundary` 为 14 个失败/错误节点（8 failed + 6 errors），漂移清单指向 release manifest 仍钉在旧代码快照而本分支新增 Decision API src/config/tests 语义面。该 release 绑定状态不能由本适配器任务自行改写，需要 P11 release 绑定授权另行处理。
+* 第一次轻量 `.venv` 的 make check 在 pytest collection 阶段因缺 `pyarrow/duckdb` 报 148 个 import error；该结果只记录为本机环境依赖不完整，不作为代码失败。正式结果采用主仓库 Python 3.10.16。
 
 ## #759 恢复事实边界
 
 12-02 输入窗中单 Gemini、max_attempts=1 的链路会把确定性 400/404 直接终止；新链能解决的是“正确模型名 + 有界 failover + 可审计 attempts”。它不能追溯改写已发生窗口的资格。恢复前应把本报告中的 wire model/回传 model/fixture 证据交给 P11 Owner，由 Owner 按舆情预登记决定：历史 400/404 是否作废、能否补跑、是否允许跨模型替代以及何时切换运行配置。
 
+## 单 endpoint/key 收敛与后续清理项
+
+本次六通道恢复链已经收敛为唯一本地连接形态：`https://gw.72live.com/v1/decisions` + `QUANTHUS_DECISION_KEY_MAGPIE`。本地不新增 OpenAI、Gemini、Jev 或 OpenCode Go 直连 key，也不新增 CN02 proxy 依赖；三把独立上游 key 与 OpenCode Go 订阅 key 只作为 Magpie/System One 内部计费身份存在。仍需后续密钥治理清理的遗产项包括：`config/decision-providers.v1.json` / `v2.json` 中的 `api.openai.com` 与 `openrouter.ai` 条目、`config/decision-providers-review-openai.v2.json` 的 OpenAI 直连加 loopback proxy、`QUANTHUS_DECISION_KEY_OPENAI/OPENROUTER` 运行环境、smoke 白名单中的 `api.openai.com`，以及 Gitea key 仓库中对应的直连 key 副本。删除或轮换这些凭据会影响既有消费链，必须由 P11 Owner 在切换运行配置后单独授权；本任务只固定清理目标，不执行销毁。
+
 ## 外部评审
 
-Gemini Web（Neon，任务模式）评审结论为有条件通过；已采纳的修正包括跨模型主干优先、wire/response/billing 三层审计键、OpenCode Go 不是独立故障域、registry 状态简化为 qualified/degraded/unqualified，以及未来 group/auto 时单一 failover 所有权。
+Gemini Web（Neon，任务模式）评审结论为有条件通过；已采纳的修正包括跨模型主干优先、wire/response/billing 三层审计键、OpenCode Go 不是独立故障域、registry 状态简化为 qualified/degraded/unqualified，以及未来 group/auto 时单一 failover 所有权。2026-12-02 后续按 Owner 更正补齐：Gemini/OpenAI/Jev 独立 API key 是主用通道，OpenCode Go 订阅是备用；原交付中把 OpenCode Go Gemini 放在首位的顺序已被本文档和配置修正。

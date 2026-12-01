@@ -130,29 +130,35 @@ P11 消费侧（对齐 v2.3 L3 文本边界与 PRD v1.1.2）应在上游完成�
 
 ### 8.2 受控 smoke 事实（公开无敏感输入，2026-12-01）
 
-| 通道 | wire model | 回传 model | 结果 | usage | fixture SHA256 |
-| --- | --- | --- | --- | --- | --- |
-| opencode-go-gemini-decision-1 | `opencode-go/gemini-decision-1` | `gemini-decision-1` | 200，1.932s | 390 input / 0 output | `81c79ea05ae5083596c982720bb201da63d2e13d832190a09f686b14a801fcaf` |
-| magpie-gpt-6-luna-decision | `gpt-6-luna-decision` | `gpt-6-luna-decision` | 200，1.074s | 580 input / 0 output | `ef0916e963399f8b7f2e2c10412f4339990b3d5f3b273facb8d5cdfcda52cb5c` |
-| magpie-jev-latest | `typesafe/jev-latest` | `jev-1.14.0` | 200，0.748s | 656 input / 97 output | `1be7478f5158199e6db026fb05c49d1fe7766baaf2719cfacd9b6fe1a4a1f0f6` |
-| magpie-gemini-decision-1 | `google/gemini-decision-1` | `google/gemini-decision-1` | 200，8.712s（30s 预算）；12s 预算两次 timeout | 390 input / 0 output | `2d648c92f5e671e7e9272fdcac3053c78c1a55af9e6d05ab54a2bb17d92dba3e` |
-| opencode-go-gpt-6-luna-decision | `opencode-go/gpt-6-luna-decision` | `gpt-6-luna-decision` | 200，1.587s | 580 input / 0 output | `095e3b72aa2365a0e556cba8ea9d9c5971d8f15d122a6527e8eab7d89f2b5297` |
-| opencode-go-jev-1-14 | `opencode-go/jev-1.14` | `jev-1.14` | 200，0.849s | 656 input / 97 output | `d407809227fbe68ec567194d690dd784862d1b36f05f1aab76423347e76c7151` |
+通道所有权按 Owner 在 2026-12-02 更正后的边界固定：Jev、OpenAI、Gemini 三方独立 API key 经 Magpie System One 转换后是主用通道；OpenCode Go 订阅 key 只作为同一三模型的备用通道。所有通道仍共享 Magpie 网关故障域，独立性边界是 wire model 与计费/密钥路由，不是独立故障域。
 
-fixture 位于 `artifacts/p11-decision-adapter-755/six-channel-smoke-20261201/`。矩阵探针还固定了反例：`typesafe/jev-1.14` 在 canonical 路径是 400，`opencode-go/jev-latest` 是 400，裸 `gpt-6-luna`、`auto/gpt-6-luna`、`g-openai/gpt-6-luna` 都是普通会话模型而不是 Decision 模型，在 `/v1/decisions` 上返回 400。
+本地适配层对六条通道使用同一组连接参数：`base_url=https://gw.72live.com`、`endpoint_path=/v1/decisions`、`api_key_env=QUANTHUS_DECISION_KEY_MAGPIE`。三把独立上游 key 与 OpenCode Go 订阅 key 不进入本地运行环境，也不出现在版本化配置中；它们是 Magpie/System One 侧的计费身份。适配层选择主用或备用的唯一方式是发送正确的 wire model namespace。
+
+后续密钥治理应沿同一方向收敛：历史 `decision-providers.v1/v2` 中的 `api.openai.com`、`openrouter.ai`、`QUANTHUS_DECISION_KEY_OPENAI/OPENROUTER`，`decision-providers-review-openai.v2.json` 的直连加 loopback proxy，smoke 白名单中的 `api.openai.com`，以及 Gitea key 仓库中的直连 key 副本，都属于待清理遗产。清理会影响既有消费链，需在 P11 Owner 完成运行配置切换后单独授权；适配器本任务不执行销毁或轮换。
+
+| 通道 | 角色 | wire model | 回传 model | 结果 | usage | fixture SHA256 |
+| --- | --- | --- | --- | --- | --- | --- |
+| gemini-decision-gemini-decision-1 | 主用 Gemini | `gemini-decision/gemini-decision-1` | `gemini-decision/gemini-decision-1` | 200，1.648s | 390 input / 0 output | `a4120d23e18cab28cc2b295d20fe3c692087afc40bde2db9b3757e8e084c203c` |
+| magpie-gpt-6-luna | 主用 OpenAI/GPT Luna | `gpt-6-luna` | `gpt-6-luna` | 200，2.383s | 595 input / 0 output | `38fcb6cdac481b4f0bdec05b9a7b2eb962a46849130ff1cab5ed7f9741e140ac` |
+| magpie-jev-latest | 主用 Jev | `typesafe/jev-latest` | `jev-1.14.0` | 200，0.773s | 656 input / 97 output | `75cd3def07ad58eafc4d13647326e92413f63b308d96c5855c7f3425256d9459` |
+| opencode-go-gemini-decision-1 | 备用 Gemini | `opencode-go/gemini-decision-1` | `gemini-decision-1` | 200，1.932s | 390 input / 0 output | `81c79ea05ae5083596c982720bb201da63d2e13d832190a09f686b14a801fcaf` |
+| opencode-go-gpt-6-luna-decision | 备用 GPT Luna | `opencode-go/gpt-6-luna-decision` | `gpt-6-luna-decision` | 200，1.587s | 580 input / 0 output | `095e3b72aa2365a0e556cba8ea9d9c5971d8f15d122a6527e8eab7d89f2b5297` |
+| opencode-go-jev-1-14 | 备用 Jev | `opencode-go/jev-1.14` | `jev-1.14` | 200，0.849s | 656 input / 97 output | `d407809227fbe68ec567194d690dd784862d1b36f05f1aab76423347e76c7151` |
+
+fixture 位于 `artifacts/p11-decision-adapter-755/six-channel-smoke-20261201/`。矩阵探针还固定了反例：`typesafe/jev-1.14` 在 canonical 路径是 400，`opencode-go/jev-latest` 是 400，`openai/gpt-6-luna` 因 OpenAI provider namespace 关闭而是 404，`chatgpt/gpt-6-luna`、`g-openai/gpt-6-luna`、`auto/gpt-6-luna` 是普通会话模型而不是 Decision 模型，裸 `gemini-decision-1` 必须在 System One 中写成 `gemini-decision/gemini-decision-1`、`google/gemini-decision-1` 或 `opencode-go/gemini-decision-1`。
 
 ### 8.3 opt-in 链语义
 
-`config/decision-providers-three-model.v2.json` 的顺序是跨模型主干优先、同模型备份置后：
+`config/decision-providers-three-model.v2.json` 的顺序是独立 key 主用通道跨模型优先、OpenCode Go 订阅备份置后：
 
-1. `opencode-go/gemini-decision-1`（Gemini 主，稳定 smoke）
-2. `gpt-6-luna-decision`（OpenAI/GPT Luna 主，Magpie canonical 名）
-3. `typesafe/jev-latest`（Jev 主，浮动别名，当前回传 `jev-1.14.0`）
-4. `google/gemini-decision-1`（Gemini canonical 备份，degraded，30s per-attempt budget）
-5. `opencode-go/gpt-6-luna-decision`（GPT OpenCode Go 备份）
-6. `opencode-go/jev-1.14`（Jev OpenCode Go 备份）
+1. `gemini-decision/gemini-decision-1`（Gemini 独立 key 主用）
+2. `gpt-6-luna`（OpenAI 独立 key 经 Magpie System One 转换主用）
+3. `typesafe/jev-latest`（Jev 独立 key 主用，浮动别名，当前回传 `jev-1.14.0`）
+4. `opencode-go/gemini-decision-1`（OpenCode Go 订阅 Gemini 备用）
+5. `opencode-go/gpt-6-luna-decision`（OpenCode Go 订阅 GPT Luna 备用）
+6. `opencode-go/jev-1.14`（OpenCode Go 订阅 Jev 备用）
 
-排序原因是同模型两条 Magpie 通道共享网关故障域且上游错误高度相关；如果先连续尝试同模型备份，慢超时可能耗尽共享 absolute deadline，反而让其他更高优先级模型来不及派发。failover 仍只覆盖传输错误、timeout 和 `{408,409,425,429,500,502,503,504}`；400/401/403/404 与 schema 错误立即 fail-closed。attempts 现在同时保留 `model`（wire model）和 `response_model`（成功应答回传 model），配合 registry 的 billing_route/shared_failure_domain 才能完整归因。
+排序同时满足两个约束：模型优先级 Gemini > OpenAI > Jev；成本/订阅治理上先消耗三方独立 key 对应通道，OpenCode Go 订阅只做备份。由于同模型主备通道仍共享 Magpie 网关故障域且上游错误高度相关，备份不插在同一模型主通道之后，否则慢超时可能耗尽共享 absolute deadline，让其他更高优先级模型来不及派发。failover 仍只覆盖传输错误、timeout 和 `{408,409,425,429,500,502,503,504}`；400/401/403/404 与 schema 错误立即 fail-closed。attempts 现在同时保留 `model`（wire model）和 `response_model`（成功应答回传 model），配合 registry 的 billing_route/shared_failure_domain 才能完整归因。
 
 ### 8.4 #759 恢复边界
 

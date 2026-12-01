@@ -41,28 +41,28 @@ ENV = {
 }
 
 HOSTS = {
-    "opencode-go-gemini-decision-1": "https://gw.72live.com/v1/decisions",
-    "magpie-gpt-6-luna-decision": "https://gw.72live.com/v1/decisions",
+    "gemini-decision-gemini-decision-1": "https://gw.72live.com/v1/decisions",
+    "magpie-gpt-6-luna": "https://gw.72live.com/v1/decisions",
     "magpie-jev-latest": "https://gw.72live.com/v1/decisions",
-    "magpie-gemini-decision-1": "https://gw.72live.com/v1/decisions",
+    "opencode-go-gemini-decision-1": "https://gw.72live.com/v1/decisions",
     "opencode-go-gpt-6-luna-decision": "https://gw.72live.com/v1/decisions",
     "opencode-go-jev-1-14": "https://gw.72live.com/v1/decisions",
 }
 
 MODELS = {
-    "opencode-go-gemini-decision-1": "opencode-go/gemini-decision-1",
-    "magpie-gpt-6-luna-decision": "gpt-6-luna-decision",
+    "gemini-decision-gemini-decision-1": "gemini-decision/gemini-decision-1",
+    "magpie-gpt-6-luna": "gpt-6-luna",
     "magpie-jev-latest": "typesafe/jev-latest",
-    "magpie-gemini-decision-1": "google/gemini-decision-1",
+    "opencode-go-gemini-decision-1": "opencode-go/gemini-decision-1",
     "opencode-go-gpt-6-luna-decision": "opencode-go/gpt-6-luna-decision",
     "opencode-go-jev-1-14": "opencode-go/jev-1.14",
 }
 
 RETURNED_MODELS = {
-    "opencode-go-gemini-decision-1": "gemini-decision-1",
-    "magpie-gpt-6-luna-decision": "gpt-6-luna-decision",
+    "gemini-decision-gemini-decision-1": "gemini-decision/gemini-decision-1",
+    "magpie-gpt-6-luna": "gpt-6-luna",
     "magpie-jev-latest": "jev-1.14.0",
-    "magpie-gemini-decision-1": "google/gemini-decision-1",
+    "opencode-go-gemini-decision-1": "gemini-decision-1",
     "opencode-go-gpt-6-luna-decision": "gpt-6-luna-decision",
     "opencode-go-jev-1-14": "jev-1.14",
 }
@@ -86,7 +86,7 @@ def sample_questions() -> tuple:
 
 def sample_request(**overrides) -> DecisionRequest:
     payload = {
-        "model": "opencode-go/gemini-decision-1",
+        "model": "gemini-decision/gemini-decision-1",
         "input": "公开测试输入：某监管机构发布公开征求意见。",
         "questions": sample_questions(),
     }
@@ -162,6 +162,14 @@ class SixChannelRegistryTests(unittest.TestCase):
     def test_registry_loads_and_matches_executable_chain(self) -> None:
         registry = load_channel_registry(REGISTRY_PATH)
         chain = load_provider_chain(CHAIN_PATH)
+        expected_cost_tiers = {
+            "gemini-decision-gemini-decision-1": "independent-key-primary",
+            "magpie-gpt-6-luna": "independent-key-primary",
+            "magpie-jev-latest": "independent-key-primary",
+            "opencode-go-gemini-decision-1": "opencode-go-subscription-backup",
+            "opencode-go-gpt-6-luna-decision": "opencode-go-subscription-backup",
+            "opencode-go-jev-1-14": "opencode-go-subscription-backup",
+        }
         self.assertEqual(len(registry.channels), 6)
         self.assertEqual(len(chain.providers), 6)
         by_route = registry.by_route_id()
@@ -173,6 +181,7 @@ class SixChannelRegistryTests(unittest.TestCase):
             self.assertEqual(spec.endpoint_path, record.endpoint_path)
             self.assertEqual(spec.api_key_env, record.api_key_env)
             self.assertEqual(spec.timeout_seconds, record.timeout_seconds)
+            self.assertEqual(record.cost_tier, expected_cost_tiers[spec.id])
             self.assertTrue(record.evidence_ref)
             self.assertEqual(
                 (record.gateway_id, record.dialect, record.wire_model),
@@ -222,17 +231,17 @@ class SixChannelChainTests(unittest.TestCase):
 
     def test_transient_primary_fails_over_across_models_before_backup(self) -> None:
         script = {
-            key("opencode-go-gemini-decision-1"): (503, {"error": "synthetic transient"}),
-            key("magpie-gpt-6-luna-decision"): (200, ga_response("magpie-gpt-6-luna-decision")),
+            key("gemini-decision-gemini-decision-1"): (503, {"error": "synthetic transient"}),
+            key("magpie-gpt-6-luna"): (200, ga_response("magpie-gpt-6-luna")),
         }
         transport = scripted_transport(script)
         response = build_chain(transport).decide(sample_request())
-        self.assertEqual(response.model, "gpt-6-luna-decision")
+        self.assertEqual(response.model, "gpt-6-luna")
         self.assertEqual(
             [call["payload"]["model"] for call in transport.calls],
             [
-                "opencode-go/gemini-decision-1",
-                "gpt-6-luna-decision",
+                "gemini-decision/gemini-decision-1",
+                "gpt-6-luna",
             ],
         )
         self.assertEqual(response.attempts[0]["outcome"], "http_503")
@@ -242,21 +251,24 @@ class SixChannelChainTests(unittest.TestCase):
 
     def test_timeout_uses_same_model_backup_only_after_other_primary_lanes(self) -> None:
         script = {
-            key("opencode-go-gemini-decision-1"): DecisionTimeoutError("synthetic timeout"),
-            key("magpie-gpt-6-luna-decision"): (503, {"error": "synthetic transient"}),
+            key("gemini-decision-gemini-decision-1"): DecisionTimeoutError("synthetic timeout"),
+            key("magpie-gpt-6-luna"): (503, {"error": "synthetic transient"}),
             key("magpie-jev-latest"): (503, {"error": "synthetic transient"}),
-            key("magpie-gemini-decision-1"): (200, ga_response("magpie-gemini-decision-1")),
+            key("opencode-go-gemini-decision-1"): (
+                200,
+                ga_response("opencode-go-gemini-decision-1"),
+            ),
         }
         transport = scripted_transport(script)
         response = build_chain(transport).decide(sample_request())
-        self.assertEqual(response.model, "google/gemini-decision-1")
+        self.assertEqual(response.model, "gemini-decision-1")
         self.assertEqual(
             [call["payload"]["model"] for call in transport.calls],
             [
-                "opencode-go/gemini-decision-1",
-                "gpt-6-luna-decision",
+                "gemini-decision/gemini-decision-1",
+                "gpt-6-luna",
                 "typesafe/jev-latest",
-                "google/gemini-decision-1",
+                "opencode-go/gemini-decision-1",
             ],
         )
 
@@ -264,7 +276,7 @@ class SixChannelChainTests(unittest.TestCase):
         for status in (400, 401, 403, 404):
             with self.subTest(status=status):
                 script = {
-                    key("opencode-go-gemini-decision-1"): (status, {"error": "deterministic"})
+                    key("gemini-decision-gemini-decision-1"): (status, {"error": "deterministic"})
                 }
                 transport = scripted_transport(script)
                 with self.assertRaises(DecisionHttpError) as raised:
@@ -275,17 +287,17 @@ class SixChannelChainTests(unittest.TestCase):
                 self.assertEqual(raised.exception.attempts[1]["skip_reason"], "deterministic_stop")
 
     def test_schema_rejection_does_not_failover(self) -> None:
-        malformed = ga_response("opencode-go-gemini-decision-1")
+        malformed = ga_response("gemini-decision-gemini-decision-1")
         malformed["answers"] = malformed["answers"][:2]
-        script = {key("opencode-go-gemini-decision-1"): (200, malformed)}
+        script = {key("gemini-decision-gemini-decision-1"): (200, malformed)}
         transport = scripted_transport(script)
         with self.assertRaises(DecisionSchemaError):
             build_chain(transport).decide(sample_request())
         self.assertEqual(len(transport.calls), 1)
 
     def test_missing_usage_is_unknown_not_zero(self) -> None:
-        body = ga_response("opencode-go-gemini-decision-1", usage="missing")
-        script = {key("opencode-go-gemini-decision-1"): (200, body)}
+        body = ga_response("gemini-decision-gemini-decision-1", usage="missing")
+        script = {key("gemini-decision-gemini-decision-1"): (200, body)}
         transport = scripted_transport(script)
         response = build_chain(transport).decide(sample_request())
         usage = response.attempts[0]["usage"]
@@ -294,10 +306,10 @@ class SixChannelChainTests(unittest.TestCase):
 
     def test_exhaustion_preserves_attempt_attribution(self) -> None:
         script = {
-            key("opencode-go-gemini-decision-1"): (503, "temporary"),
-            key("magpie-gpt-6-luna-decision"): (429, "rate limited"),
+            key("gemini-decision-gemini-decision-1"): (503, "temporary"),
+            key("magpie-gpt-6-luna"): (429, "rate limited"),
             key("magpie-jev-latest"): DecisionTimeoutError("timeout"),
-            key("magpie-gemini-decision-1"): (500, "server"),
+            key("opencode-go-gemini-decision-1"): (500, "server"),
             key("opencode-go-gpt-6-luna-decision"): (502, "bad gateway"),
             key("opencode-go-jev-1-14"): (504, "gateway timeout"),
         }
@@ -307,7 +319,7 @@ class SixChannelChainTests(unittest.TestCase):
         attempts = raised.exception.attempts
         self.assertEqual(len(attempts), 6)
         self.assertEqual([item["provider_id"] for item in attempts], list(MODELS))
-        self.assertEqual(attempts[0]["model"], "opencode-go/gemini-decision-1")
+        self.assertEqual(attempts[0]["model"], "gemini-decision/gemini-decision-1")
         self.assertEqual(attempts[-1]["model"], "opencode-go/jev-1.14")
         self.assertEqual(len(transport.calls), 6)
 

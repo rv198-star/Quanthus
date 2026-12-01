@@ -126,7 +126,7 @@ def validate_decision_chain(chain: Any) -> tuple[Any, ...]:
             or spec.output_price_usd_per_mtok != 0
         ):
             raise ValueError("DECISION_CHAIN_CONFIGURATION_MISMATCH")
-    return enabled
+    return tuple(enabled)
 
 
 def wire(request: DecisionRequest) -> DecisionRequest:

@@ -16,9 +16,10 @@ Credential rules (hardened after the independent cold review of PR #756):
   QUANTHUS_DECISION_API_KEY for single-endpoint mode, or the per-entry
   api_key_env variables for chain mode.  There is no fallback to any
   local tool configuration: an undeclared credential is a hard error;
-* bearer credentials are only ever sent to approved HTTPS decision
-  endpoints (see APPROVED_SMOKE_HOSTS); any other destination is
-  rejected before the key leaves the process.
+* bearer credentials are only ever sent to approved Magpie HTTPS
+  decision endpoints (see APPROVED_SMOKE_HOSTS); any other destination,
+  including a direct vendor endpoint, is rejected before the key leaves
+  the process.
 
 Exit codes: 0 success; 2 usage/config error; 3 transport/http failure;
 4 schema verification failure.
@@ -52,7 +53,6 @@ from quanthus.decision_api.backends import (  # noqa: E402
     DECISIONS_DIALECT_OPENAI_GA,
     HttpBackendConfig,
     OpenAIDecisionsBackend,
-    UrllibJsonTransport,
 )
 
 SMOKE_INPUT = (
@@ -63,7 +63,7 @@ SMOKE_INPUT = (
 # Bearer credentials may only leave this process toward these HTTPS hosts.
 # Adding a host is a deliberate approval decision tied to the vendor
 # qualification evidence in docs/references/decision-api-adapter.md.
-APPROVED_SMOKE_HOSTS = frozenset({"gw.72live.com", "api.openai.com", "gw.mindthus.com"})
+APPROVED_SMOKE_HOSTS = frozenset({"gw.72live.com", "gw.mindthus.com"})
 
 
 def resolve_api_key() -> str | None:
@@ -131,26 +131,13 @@ def main() -> int:
     parser.add_argument(
         "--chain",
         default=None,
-        help="provider chain JSON (quanthus.decision-providers.v1); overrides --base-url/--model "
+        help="provider chain JSON (quanthus.decision-providers.v2); overrides --base-url/--model "
         "and resolves keys from the configured api_key_env environment variables",
-    )
-    parser.add_argument(
-        "--proxy-url",
-        default=None,
-        help="optional loopback HTTP CONNECT proxy (http://127.0.0.1:<port> only) for "
-        "single-endpoint mode; chain mode reads proxy_url from the config entries instead",
     )
     parser.add_argument("--output", required=True, help="sealed replay fixture path")
     args = parser.parse_args()
 
     if args.chain:
-        if args.proxy_url:
-            print(
-                "SMOKE_USAGE: --proxy-url is a single-endpoint option; "
-                "chain entries carry proxy_url",
-                file=sys.stderr,
-            )
-            return 2
         from quanthus.decision_api.providers import build_priority_backend, load_provider_chain
 
         try:
@@ -184,17 +171,8 @@ def main() -> int:
         if endpoint_error:
             print(endpoint_error, file=sys.stderr)
             return 2
-        try:
-            transport = UrllibJsonTransport(proxy_url=args.proxy_url) if args.proxy_url else None
-        except DecisionError as error:
-            # proxy configuration errors are configuration errors: they use
-            # the same exit-2 boundary as every other config defect instead
-            # of escaping main() as an uncaught exception.
-            print(f"SMOKE_PROXY_CONFIG: {error}", file=sys.stderr)
-            return 2
         backend = OpenAIDecisionsBackend(
             HttpBackendConfig(url=url, api_key=api_key, timeout_seconds=args.timeout),
-            transport=transport,
         )
         dialect = DECISIONS_DIALECT_OPENAI_GA
         request = build_request(args.model)

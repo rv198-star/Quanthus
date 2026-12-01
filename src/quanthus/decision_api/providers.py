@@ -1,10 +1,14 @@
 """Multi-vendor provider configuration and priority failover for Decision API.
 
 Operators declare an ordered provider list in a versioned JSON document
-(schema quanthus.decision-providers.v1).  Each entry binds one vendor
+(schema quanthus.decision-providers.v2).  Each entry binds one vendor
 endpoint: base URL, dialect type, endpoint path, model, the environment
 variable holding its API key, enablement, timeout and optional published
 per-million-token prices.  Keys never enter the versioned document.
+
+The live vendor surface is single-dialect OpenAI Decisions GA.  v1,
+OpenRouter/SystemOne alpha entries and proxy fields are retired rather
+than tolerated as silent alternate control planes.
 
 R3 hardening after the second independent review of PR #756:
 
@@ -58,14 +62,11 @@ from typing import Any
 
 from quanthus.decision_api.backends import (
     DECISIONS_DIALECT_OPENAI_GA,
-    DECISIONS_DIALECT_OPENROUTER_ALPHA,
     DecisionBackend,
     HttpBackendConfig,
     OpenAIDecisionsBackend,
-    OpenRouterDecisionsBackend,
     TransportCallable,
     UrllibJsonTransport,
-    parse_loopback_proxy_url,
 )
 from quanthus.decision_api.types import (
     DecisionDeadline,
@@ -80,19 +81,14 @@ from quanthus.decision_api.types import (
     TokenUsage,
 )
 
-PROVIDERS_SCHEMA_VERSION = "quanthus.decision-providers.v1"
 PROVIDERS_SCHEMA_VERSION_V2 = "quanthus.decision-providers.v2"
 
 PROVIDER_TYPE_OPENAI_GA = "openai-ga"
-PROVIDER_TYPE_SYSTEMONE_ALPHA = "systemone-alpha"
-PROVIDER_TYPE_OPENROUTER_ALPHA = "openrouter-alpha"
 PROVIDER_TYPE_OPENCODE_GO_GA = "opencode-go-ga"
 
 _PROVIDER_TYPES = frozenset(
     {
         PROVIDER_TYPE_OPENAI_GA,
-        PROVIDER_TYPE_SYSTEMONE_ALPHA,
-        PROVIDER_TYPE_OPENROUTER_ALPHA,
         PROVIDER_TYPE_OPENCODE_GO_GA,
     }
 )
@@ -104,12 +100,10 @@ _PROVIDER_TYPES = frozenset(
 FAILOVER_HTTP_STATUSES = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
 # Versioned binding between the declared dialect type and the endpoint path
-# shape.  Retargeting a GA entry at an alpha path (or vice versa) is a
+# shape.  Only the GA /v1/decisions path remains; any other path is a
 # configuration error, not a runtime surprise.
 TYPE_ENDPOINT_PATHS = {
     PROVIDER_TYPE_OPENAI_GA: ("/v1/decisions",),
-    PROVIDER_TYPE_SYSTEMONE_ALPHA: ("/v1/systemone",),
-    PROVIDER_TYPE_OPENROUTER_ALPHA: ("/api/alpha/decisions",),
     PROVIDER_TYPE_OPENCODE_GO_GA: ("/v1/decisions",),
 }
 
@@ -123,7 +117,6 @@ _SPEC_ALLOWED_KEYS = _SPEC_REQUIRED_KEYS | frozenset(
         "timeout_seconds",
         "input_price_usd_per_mtok",
         "output_price_usd_per_mtok",
-        "proxy_url",
     }
 )
 
@@ -165,7 +158,6 @@ class DecisionProviderSpec:
     timeout_seconds: float = 20.0
     input_price_usd_per_mtok: float | None = None
     output_price_usd_per_mtok: float | None = None
-    proxy_url: str | None = None
 
     @property
     def url(self) -> str:
@@ -201,15 +193,11 @@ def parse_provider_chain(document: Any) -> ProviderChain:
     if not isinstance(document, dict):
         raise DecisionSchemaError("DECISION_PROVIDER_CONFIG_SHAPE")
     schema_version = document.get("schema_version")
-    if schema_version not in (PROVIDERS_SCHEMA_VERSION, PROVIDERS_SCHEMA_VERSION_V2):
+    if schema_version != PROVIDERS_SCHEMA_VERSION_V2:
         raise DecisionSchemaError("DECISION_PROVIDER_CONFIG_SCHEMA_VERSION")
     entries = document.get("providers")
     if not isinstance(entries, list) or not entries:
         raise DecisionSchemaError("DECISION_PROVIDER_CONFIG_EMPTY")
-    if schema_version == PROVIDERS_SCHEMA_VERSION:
-        for index, entry in enumerate(entries):
-            if isinstance(entry, dict) and "proxy_url" in entry:
-                raise DecisionSchemaError(f"DECISION_PROVIDER_PROXY_NEEDS_V2[{index}]")
     max_attempts_raw = document.get("max_attempts")
     max_attempts = None
     if max_attempts_raw is not None:
@@ -279,17 +267,6 @@ def _parse_provider_spec(entry: Any, index: int, seen_ids: set[str]) -> Decision
         if not math.isfinite(converted):
             raise DecisionSchemaError(f"DECISION_PROVIDER_SPEC_PRICE{where}:{price_key}")
         prices[price_key] = converted
-    proxy_url_raw = entry.get("proxy_url")
-    if proxy_url_raw is not None:
-        if not isinstance(proxy_url_raw, str):
-            raise DecisionSchemaError(f"DECISION_PROVIDER_SPEC_PROXY{where}")
-        # canonical loopback-only validation lives in the transport module:
-        # the same rules apply whether the URL arrives through the spec or
-        # the transport constructor, so the two paths can never diverge.
-        parse_loopback_proxy_url(proxy_url_raw)
-        proxy_url: str | None = proxy_url_raw.strip()
-    else:
-        proxy_url = None
     if spec_id in seen_ids:
         raise DecisionSchemaError(f"DECISION_PROVIDER_SPEC_DUPLICATE{where}:{spec_id}")
     seen_ids.add(spec_id)
@@ -304,7 +281,6 @@ def _parse_provider_spec(entry: Any, index: int, seen_ids: set[str]) -> Decision
         timeout_seconds=float(timeout),
         input_price_usd_per_mtok=prices["input_price_usd_per_mtok"],
         output_price_usd_per_mtok=prices["output_price_usd_per_mtok"],
-        proxy_url=proxy_url,
     )
 
 
@@ -339,19 +315,9 @@ def build_provider_backends(
             api_key=key,
             timeout_seconds=spec.timeout_seconds,
         )
-        backend_cls = (
-            OpenAIDecisionsBackend
-            if _dialect_for_type(spec.type) == DECISIONS_DIALECT_OPENAI_GA
-            else OpenRouterDecisionsBackend
-        )
+        backend_cls = OpenAIDecisionsBackend
         if transport is not None:
             backend = backend_cls(config, transport=transport)
-        elif spec.proxy_url is not None:
-            # per-spec proxy isolation: each entry gets its own transport
-            # instance so one provider's proxy configuration can never
-            # leak into another entry on the same chain.  entries without
-            # a proxy keep the plain direct transport.
-            backend = backend_cls(config, transport=UrllibJsonTransport(proxy_url=spec.proxy_url))
         else:
             backend = backend_cls(config)
         built.append((spec, backend))
@@ -361,7 +327,7 @@ def build_provider_backends(
 def _dialect_for_type(provider_type: str) -> str:
     if provider_type in (PROVIDER_TYPE_OPENAI_GA, PROVIDER_TYPE_OPENCODE_GO_GA):
         return DECISIONS_DIALECT_OPENAI_GA
-    return DECISIONS_DIALECT_OPENROUTER_ALPHA
+    raise DecisionSchemaError(f"DECISION_PROVIDER_SPEC_TYPE:{provider_type}")
 
 
 def build_priority_backend(
@@ -799,11 +765,9 @@ def _remodel(request: DecisionRequest, model: str) -> DecisionRequest:
 __all__ = [
     "FAILOVER_HTTP_STATUSES",
     "MIN_ATTEMPT_SLIVER_SECONDS",
-    "PROVIDERS_SCHEMA_VERSION",
+    "PROVIDERS_SCHEMA_VERSION_V2",
     "PROVIDER_TYPE_OPENAI_GA",
     "PROVIDER_TYPE_OPENCODE_GO_GA",
-    "PROVIDER_TYPE_OPENROUTER_ALPHA",
-    "PROVIDER_TYPE_SYSTEMONE_ALPHA",
     "TYPE_ENDPOINT_PATHS",
     "AttemptRecord",
     "DecisionProviderExhaustedError",

@@ -23,7 +23,7 @@ from quanthus.decision_api.types import DecisionSchemaError
 CHANNEL_REGISTRY_SCHEMA_VERSION = "quanthus.decision-channel-registry.v1"
 
 CHANNEL_STATUSES = frozenset({"qualified", "degraded", "unqualified"})
-CHANNEL_DIALECTS = frozenset({"openai-ga", "openrouter-alpha"})
+CHANNEL_DIALECTS = frozenset({"openai-ga"})
 
 _REQUIRED_STRING_FIELDS = frozenset(
     {

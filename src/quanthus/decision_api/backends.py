@@ -1,15 +1,11 @@
 """HTTP backends for the Decision API adapter.
 
-Two live dialects are supported:
+One live dialect is supported:
 
 * openai-ga -- the OpenAI Decisions API GA schema (input plus a list of
-  predicate/choice/score questions).  Verified live against
-  google/gemini-decision-1 and typesafe/jev-latest on gw.72live.com and
-  against gpt-6-luna on api.openai.com on 2026-11-27.
-* openrouter-alpha -- the OpenRouter alpha schema (state field, question
-  dictionary, noul primitive, criteria dict/list) used by typesafe/jev-*
-  models on OpenRouter.  The same dialect is served natively at
-  /v1/systemone on magpie gateways.
+  predicate/choice/score questions).  Verified live through the Magpie
+  gateway on the qualified Decision routes recorded in
+  config/decision-channel-registry.v1.json.
 
 R3 hardening after the second independent review of PR #756:
 
@@ -138,7 +134,6 @@ from quanthus.decision_api.types import (
 )
 
 DECISIONS_DIALECT_OPENAI_GA = "openai-ga"
-DECISIONS_DIALECT_OPENROUTER_ALPHA = "openrouter-alpha"
 
 JsonObject = dict[str, Any]
 
@@ -208,41 +203,6 @@ def _tls_context() -> ssl.SSLContext:
     return _TLS_CONTEXT
 
 
-def parse_loopback_proxy_url(proxy_url: str | None) -> tuple[str, int] | None:
-    """Validate one optional loopback HTTP proxy URL, failing closed.
-
-    Only http://127.0.0.1:<port> is accepted: the proxy is a machine-local
-    tunnel endpoint, so a remote proxy address, a non-http scheme, embedded
-    userinfo, a path, a query or a fragment are all configuration errors,
-    never runtime failover cases.  Returns (host, port) or None when no
-    proxy is configured.  This is the single canonical validation used by
-    both the transport constructor and the provider spec parser.
-    """
-    if proxy_url is None:
-        return None
-    if not isinstance(proxy_url, str) or not proxy_url.strip():
-        raise DecisionSchemaError("DECISION_PROXY_URL_SHAPE")
-    try:
-        parts = urllib.parse.urlsplit(proxy_url.strip())
-    except ValueError as error:
-        raise DecisionSchemaError("DECISION_PROXY_URL_SHAPE") from error
-    if parts.scheme != "http":
-        raise DecisionSchemaError("DECISION_PROXY_URL_SCHEME")
-    if parts.hostname != "127.0.0.1":
-        raise DecisionSchemaError("DECISION_PROXY_URL_HOST")
-    try:
-        port = parts.port
-    except ValueError as error:
-        raise DecisionSchemaError("DECISION_PROXY_URL_PORT") from error
-    if port is None or not 1 <= port <= 65535:
-        raise DecisionSchemaError("DECISION_PROXY_URL_PORT")
-    if parts.username or parts.password:
-        raise DecisionSchemaError("DECISION_PROXY_URL_USERINFO")
-    if parts.path not in ("", "/") or parts.query or parts.fragment:
-        raise DecisionSchemaError("DECISION_PROXY_URL_PATH")
-    return ("127.0.0.1", port)
-
-
 class UrllibJsonTransport:
     """Synchronous JSON-over-HTTP transport with one strict wall-clock budget.
 
@@ -276,20 +236,13 @@ class UrllibJsonTransport:
     budget expiry raises DecisionTimeoutError.  Exceptions raised before
     the first request byte was sent carry wire_dispatched=False.
 
-    An optional loopback HTTP proxy (http://127.0.0.1:<port> only, see
-    parse_loopback_proxy_url) routes the connection through an HTTP
-    CONNECT tunnel: resolution and dialing then target the proxy, the
-    CONNECT exchange runs inside the same original absolute deadline,
-    and TLS still terminates at the target host with its real hostname
-    for SNI and certificate verification.  CONNECT bytes are tunnel
-    setup, not vendor request bytes: a failure before or during the
-    tunnel exchange leaves wire_dispatched False because no vendor
-    request byte could have been dispatched.  Environment proxy
-    variables are never consulted.
+    No proxy path exists in this transport.  Decision traffic is direct
+    HTTPS to the configured vendor endpoint; environment proxy variables
+    are never consulted.
     """
 
-    def __init__(self, proxy_url: str | None = None) -> None:
-        self._proxy = parse_loopback_proxy_url(proxy_url)
+    def __init__(self) -> None:
+        pass
 
     def post(
         self,
@@ -338,7 +291,6 @@ class UrllibJsonTransport:
                 parts.scheme == "https",
                 deadline,
                 timeout_seconds,
-                self._proxy,
             )
             self._send_all(sock, request_bytes, deadline, timeout_seconds, progress)
             status, head_rest, response_headers = self._read_head(sock, deadline, timeout_seconds)
@@ -402,7 +354,6 @@ class UrllibJsonTransport:
         use_tls: bool,
         deadline: float,
         budget: float,
-        proxy: tuple[str, int] | None = None,
     ) -> socket.socket:
         """Resolve, connect and optionally wrap TLS, all inside one budget.
 
@@ -413,17 +364,10 @@ class UrllibJsonTransport:
         separate phases and the connect loop re-checks the same absolute
         deadline immediately before every connect starts.  Each connect
         attempt and the TLS handshake re-arm to the budget left when
-        they start.  With a loopback proxy configured, resolution and
-        dialing target the proxy instead, the HTTP CONNECT exchange runs
-        inside the same original deadline, and only a 200 reply promotes
-        the socket to a tunnel; TLS then negotiates with the real target
-        hostname, so certificate verification is unchanged.
+        they start.
         """
-        dial_host, dial_port = proxy if proxy is not None else (host, port)
-        sock = self._connect(dial_host, dial_port, deadline, budget)
+        sock = self._connect(host, port, deadline, budget)
         self._require_budget(deadline, budget, "CONNECT")
-        if proxy is not None:
-            sock = self._establish_tunnel(sock, host, port, deadline, budget)
         if not use_tls:
             return sock
         # TLS context acquisition can consume real local time (first-time
@@ -457,47 +401,6 @@ class UrllibJsonTransport:
                 wrapped.close()
             raise
         return wrapped
-
-    def _establish_tunnel(
-        self, sock: socket.socket, host: str, port: int, deadline: float, budget: float
-    ) -> socket.socket:
-        """Run the HTTP CONNECT exchange on the proxy socket inside the budget.
-
-        The exchange shares the original absolute deadline: every write and
-        read re-arms to the remaining budget and the deadline is re-checked
-        at each phase boundary, so a proxy that stalls or a deadline that
-        expires mid-negotiation surfaces as DecisionTimeoutError at the
-        wall.  Only a 200 status promotes the connection to a tunnel; any
-        other status, a malformed reply or stray bytes after the headers
-        is a transport error.  CONNECT bytes are tunnel setup, tracked in
-        a throwaway progress record: they never count as vendor request
-        bytes, so a tunnel-phase failure stays wire_not_reached.
-        """
-        authority = host + ":" + str(port)
-        connect_bytes = (
-            "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n"
-        ).encode("ascii")
-        tunnel_progress = {"sent_any": False}
-        try:
-            self._send_all(sock, connect_bytes, deadline, budget, tunnel_progress)
-            status, rest, _headers = self._read_head(sock, deadline, budget)
-            self._require_budget(deadline, budget, "CONNECT")
-        except BaseException:
-            with contextlib.suppress(Exception):
-                sock.close()
-            raise
-        if status != 200:
-            with contextlib.suppress(Exception):
-                sock.close()
-            raise DecisionTransportError(f"DECISION_TRANSPORT_PROXY_CONNECT_STATUS:{status}")
-        if rest:
-            # a conforming proxy cannot have tunneled bytes ready before
-            # the client starts TLS or HTTP; stray bytes mean the peer is
-            # not a clean tunnel endpoint.
-            with contextlib.suppress(Exception):
-                sock.close()
-            raise DecisionTransportError("DECISION_TRANSPORT_PROXY_CONNECT_BYTES")
-        return sock
 
     def _resolve_once(
         self, host: str, port: int, deadline: float, budget: float
@@ -926,7 +829,6 @@ class HttpBackendConfig:
     url: str
     api_key: str
     timeout_seconds: float = 30.0
-    extra_headers: tuple[tuple[str, str], ...] = ()
     user_agent: str = "quanthus-decision-adapter/1.0"
 
 
@@ -956,8 +858,6 @@ class _BaseHttpBackend(DecisionBackend):
             "Content-Type": "application/json",
             "User-Agent": self._config.user_agent,
         }
-        for key, value in headers.items():
-            headers[key] = value
         return headers
 
     def _effective_timeout(self, deadline: DecisionDeadline | None) -> float:
@@ -1355,240 +1255,14 @@ def _parse_usage(raw: Any) -> TokenUsage:
     )
 
 
-class OpenRouterDecisionsBackend(_BaseHttpBackend):
-    """Backend translating the canonical schema onto the OpenRouter alpha dialect.
-
-    Structural limits of the alpha dialect (verified against the official
-    documentation and the live systemone endpoint on 2026-11-27):
-
-    * criteria keys are strings, so boolean choice values are rejected;
-    * score answers echo numeric indices only, so level labels are
-      reconstructed from the request rather than the wire;
-    * every question must be named because answers arrive as a dictionary
-      keyed by question name -- unnamed questions are rejected;
-    * the flattened-state subset is versioned (v1): only user-role
-      messages, text and image parts, no image detail tiers.  Anything
-      outside the subset fails closed instead of being silently dropped.
-    """
-
-    dialect = DECISIONS_DIALECT_OPENROUTER_ALPHA
-
-    def decide(
-        self, request: DecisionRequest, deadline: DecisionDeadline | None = None
-    ) -> DecisionResponse:
-        try:
-            request.validate()
-            payload = request_to_openrouter_alpha(request)
-        except DecisionSchemaError as error:
-            error.wire_dispatched = False
-            raise
-        body = self._send(payload, deadline)
-        response = self._parse_response_or_raise(parse_openrouter_alpha_response, body, request)
-        return self._reject_if_late(deadline, response)
-
-
-def request_to_openrouter_alpha(request: DecisionRequest) -> JsonObject:
-    """Translate the canonical request into the OpenRouter alpha wire shape."""
-    request.validate()
-    questions: dict[str, JsonObject] = {}
-    for index, question in enumerate(request.questions):
-        if question.name is None:
-            raise DecisionSchemaError(f"DECISION_OPENROUTER_REQUIRES_NAME[{index}]")
-        if question.name in questions:
-            raise DecisionSchemaError(f"DECISION_OPENROUTER_DUPLICATE_NAME[{index}]")
-        entry: JsonObject
-        if isinstance(question, PredicateQuestion):
-            entry = {"type": "noul", "instructions": question.instructions}
-        elif isinstance(question, ChoiceQuestion):
-            criteria: dict[str, str] = {}
-            for option in question.choices:
-                if isinstance(option.value, bool):
-                    raise DecisionSchemaError(f"DECISION_OPENROUTER_BOOL_CHOICE[{index}]")
-                criteria[str(option.value)] = option.description
-            entry = {"type": "choice", "instructions": question.instructions, "criteria": criteria}
-        elif isinstance(question, ScoreQuestion):
-            criteria_list = [
-                level.description if level.description else level.label for level in question.levels
-            ]
-            entry = {
-                "type": "score",
-                "instructions": question.instructions,
-                "criteria": criteria_list,
-            }
-        else:
-            raise DecisionSchemaError("DECISION_QUESTION_TYPE")
-        questions[question.name] = entry
-    if isinstance(request.input, tuple):
-        state: Any = _messages_to_openrouter_state(request.input)
-    else:
-        state = request.input
-    return {"model": request.model, "state": state, "questions": questions}
-
-
-# Versioned flattened-state subset v1.  The alpha dialect carries a bare
-# string or a mixed list of strings and image_url parts; anything richer in
-# the canonical message array cannot be represented and must fail closed
-# rather than silently lose caller-specified semantics.
-OPENROUTER_STATE_SUBSET_VERSION = "openrouter-state-subset.v1"
-
-
-def _messages_to_openrouter_state(messages: tuple[dict[str, Any], ...]) -> list[Any]:
-    """Flatten canonical message arrays into alpha state parts, subset v1.
-
-    Accepted: user-role messages whose content is a string or a list of
-    input_text parts and input_image parts without detail tiers.  Roles
-    other than user, image detail tiers, and every other part type fail
-    closed with an indexed reason.
-    """
-    parts: list[Any] = []
-    for index, message in enumerate(messages):
-        role = message.get("role")
-        if role != "user":
-            raise DecisionSchemaError(f"DECISION_OPENROUTER_ROLE_SUBSET[{index}]:{role}")
-        content = message.get("content")
-        if isinstance(content, str):
-            if content:
-                parts.append(content)
-            continue
-        if isinstance(content, list):
-            for part in content:
-                if not isinstance(part, dict):
-                    raise DecisionSchemaError(f"DECISION_OPENROUTER_INPUT_PART[{index}]")
-                ptype = part.get("type")
-                if ptype == "input_text" and part.get("text"):
-                    parts.append(str(part["text"]))
-                elif ptype == "input_image" and isinstance(part.get("image_url"), str):
-                    if "detail" in part:
-                        raise DecisionSchemaError(f"DECISION_OPENROUTER_IMAGE_DETAIL[{index}]")
-                    parts.append({"type": "image_url", "image_url": {"url": part["image_url"]}})
-                else:
-                    raise DecisionSchemaError(f"DECISION_OPENROUTER_INPUT_PART_TYPE[{index}]")
-            continue
-        else:
-            raise DecisionSchemaError(f"DECISION_OPENROUTER_INPUT_TYPE[{index}]")
-    return parts
-
-
-def parse_openrouter_alpha_response(body: JsonObject, request: DecisionRequest) -> DecisionResponse:
-    """Translate one alpha wire response back into canonical answers.
-
-    Answers are matched by question name and validated against the batch:
-    choice values must be declared options, score indices must be canonical
-    decimal strings inside the level range with exact coverage, and
-    probability distributions are emitted in declared order.  Questions
-    missing from the response degrade to explicit refusals.
-    """
-    answers_raw = body.get("answers")
-    if not isinstance(answers_raw, dict):
-        raise DecisionSchemaError("DECISION_RESPONSE_ANSWERS_MISSING")
-    ordered: list[PredicateAnswer | ChoiceAnswer | ScoreAnswer | DecisionRefusal] = []
-    for question in request.questions:
-        entry = answers_raw.get(question.name) if question.name is not None else None
-        if not isinstance(entry, dict):
-            ordered.append(DecisionRefusal(name=question.name))
-            continue
-        ordered.append(_parse_alpha_answer(entry, question))
-    usage = _parse_usage(body.get("usage"))
-    model = body.get("model")
-    return DecisionResponse(
-        answers=tuple(ordered),
-        model=str(model) if isinstance(model, str) else "",
-        usage=usage,
-        raw=body,
-    )
-
-
-def _canonical_index_key(key: Any) -> int:
-    """Strict canonical index: decimal digits only, no zero-padding."""
-    if not isinstance(key, str) or not key or not key.isascii() or not key.isdigit():
-        raise DecisionSchemaError(f"DECISION_SCORE_INDEX_TYPE:{key}")
-    if len(key) > 1 and key.startswith("0"):
-        raise DecisionSchemaError(f"DECISION_SCORE_INDEX_PADDING:{key}")
-    return int(key)
-
-
-def _parse_alpha_answer(
-    entry: JsonObject, question: Any
-) -> PredicateAnswer | ChoiceAnswer | ScoreAnswer | DecisionRefusal:
-    name = question.name
-    atype = entry.get("type")
-    if atype == "refusal":
-        return DecisionRefusal(name=name)
-    if atype == "noul" and isinstance(question, PredicateQuestion):
-        probability = _as_probability(entry.get("noul"), 0)
-        return PredicateAnswer(probability=probability, name=name)
-    if atype == "choice" and isinstance(question, ChoiceQuestion):
-        declared = [str(option.value) for option in question.choices]
-        choice = entry.get("choice")
-        if not isinstance(choice, str) or choice not in declared:
-            raise DecisionSchemaError("DECISION_CHOICE_UNDECLARED[alpha]")
-        probabilities_raw = entry.get("probabilities")
-        if probabilities_raw is not None and not isinstance(probabilities_raw, dict):
-            raise DecisionSchemaError("DECISION_CHOICE_PROBABILITIES_TYPE[alpha]")
-        confidence = _as_probability(entry.get("confidence"), 0)
-        if probabilities_raw is None:
-            return ChoiceAnswer(choice=choice, confidence=confidence, probabilities=(), name=name)
-        for key in probabilities_raw:
-            if key not in declared:
-                raise DecisionSchemaError(f"DECISION_CHOICE_PROBABILITY_UNDECLARED[alpha]:{key}")
-        if len(probabilities_raw) != len(declared):
-            raise DecisionSchemaError("DECISION_CHOICE_PROBABILITY_INCOMPLETE[alpha]")
-        # declared order, never wire order
-        original = [option.value for option in question.choices]
-        pairs = tuple(
-            (original[position], _as_probability(probabilities_raw[declared[position]], 0))
-            for position in range(len(declared))
-        )
-        return ChoiceAnswer(choice=choice, confidence=confidence, probabilities=pairs, name=name)
-    if atype == "score" and isinstance(question, ScoreQuestion):
-        score_value = _as_finite_float(entry.get("score"), "DECISION_SCORE_ANSWER_TYPE[alpha]")
-        if not 0.0 <= score_value <= float(len(question.levels) - 1):
-            raise DecisionSchemaError("DECISION_SCORE_RANGE[alpha]")
-        probabilities_raw = entry.get("probabilities")
-        if probabilities_raw is not None and not isinstance(probabilities_raw, dict):
-            raise DecisionSchemaError("DECISION_SCORE_PROBABILITIES_TYPE[alpha]")
-        confidence = _as_probability(entry.get("confidence"), 0)
-        if probabilities_raw is None:
-            return ScoreAnswer(
-                score=score_value, confidence=confidence, probabilities=(), name=name
-            )
-        indices: dict[int, float] = {}
-        for key, probability in probabilities_raw.items():
-            position = _canonical_index_key(key)
-            if position in indices:
-                raise DecisionSchemaError(f"DECISION_SCORE_INDEX_DUPLICATE:{key}")
-            if not 0 <= position < len(question.levels):
-                raise DecisionSchemaError(f"DECISION_SCORE_INDEX_RANGE:{key}")
-            indices[position] = _as_probability(probability, 0)
-        if len(indices) != len(question.levels):
-            raise DecisionSchemaError("DECISION_SCORE_PROBABILITY_INCOMPLETE[alpha]")
-        # declared order, never wire order
-        triples = tuple(
-            (level.label, position, indices[position])
-            for position, level in enumerate(question.levels)
-        )
-        return ScoreAnswer(
-            score=score_value,
-            confidence=confidence,
-            probabilities=triples,
-            name=name,
-        )
-    raise DecisionSchemaError(f"DECISION_ALPHA_ANSWER_TYPE:{atype}")
-
-
 __all__ = [
     "DECISIONS_DIALECT_OPENAI_GA",
-    "DECISIONS_DIALECT_OPENROUTER_ALPHA",
-    "OPENROUTER_STATE_SUBSET_VERSION",
     "DecisionBackend",
     "HttpBackendConfig",
     "OpenAIDecisionsBackend",
-    "OpenRouterDecisionsBackend",
     "TransportCallable",
     "UrllibJsonTransport",
     "parse_openai_ga_response",
-    "parse_openrouter_alpha_response",
     "primitive_of",
     "request_to_openai_ga",
-    "request_to_openrouter_alpha",
 ]

@@ -85,7 +85,7 @@ class SmokeCredentialGuardTests(unittest.TestCase):
 
     def test_chain_mode_missing_keys_fails_closed(self) -> None:
         chain = {
-            "schema_version": "quanthus.decision-providers.v1",
+            "schema_version": "quanthus.decision-providers.v2",
             "providers": [
                 {
                     "id": "probe",
@@ -113,7 +113,7 @@ class SmokeCredentialGuardTests(unittest.TestCase):
         # for a host outside the approved list, even when every key is
         # present and the chain document itself is valid.
         chain = {
-            "schema_version": "quanthus.decision-providers.v1",
+            "schema_version": "quanthus.decision-providers.v2",
             "providers": [
                 {
                     "id": "probe",
@@ -141,7 +141,7 @@ class SmokeCredentialGuardTests(unittest.TestCase):
         # validation itself rejects non-https base urls before any
         # whitelist check or backend construction.
         chain = {
-            "schema_version": "quanthus.decision-providers.v1",
+            "schema_version": "quanthus.decision-providers.v2",
             "providers": [
                 {
                     "id": "probe",

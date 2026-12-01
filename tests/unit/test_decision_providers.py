@@ -43,7 +43,7 @@ from quanthus.decision_api import (
 from quanthus.decision_api.backends import DECISIONS_DIALECT_OPENAI_GA, TransportBudget
 from quanthus.decision_api.providers import (
     FAILOVER_HTTP_STATUSES,
-    PROVIDERS_SCHEMA_VERSION,
+    PROVIDERS_SCHEMA_VERSION_V2,
     DecisionProviderSpec,
     ProviderChain,
 )
@@ -161,7 +161,7 @@ def spec(**overrides) -> DecisionProviderSpec:
 
 def document(*entries, **overrides) -> dict:
     doc = {
-        "schema_version": PROVIDERS_SCHEMA_VERSION,
+        "schema_version": PROVIDERS_SCHEMA_VERSION_V2,
         "providers": list(entries),
     }
     doc.update(overrides)
@@ -200,12 +200,14 @@ ENV = {"KEY_ONE": "secret-one", "KEY_TWO": "secret-two"}
 
 class ProviderConfigValidationTests(unittest.TestCase):
     def test_repository_default_config_loads(self) -> None:
-        chain = load_provider_chain(Path("config/decision-providers.v1.json"))
-        self.assertEqual(len(chain.providers), 4)
+        chain = load_provider_chain(Path("config/decision-providers-three-model.v2.json"))
+        self.assertEqual(len(chain.providers), 6)
         enabled = chain.enabled()
-        self.assertEqual([s.id for s in enabled], [s.id for s in chain.providers[:3]])
+        self.assertEqual(len(enabled), 6)
         self.assertEqual(enabled[0].url, "https://gw.72live.com/v1/decisions")
-        self.assertEqual(chain.max_attempts, 3)
+        self.assertTrue(all(spec.url == enabled[0].url for spec in enabled))
+        self.assertTrue(all(spec.api_key_env == "QUANTHUS_DECISION_KEY_MAGPIE" for spec in enabled))
+        self.assertEqual(chain.max_attempts, 6)
 
     def test_schema_version_enforced(self) -> None:
         with self.assertRaisesRegex(DecisionSchemaError, "SCHEMA_VERSION"):
@@ -248,25 +250,22 @@ class ProviderConfigValidationTests(unittest.TestCase):
             parse_provider_chain(document(entry(base_url="http://insecure.example.test")))
 
     def test_type_endpoint_binding_enforced(self) -> None:
-        # a GA entry retargeted at an alpha path (or vice versa) is a
-        # configuration error, not a runtime surprise (review B03/B04)
+        # GA-family entries are bound to /v1/decisions; other path shapes are
+        # configuration errors, not runtime surprises.
         with self.assertRaisesRegex(DecisionSchemaError, "TYPE_PATH_MISMATCH"):
             parse_provider_chain(document(entry(endpoint_path="/api/alpha/decisions")))
         with self.assertRaisesRegex(DecisionSchemaError, "TYPE_PATH_MISMATCH"):
-            parse_provider_chain(
-                document(
-                    entry(
-                        type="openrouter-alpha",
-                        endpoint_path="/v1/decisions",
-                    )
-                )
-            )
+            parse_provider_chain(document(entry(endpoint_path="/v1/systemone")))
+        chain = parse_provider_chain(document(entry(type="opencode-go-ga")))
+        self.assertEqual(chain.providers[0].type, "opencode-go-ga")
 
-    def test_alpha_systemone_path_accepted(self) -> None:
-        chain = parse_provider_chain(
-            document(entry(type="systemone-alpha", endpoint_path="/v1/systemone"))
-        )
-        self.assertEqual(chain.providers[0].type, "systemone-alpha")
+    def test_retired_alpha_types_are_rejected(self) -> None:
+        for retired in ("openrouter-alpha", "systemone-alpha"):
+            with (
+                self.subTest(retired=retired),
+                self.assertRaisesRegex(DecisionSchemaError, "SPEC_TYPE"),
+            ):
+                parse_provider_chain(document(entry(type=retired)))
 
     def test_price_fields_validated(self) -> None:
         with self.assertRaisesRegex(DecisionSchemaError, "SPEC_PRICE"):
@@ -293,15 +292,15 @@ class ProviderBuildTests(unittest.TestCase):
             providers=(
                 spec(id="ga", type="openai-ga"),
                 spec(
-                    id="alpha",
-                    type="openrouter-alpha",
+                    id="legacy",
+                    type="legacy-alpha",
                     base_url="https://two.example.test",
                     endpoint_path="/api/alpha/decisions",
                     api_key_env="KEY_TWO",
                 ),
             )
         )
-        with self.assertRaisesRegex(DecisionSchemaError, "DIALECT_MIXED"):
+        with self.assertRaisesRegex(DecisionSchemaError, "SPEC_TYPE|DIALECT_MIXED"):
             build_provider_backends(chain, environ=ENV)
 
     def test_disabled_providers_excluded_and_mixed_check_ignores_them(self) -> None:
@@ -309,10 +308,10 @@ class ProviderBuildTests(unittest.TestCase):
             providers=(
                 spec(id="ga", type="openai-ga"),
                 spec(
-                    id="alpha",
-                    type="openrouter-alpha",
+                    id="backup",
+                    type="opencode-go-ga",
                     base_url="https://two.example.test",
-                    endpoint_path="/api/alpha/decisions",
+                    endpoint_path="/v1/decisions",
                     api_key_env="KEY_TWO",
                     enabled=False,
                 ),
@@ -850,10 +849,8 @@ class PerCallCredentialTests(unittest.TestCase):
         self.assertEqual(tuple(backend.last_attempts), tuple(records))
 
     def test_wire_validation_failure_records_not_dispatched_zero_cost(self) -> None:
-        # openrouter pre-wire rejection reproduced with a GA-shaped payload
-        # defect: the canonical boolean choice reaches dialect translation
-        # only on alpha; here we emulate the same class of failure through
-        # an unnamed batch failing canonical validation inside the backend.
+        # local pre-wire rejection: canonical validation fails inside the
+        # backend before any request byte can be dispatched.
         transport = scripted_transport({(FIRST_URL, "model-first"): (200, GA_RESPONSE_BODY)})
         backend = build_priority_backend(TWO_PROVIDER_CHAIN, transport=transport, environ=ENV)
         bad_questions = (
@@ -1084,7 +1081,7 @@ class ContradictoryUsageTests(unittest.TestCase):
 
 def _minimal_chain_document() -> dict:
     return {
-        "schema_version": "quanthus.decision-providers.v1",
+        "schema_version": "quanthus.decision-providers.v2",
         "providers": [
             {
                 "id": "boundary-first",

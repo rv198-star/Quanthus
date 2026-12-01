@@ -2,7 +2,7 @@
 
 ## 结论
 
-已交付一个纯 Magpie、可离线验证的六通道/三模型适配包装。消费面按 Gemini > OpenAI/GPT Luna > Jev 组织；三方独立 API key 经 Magpie System One 转换后是主用通道，OpenCode Go 订阅三条通道是同一三模型的备用。普通 opencode-go chat 模型没有被冒充为 Decision API。默认历史链 `config/decision-providers.v1.json` / `v2.json` 与两份单 provider 配置未改变。
+已交付一个纯 Magpie、可离线验证的六通道/三模型适配包装。消费面按 Gemini > OpenAI/GPT Luna > Jev 组织；三方独立 API key 经 Magpie System One 转换后是主用通道，OpenCode Go 订阅三条通道是同一三模型的备用。普通 opencode-go chat 模型没有被冒充为 Decision API。2026-12-02 增补清理后，仓库内不再保留 OpenAI 直连、OpenRouter/SystemOne alpha、loopback proxy 或第二套 key env；历史 `config/decision-providers.v1.json` / `v2.json` 已删除，单模型配置也已改为纯 Magpie wire model。
 
 ## 已实现
 
@@ -31,24 +31,26 @@
 * `openai/gpt-6-luna`：OpenAI provider namespace 在 Magpie 中关闭，404；独立 key 的有效入口是裸 `gpt-6-luna` 经 System One 转换。
 * `chatgpt/gpt-6-luna`、`g-openai/gpt-6-luna`、`auto/gpt-6-luna`：普通会话模型，`/v1/decisions` 400，不能用于 Decision API。
 * 裸 `gemini-decision-1`：命名歧义/未登记；主用 Gemini 必须写 `gemini-decision/gemini-decision-1`，旧 canonical 可写 `google/gemini-decision-1`，备用写 `opencode-go/gemini-decision-1`。
-* OpenAI 直连 `api.openai.com`：历史配置兼容保留，但本次恢复链按 Owner 约束不走直连，也不依赖 CN02 proxy。
+* OpenAI 直连 `api.openai.com`：已从仓库配置、smoke 白名单和本地恢复链移除；理论上同一 GA schema 可替换 base_url 复用，但重新启用必须另走版本化配置、密钥部署和独立 smoke 评审。
 
 ## 验证
 
 * 定向测试：`tests/unit/test_decision_six_channels.py` + `test_decision_api.py` + `test_decision_providers.py` + `test_decision_smoke.py` + `test_decision_transport.py`，204 passed。
+* 2026-12-02 清理后定向测试：同一测试组在删除 alpha/proxy/直连残留后的合同集为 173 passed；数量下降来自退役通道专属合同删除，核心 GA、链、传输、usage、replay、六通道测试均保留。
 * ruff：变更文件 `ruff check` 与 `ruff format --check` 通过；整仓 `ruff check .` 候选与精确 base 均为 278 个既有错误，数量一致。
 * mypy：`PYTHONPATH=src .venv/bin/python -m mypy src/quanthus/decision_api`，6 个源文件无问题。
 * maintenance：任务基线 `scripts/maintenance_checks.py --base e9e46e138bff2322cf79a2123fdc9dd2368d5a12 --run` exit 0，无触发规则；`make check` 内嵌 maintenance 使用 merge-base `fe7da56be5309b1ee2bedb2ae7cfbc80b731368b`，同样 exit 0，无触发规则。
 * make check：修正提交后的干净工作树用主仓库 Python 3.10.16 运行完成，结果为 9078 passed / 819 failed / 41 skipped / 6 errors（4m57s），前置 maintenance、doctor、compile 已通过。失败主体是 macOS 无 `/proc`、平台依赖和既有 P10/P11 数据/发布测试。`pytest` lastfailed 缓存中 `tests/unit/test_decision*` 数量为 0；`test_p11_registered_release_boundary` 为 14 个失败/错误节点（8 failed + 6 errors），漂移清单指向 release manifest 仍钉在旧代码快照而本分支新增 Decision API src/config/tests 语义面。该 release 绑定状态不能由本适配器任务自行改写，需要 P11 release 绑定授权另行处理。
+* 2026-12-02 清理提交后的干净工作树 make check（主仓库 Python 3.10.16）：9047 passed / 819 failed / 41 skipped / 6 errors（4m56s），前置 maintenance、doctor、compile 已通过。通过数比上一轮少 31 是因为退役 alpha/proxy 合同测试被删除；失败与错误数不变。`pytest` lastfailed 缓存中 `tests/unit/test_decision*` 数量仍为 0；`test_p11_registered_release_boundary` 仍为同一组 14 个 release 快照漂移节点。
 * 第一次轻量 `.venv` 的 make check 在 pytest collection 阶段因缺 `pyarrow/duckdb` 报 148 个 import error；该结果只记录为本机环境依赖不完整，不作为代码失败。正式结果采用主仓库 Python 3.10.16。
 
 ## #759 恢复事实边界
 
 12-02 输入窗中单 Gemini、max_attempts=1 的链路会把确定性 400/404 直接终止；新链能解决的是“正确模型名 + 有界 failover + 可审计 attempts”。它不能追溯改写已发生窗口的资格。恢复前应把本报告中的 wire model/回传 model/fixture 证据交给 P11 Owner，由 Owner 按舆情预登记决定：历史 400/404 是否作废、能否补跑、是否允许跨模型替代以及何时切换运行配置。
 
-## 单 endpoint/key 收敛与后续清理项
+## 单 endpoint/key 收敛与清理结果
 
-本次六通道恢复链已经收敛为唯一本地连接形态：`https://gw.72live.com/v1/decisions` + `QUANTHUS_DECISION_KEY_MAGPIE`。本地不新增 OpenAI、Gemini、Jev 或 OpenCode Go 直连 key，也不新增 CN02 proxy 依赖；三把独立上游 key 与 OpenCode Go 订阅 key 只作为 Magpie/System One 内部计费身份存在。仍需后续密钥治理清理的遗产项包括：`config/decision-providers.v1.json` / `v2.json` 中的 `api.openai.com` 与 `openrouter.ai` 条目、`config/decision-providers-review-openai.v2.json` 的 OpenAI 直连加 loopback proxy、`QUANTHUS_DECISION_KEY_OPENAI/OPENROUTER` 运行环境、smoke 白名单中的 `api.openai.com`，以及 Gitea key 仓库中对应的直连 key 副本。删除或轮换这些凭据会影响既有消费链，必须由 P11 Owner 在切换运行配置后单独授权；本任务只固定清理目标，不执行销毁。
+本次六通道恢复链已经收敛为唯一本地连接形态：`https://gw.72live.com/v1/decisions` + `QUANTHUS_DECISION_KEY_MAGPIE`。本地不新增 OpenAI、Gemini、Jev 或 OpenCode Go 直连 key，也不新增 CN02 proxy 依赖；三把独立上游 key 与 OpenCode Go 订阅 key 只作为 Magpie/System One 内部计费身份存在。2026-12-02 增补清理已在仓库内完成：OpenRouter/SystemOne alpha dialect、loopback proxy、`proxy_url` provider 字段、OpenAI 直连白名单、`QUANTHUS_DECISION_KEY_OPENAI/OPENROUTER` 引用、旧 `decision-providers.v1/v2` 配置均从 src/config/scripts/tests 删除；`decision-providers-review-openai.v2.json` 已改成 Magpie `gpt-6-luna` 单模型配置，定向测试更新为 173 passed。Gitea key 仓库、节点 shell 环境或既有运行实例中的旧直连 key 副本不属于本工作树，仍需密钥治理侧删除或轮换；本仓库不再引用它们。
 
 ## 外部评审
 

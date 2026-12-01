@@ -28,15 +28,11 @@ from quanthus.decision_api import (
 )
 from quanthus.decision_api.backends import (
     DECISIONS_DIALECT_OPENAI_GA,
-    DECISIONS_DIALECT_OPENROUTER_ALPHA,
     HttpBackendConfig,
     OpenAIDecisionsBackend,
-    OpenRouterDecisionsBackend,
     TransportBudget,
     parse_openai_ga_response,
-    parse_openrouter_alpha_response,
     request_to_openai_ga,
-    request_to_openrouter_alpha,
 )
 
 
@@ -112,38 +108,6 @@ GA_RESPONSE_BODY = {
         "output_tokens": 0,
         "output_tokens_details": {"reasoning_tokens": 0},
         "total_tokens": 300,
-    },
-}
-
-OPENROUTER_RESPONSE_BODY = {
-    "id": "gen-dec-test",
-    "model": "typesafe/jev-1.14",
-    "provider": "TypeSafe",
-    "answers": {
-        "is_macro": {"type": "noul", "noul": 0.93, "confidence": 0.07},
-        "event_tier": {
-            "type": "choice",
-            "choice": "DOMESTIC_POLICY",
-            "probabilities": {
-                "GLOBAL_MACRO": 0.02,
-                "DOMESTIC_POLICY": 0.91,
-                "INDUSTRY_REGIME": 0.05,
-                "NOISE": 0.02,
-            },
-            "confidence": 0.91,
-        },
-        "magnitude": {
-            "type": "score",
-            "score": 1.3,
-            "probabilities": {"0": 0.1, "1": 0.5, "2": 0.4},
-            "confidence": 0.5,
-        },
-    },
-    "usage": {
-        "input_tokens": 300,
-        "output_tokens": 0,
-        "cost": 0.0001,
-        "input_tokens_details": {"cached_tokens": 0},
     },
 }
 
@@ -487,192 +451,6 @@ class GaAnswerBindingTests(unittest.TestCase):
         self.assertNotIsInstance(answer, PredicateAnswer)
 
 
-class OpenRouterDialectTests(unittest.TestCase):
-    def test_wire_shape_matches_alpha_schema(self) -> None:
-        payload = request_to_openrouter_alpha(sample_request())
-        self.assertIn("state", payload)
-        self.assertNotIn("input", payload)
-        questions = payload["questions"]
-        self.assertIsInstance(questions, dict)
-        self.assertEqual(
-            questions["is_macro"],
-            {"type": "noul", "instructions": "判断输入是否描述宏观级政策事件。"},
-        )
-        self.assertEqual(
-            questions["event_tier"]["criteria"]["GLOBAL_MACRO"],
-            "全球宏观系统性事件",
-        )
-        self.assertEqual(
-            questions["magnitude"]["criteria"],
-            ["无实质影响", "中等行业影响", "重大结构性冲击"],
-        )
-
-    def test_unnamed_question_rejected(self) -> None:
-        request = sample_request(questions=(PredicateQuestion(instructions="x"),))
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_OPENROUTER_REQUIRES_NAME"):
-            request_to_openrouter_alpha(request)
-
-    def test_boolean_choice_rejected(self) -> None:
-        request = sample_request(
-            questions=(
-                ChoiceQuestion(
-                    instructions="x",
-                    name="q",
-                    choices=(ChoiceOption(True), ChoiceOption(False)),
-                ),
-            )
-        )
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_OPENROUTER_BOOL_CHOICE"):
-            request_to_openrouter_alpha(request)
-
-    def test_message_array_input_flattened(self) -> None:
-        request = sample_request(
-            input=(
-                {"role": "user", "content": "第一段。"},
-                {"role": "user", "content": [{"type": "input_text", "text": "第二段。"}]},
-            )
-        )
-        payload = request_to_openrouter_alpha(request)
-        self.assertEqual(payload["state"], ["第一段。", "第二段。"])
-
-    def test_non_user_role_fails_closed_on_alpha(self) -> None:
-        request = sample_request(input=({"role": "assistant", "content": "x"},))
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_OPENROUTER_ROLE_SUBSET"):
-            request_to_openrouter_alpha(request)
-
-    def test_image_detail_tier_fails_closed_on_alpha(self) -> None:
-        request = sample_request(
-            input=(
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "input_image",
-                            "image_url": "data:image/png;base64,QUJD",
-                            "detail": "high",
-                        }
-                    ],
-                },
-            )
-        )
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_OPENROUTER_IMAGE_DETAIL"):
-            request_to_openrouter_alpha(request)
-
-    def test_image_part_translated_to_alpha_image_url(self) -> None:
-        request = sample_request(
-            input=(
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "input_text", "text": "看图。"},
-                        {"type": "input_image", "image_url": "data:image/png;base64,QUJD"},
-                    ],
-                },
-            )
-        )
-        payload = request_to_openrouter_alpha(request)
-        self.assertEqual(
-            payload["state"],
-            ["看图。", {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}],
-        )
-
-    def test_input_json_part_fails_closed_on_alpha(self) -> None:
-        request = sample_request(
-            input=(
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "input_json", "data": {"metrics": {"x": 1}}},
-                    ],
-                },
-            )
-        )
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_OPENROUTER_INPUT_PART_TYPE"):
-            request_to_openrouter_alpha(request)
-
-    def test_parse_full_response_restores_labels_and_order(self) -> None:
-        response = parse_openrouter_alpha_response(OPENROUTER_RESPONSE_BODY, sample_request())
-        self.assertEqual(len(response.answers), 3)
-        predicate, choice, score = response.answers
-        self.assertIsInstance(predicate, PredicateAnswer)
-        self.assertAlmostEqual(predicate.probability, 0.93)
-        self.assertEqual(choice.choice, "DOMESTIC_POLICY")
-        self.assertIsInstance(score, ScoreAnswer)
-        self.assertAlmostEqual(score.score, 1.3)
-        by_index = {idx: (label, prob) for label, idx, prob in score.probabilities}
-        self.assertEqual(by_index[1], ("moderate", 0.5))
-        self.assertAlmostEqual(response.usage.cost, 0.0001)
-
-    def test_missing_answer_degrades_to_refusal(self) -> None:
-        body = copy.deepcopy(OPENROUTER_RESPONSE_BODY)
-        del body["answers"]["magnitude"]
-        response = parse_openrouter_alpha_response(body, sample_request())
-        self.assertIsInstance(response.answers[2], DecisionRefusal)
-        self.assertIsInstance(response.answers[0], PredicateAnswer)
-
-    def test_alpha_wire_order_normalized_to_declared_order(self) -> None:
-        body = copy.deepcopy(OPENROUTER_RESPONSE_BODY)
-        body["answers"]["event_tier"]["probabilities"] = {
-            "NOISE": 0.02,
-            "INDUSTRY_REGIME": 0.05,
-            "DOMESTIC_POLICY": 0.91,
-            "GLOBAL_MACRO": 0.02,
-        }
-        body["answers"]["magnitude"]["probabilities"] = {"2": 0.4, "1": 0.5, "0": 0.1}
-        response = parse_openrouter_alpha_response(body, sample_request())
-        choice = response.answers[1]
-        score = response.answers[2]
-        self.assertIsInstance(choice, ChoiceAnswer)
-        self.assertIsInstance(score, ScoreAnswer)
-        self.assertEqual(
-            [value for value, _ in choice.probabilities],
-            ["GLOBAL_MACRO", "DOMESTIC_POLICY", "INDUSTRY_REGIME", "NOISE"],
-        )
-        self.assertEqual([index for _, index, _ in score.probabilities], [0, 1, 2])
-
-    def test_alpha_undeclared_choice_rejected(self) -> None:
-        body = copy.deepcopy(OPENROUTER_RESPONSE_BODY)
-        body["answers"]["event_tier"]["choice"] = "outside"
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_CHOICE_UNDECLARED"):
-            parse_openrouter_alpha_response(body, sample_request())
-
-    def test_alpha_score_padded_index_rejected(self) -> None:
-        body = copy.deepcopy(OPENROUTER_RESPONSE_BODY)
-        probs = body["answers"]["magnitude"]["probabilities"]
-        probs["00"] = probs.pop("0")
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_SCORE_INDEX_PADDING"):
-            parse_openrouter_alpha_response(body, sample_request())
-
-    def test_alpha_score_out_of_range_index_rejected(self) -> None:
-        body = copy.deepcopy(OPENROUTER_RESPONSE_BODY)
-        probs = body["answers"]["magnitude"]["probabilities"]
-        probs["9"] = probs.pop("0")
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_SCORE_INDEX_RANGE"):
-            parse_openrouter_alpha_response(body, sample_request())
-
-    def test_alpha_score_incomplete_distribution_rejected(self) -> None:
-        body = copy.deepcopy(OPENROUTER_RESPONSE_BODY)
-        del body["answers"]["magnitude"]["probabilities"]["0"]
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_SCORE_PROBABILITY_INCOMPLETE"):
-            parse_openrouter_alpha_response(body, sample_request())
-
-    def test_alpha_choice_incomplete_distribution_rejected(self) -> None:
-        body = copy.deepcopy(OPENROUTER_RESPONSE_BODY)
-        del body["answers"]["event_tier"]["probabilities"]["NOISE"]
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_CHOICE_PROBABILITY_INCOMPLETE"):
-            parse_openrouter_alpha_response(body, sample_request())
-
-    def test_alpha_primitive_mismatch_rejected(self) -> None:
-        body = copy.deepcopy(OPENROUTER_RESPONSE_BODY)
-        body["answers"]["is_macro"] = {
-            "type": "score",
-            "score": 1.0,
-            "confidence": 0.5,
-        }
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION_ALPHA_ANSWER_TYPE"):
-            parse_openrouter_alpha_response(body, sample_request())
-
-
 class MalformedNumericTests(unittest.TestCase):
     """Malformed wire numerics are typed schema errors, never bare escapes.
 
@@ -735,13 +513,6 @@ class MalformedNumericTests(unittest.TestCase):
         with self.assertRaisesRegex(DecisionSchemaError, "DECISION_USAGE_FIELD"):
             parse_openai_ga_response(body, sample_request())
 
-    def test_alpha_numeric_malformation_rejected_too(self) -> None:
-        body = copy.deepcopy(OPENROUTER_RESPONSE_BODY)
-        score_answer = body["answers"]["magnitude"]
-        score_answer["score"] = 10**400
-        with self.assertRaisesRegex(DecisionSchemaError, "DECISION"):
-            parse_openrouter_alpha_response(body, sample_request())
-
 
 class BackendTransportTests(unittest.TestCase):
     def test_openai_backend_end_to_end_with_spy_transport(self) -> None:
@@ -760,18 +531,6 @@ class BackendTransportTests(unittest.TestCase):
         self.assertEqual(call["headers"]["Authorization"], "Bearer test-key")
         self.assertEqual(call["headers"]["Content-Type"], "application/json")
         self.assertIn("questions", call["payload"])
-
-    def test_openrouter_backend_end_to_end_with_spy_transport(self) -> None:
-        transport = spy_transport(200, OPENROUTER_RESPONSE_BODY)
-        backend = OpenRouterDecisionsBackend(
-            HttpBackendConfig(url="https://openrouter.ai/api/alpha/decisions", api_key="test-key"),
-            transport=transport,
-        )
-        response = backend.decide(sample_request())
-        self.assertIsInstance(response.answers[0], PredicateAnswer)
-        call = transport.calls[0]  # type: ignore[attr-defined]
-        self.assertIn("state", call["payload"])
-        self.assertNotIn("input", call["payload"])
 
     def test_http_error_preserves_status_whatever_the_body(self) -> None:
         for raw_body in (
@@ -1042,8 +801,8 @@ class ReplayRecordingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "decision-replay.json"
             RecordingBackend(live, fixture, DECISIONS_DIALECT_OPENAI_GA).decide(sample_request())
-            with self.assertRaisesRegex(DecisionSchemaError, "DECISION_REPLAY_DIALECT_MISMATCH"):
-                ReplayBackend(fixture, DECISIONS_DIALECT_OPENROUTER_ALPHA)
+            with self.assertRaisesRegex(DecisionSchemaError, "DECISION_DIALECT_UNKNOWN"):
+                ReplayBackend(fixture, "legacy-alpha")
 
     def test_recording_rejects_mismatched_declared_dialect(self) -> None:
         transport = spy_transport(200, GA_RESPONSE_BODY)
@@ -1053,8 +812,8 @@ class ReplayRecordingTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "decision-replay.json"
-            with self.assertRaisesRegex(DecisionSchemaError, "DECISION_RECORD_DIALECT_MISMATCH"):
-                RecordingBackend(live, fixture, DECISIONS_DIALECT_OPENROUTER_ALPHA)
+            with self.assertRaisesRegex(DecisionSchemaError, "DECISION_DIALECT_UNKNOWN"):
+                RecordingBackend(live, fixture, "legacy-alpha")
 
     def test_recording_rejects_foreign_dialect_existing_fixture(self) -> None:
         transport = spy_transport(200, GA_RESPONSE_BODY)
@@ -1068,7 +827,7 @@ class ReplayRecordingTests(unittest.TestCase):
             # tamper the sealed dialect label and confirm re-opening fails closed
             payload = json.loads(fixture.read_text())
             for entry in payload["responses"].values():
-                entry["dialect"] = DECISIONS_DIALECT_OPENROUTER_ALPHA
+                entry["dialect"] = "legacy-alpha"
             fixture.write_text(json.dumps(payload))
             with self.assertRaisesRegex(
                 DecisionSchemaError, "DECISION_RECORD_FIXTURE_DIALECT_MISMATCH"

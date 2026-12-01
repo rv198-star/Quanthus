@@ -31,10 +31,8 @@ from typing import Any
 
 from quanthus.decision_api.backends import (
     DECISIONS_DIALECT_OPENAI_GA,
-    DECISIONS_DIALECT_OPENROUTER_ALPHA,
     DecisionBackend,
     parse_openai_ga_response,
-    parse_openrouter_alpha_response,
 )
 from quanthus.decision_api.types import (
     DecisionRequest,
@@ -45,7 +43,7 @@ from quanthus.decision_api.types import (
 
 REPLAY_SCHEMA_VERSION = "quanthus.decision-api-replay.v1"
 
-_KNOWN_DIALECTS = frozenset({DECISIONS_DIALECT_OPENAI_GA, DECISIONS_DIALECT_OPENROUTER_ALPHA})
+_KNOWN_DIALECTS = frozenset({DECISIONS_DIALECT_OPENAI_GA})
 
 
 def load_replay_fixture(path: Path) -> dict[str, Any]:
@@ -76,8 +74,6 @@ def _parse_for_dialect(
 ) -> DecisionResponse:
     if dialect == DECISIONS_DIALECT_OPENAI_GA:
         return parse_openai_ga_response(body, request)
-    if dialect == DECISIONS_DIALECT_OPENROUTER_ALPHA:
-        return parse_openrouter_alpha_response(body, request)
     raise DecisionSchemaError(f"DECISION_DIALECT_UNKNOWN: {dialect}")
 
 

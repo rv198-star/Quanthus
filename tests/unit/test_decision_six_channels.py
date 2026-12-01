@@ -37,7 +37,6 @@ CHAIN_PATH = Path("config/decision-providers-three-model.v2.json")
 
 ENV = {
     "QUANTHUS_DECISION_KEY_MAGPIE": "magpie-test-key",
-    "QUANTHUS_DECISION_KEY_OPENAI": "openai-test-key",
 }
 
 HOSTS = {

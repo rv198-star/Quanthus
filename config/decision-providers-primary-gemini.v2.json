@@ -3,14 +3,14 @@
   "max_attempts": 1,
   "providers": [
     {
-      "id": "gw72-gemini-decision-1",
+      "id": "gemini-decision-gemini-decision-1",
       "type": "openai-ga",
       "base_url": "https://gw.72live.com",
       "endpoint_path": "/v1/decisions",
-      "model": "google/gemini-decision-1",
+      "model": "gemini-decision/gemini-decision-1",
       "api_key_env": "QUANTHUS_DECISION_KEY_MAGPIE",
       "enabled": true,
-      "timeout_seconds": 15.0,
+      "timeout_seconds": 30.0,
       "input_price_usd_per_mtok": 0.0,
       "output_price_usd_per_mtok": 0.0
     }

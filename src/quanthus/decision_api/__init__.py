@@ -1,15 +1,11 @@
 """Unified System One decision-model adapter for Quanthus (issue #755).
 
 Consumers program against one canonical schema -- the OpenAI Decisions API
-GA dialect -- and the adapter translates it onto whatever backend is
-reachable:
+GA dialect.  The adapter does not expose alternate vendor dialects:
 
 * OpenAIDecisionsBackend serves gateways implementing the GA dialect
   natively (verified live against google/gemini-decision-1 on gw.72live.com
   on 2026-11-27).
-* OpenRouterDecisionsBackend translates to and from the OpenRouter alpha
-  dialect (state field, question dictionaries, noul, criteria) used by
-  typesafe/jev-* models on OpenRouter.
 * ReplayBackend answers from sealed fixtures so offline replay, contract
   tests and regression harnesses perform zero network calls at zero cost;
   RecordingBackend produces those fixtures during authorized probes.
@@ -26,11 +22,9 @@ Hard rules honoured by this package:
 
 from quanthus.decision_api.backends import (
     DECISIONS_DIALECT_OPENAI_GA,
-    DECISIONS_DIALECT_OPENROUTER_ALPHA,
     DecisionBackend,
     HttpBackendConfig,
     OpenAIDecisionsBackend,
-    OpenRouterDecisionsBackend,
     TransportBudget,
     UrllibJsonTransport,
 )
@@ -42,7 +36,7 @@ from quanthus.decision_api.channel_registry import (
     parse_channel_registry,
 )
 from quanthus.decision_api.providers import (
-    PROVIDERS_SCHEMA_VERSION,
+    PROVIDERS_SCHEMA_VERSION_V2,
     DecisionProviderExhaustedError,
     DecisionProviderSpec,
     PriorityBackend,
@@ -91,8 +85,7 @@ __all__ = [
     "ChoiceOption",
     "ChoiceQuestion",
     "DECISIONS_DIALECT_OPENAI_GA",
-    "DECISIONS_DIALECT_OPENROUTER_ALPHA",
-    "PROVIDERS_SCHEMA_VERSION",
+    "PROVIDERS_SCHEMA_VERSION_V2",
     "DecisionAnswer",
     "DecisionBackend",
     "DecisionChannelRecord",
@@ -112,7 +105,6 @@ __all__ = [
     "DecisionTransportError",
     "HttpBackendConfig",
     "OpenAIDecisionsBackend",
-    "OpenRouterDecisionsBackend",
     "PredicateAnswer",
     "PredicateQuestion",
     "PriorityBackend",

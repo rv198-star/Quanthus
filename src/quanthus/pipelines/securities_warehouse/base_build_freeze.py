@@ -36,6 +36,7 @@ EVIDENCE_PURPOSES = {
     "daily_source_evidence",
     "historical_quality",
     "historical_input",
+    "historical_supplement_input",
 }
 
 

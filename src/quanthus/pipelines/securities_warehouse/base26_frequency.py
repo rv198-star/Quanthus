@@ -1896,6 +1896,23 @@ def materialize_dwd_lane(
         # The pinned Hist-1D v2 input is daily-only.  A 5m lane consumes no
         # hist bars - the evidence bytes are frozen once and stay archive/1d
         # classified - while its reference tables are the same merged closure.
+    quark_entries = [
+        entry for entry in selection.get("evidence", [])
+        if entry.get("purpose") == "historical_supplement_input"
+    ]
+    if quark_entries:
+        # One-time exact-gap fill: additive lane bar members backed by per-key
+        # PASS_EXACT admission verdicts. Independent of the Hist lineage seam;
+        # applies to both lanes because the supplement carries 1d and 5m members.
+        from .base26_formal_inputs import inject_quark_supplement_composition
+
+        plan = inject_quark_supplement_composition(
+            plan,
+            inputs=inputs,
+            binding=binding,
+            frequency=frequency,
+            budget=budget,
+        )
     projection_root = budget.destination(output.parent / (output.name + "-lane_projection-inputs"))
     lane_plan = lane_project_composition(
         predecessor=predecessor,

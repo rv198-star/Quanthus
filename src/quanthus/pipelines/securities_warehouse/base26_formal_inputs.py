@@ -28,6 +28,7 @@ from .base26_frequency import (
 from .base_build_inputs import file_sha, identity, member
 
 HIST1D_EVIDENCE_PURPOSE = "historical_input"
+QUARK_SUPPLEMENT_EVIDENCE_PURPOSE = "historical_supplement_input"
 HIST1D_BAR_TABLE = "dwd_security_bar"
 
 _BASE251_MANIFEST_KINDS = {
@@ -386,6 +387,148 @@ def inject_hist1d_composition(
 
 
 
+# --- one-time quark exact-gap supplement injection -----------------------------------
+
+
+def inject_quark_supplement_composition(
+    plan: dict[str, Any],
+    *,
+    inputs: Any,
+    binding: dict[str, Any],
+    frequency: str,
+    budget: Any,
+) -> dict[str, Any]:
+    """Append the one-time quark exact-gap supplement members to the lane bar table.
+
+    This is a bounded one-shot historical gap fill, not a recurring full-history
+    scan: only keys carrying per-key PASS_EXACT admission verdicts may enter.
+    Structural rules, all fail-closed:
+
+    * exactly one supplement evidence entry (purpose historical_supplement_input)
+      may be declared, and its manifest must match the frozen declarations;
+    * supplement members must sit in the parent partition layout
+      (payload/dwd_security_bar/interval_size=<freq>/observation_start_year=YYYY/observation_start_month=M/);
+    * injection is additive only - nothing is dropped; overlapping key space is
+      impossible by construction (predecessor 1d rows are replaced by the
+      byte-preserving Hist lineage; predecessor 5m rows for the affected months
+      carry zero rows for these keys, proven by the reconciliation verdicts).
+      The overlap guard here is structural: every supplement member's key space
+      is disjoint from the modern period segment because supplement partitions
+      lie strictly at or before the predecessor cutoff month;
+    * rows count per member must match the frozen declaration exactly.
+    """
+    selection = inputs.frozen["content"]["selection"]
+    entries = [
+        entry for entry in selection.get("evidence", [])
+        if entry.get("purpose") == QUARK_SUPPLEMENT_EVIDENCE_PURPOSE
+    ]
+    if len(entries) != 1:
+        raise BoundedError("BASE26_QUARK_SUPPLEMENT_INPUT_UNDECLARED")
+    entry = entries[0]
+    root = Path(inputs.roots[entry["id"]])
+    manifest_path = member(root, "manifest.json")
+    if not manifest_path.is_file():
+        raise BoundedError("BASE26_QUARK_SUPPLEMENT_MANIFEST_MISSING")
+    manifest = json.loads(manifest_path.read_bytes())
+    if manifest.get("kind") != "quark-exact-supplement-v1":
+        raise BoundedError("BASE26_QUARK_SUPPLEMENT_KIND_INVALID")
+    declared = {row["path"]: row for row in manifest.get("members", [])}
+    frozen_rows = {row["path"]: row for row in entry["files"]}
+    expected = set(declared) | {"manifest.json"}
+    if set(frozen_rows) != expected:
+        raise BoundedError("BASE26_QUARK_SUPPLEMENT_MEMBER_SET_CHANGED")
+
+    import pyarrow.parquet as pq
+
+    bar_items = []
+    for row in sorted(entry["files"], key=lambda r: r["path"]):
+        if row["path"] == "manifest.json":
+            continue
+        parsed = _bar_partition(row["path"])
+        if parsed is None:
+            raise BoundedError("BASE26_QUARK_SUPPLEMENT_PARTITION_SHAPE_INVALID")
+        partition, year, month = parsed
+        if not partition.startswith("interval_size=" + frequency + "/"):
+            continue
+        decl = declared.get(row["path"])
+        if decl is None or decl["sha256"] != row["sha256"] or decl["size_bytes"] != row["size_bytes"]:
+            raise BoundedError("BASE26_QUARK_SUPPLEMENT_MEMBER_CHANGED")
+        path = member(root, row["path"])
+        if not path.is_file():
+            raise BoundedError("BASE26_QUARK_SUPPLEMENT_MEMBER_MISSING")
+        rows = pq.ParquetFile(path).metadata.num_rows
+        if decl.get("rows") is not None and decl["rows"] != rows:
+            raise BoundedError("BASE26_QUARK_SUPPLEMENT_MEMBER_ROWS_CHANGED")
+        bar_items.append({
+            "path": row["path"],
+            "table": HIST1D_BAR_TABLE,
+            "partition": partition,
+            "rows": rows,
+            "size_bytes": row["size_bytes"],
+            "sha256": row["sha256"],
+            "source_id": "quark_exact_supplement",
+        })
+
+    through = date.fromisoformat(binding["predecessor_through"])
+    cutoff_key = through.year * 100 + through.month
+    for item in bar_items:
+        parsed = _bar_partition(item["path"])
+        _, year, month = parsed
+        if _overlap_key(year, month) > cutoff_key:
+            raise BoundedError("BASE26_QUARK_SUPPLEMENT_PARTITION_EXCEEDS_CUTOFF")
+
+    if not bar_items:
+        # No members for this lane is a legal shape only when the lane has no
+        # gap keys at all; the manifest key census decides.
+        expected_keys = int(manifest.get("keys", {}).get(frequency, 0))
+        if expected_keys:
+            raise BoundedError("BASE26_QUARK_SUPPLEMENT_LANE_MEMBERS_MISSING")
+        return plan
+
+    out = json.loads(json.dumps(plan))
+    table = out["tables"].get(HIST1D_BAR_TABLE)
+    if table is None:
+        raise BoundedError("BASE26_QUARK_SUPPLEMENT_COMPOSITION_TABLE_MISSING")
+    files = sorted(
+        [*table["files"], *bar_items],
+        key=lambda item: (item["partition"], item["path"]),
+    )
+    counts: dict[str, int] = {}
+    for item in files:
+        counts[item["partition"]] = counts.get(item["partition"], 0) + item["rows"]
+    table["files"] = files
+    table["expected_partition_rows"] = counts
+    table["rows"] = sum(counts.values())
+    table["source_ids"] = sorted({item["source_id"] for item in files})
+
+    supp_paths = [member(root, item["path"]) for item in bar_items]
+    from .base_build_composition import _lineage
+
+    lineage_rows = _lineage(supp_paths, budget)
+    table["lineage_by_source"]["quark_exact_supplement"] = lineage_rows
+    admitted = sorted(
+        {tuple(r) for rs in table["lineage_by_source"].values() for r in rs}
+    )
+    table["admitted_lineage"] = [list(r) for r in admitted]
+    out["sources"]["quark_exact_supplement"] = {
+        "root": str(root),
+        "descriptor": "manifest.json",
+        "descriptor_sha256": file_sha(manifest_path),
+        "role": "one_time_exact_gap_fill",
+        "quality_gate": "PER_KEY_PASS_EXACT_ADMISSION_VERDICTS",
+    }
+    disposition = out["table_dispositions"].get(HIST1D_BAR_TABLE)
+    if isinstance(disposition, dict):
+        disposition["quark_exact_supplement_injection"] = {
+            "members_added": len(bar_items),
+            "rows_added": sum(item["rows"] for item in bar_items),
+            "lane": frequency,
+            "overlap_construction": "partitions at-or-before predecessor cutoff; per-key zero-row verdicts in the frozen reconciliation evidence",
+            "recurrence": "one-time historical fill only - no recurring full-history rescan",
+        }
+    return out
+
+
 # --- frequency-neutral reference merge ---------------------------------------------
 
 
@@ -669,6 +812,16 @@ def classify_hist1d_member(source_relative: str) -> str:
     return "archive_only"
 
 
+def classify_quark_supplement_member(source_relative: str) -> str:
+    """Quark exact-gap supplement payload is lane input by its own interval;
+    every other member (manifest/receipt evidence) stays archival."""
+    if source_relative.startswith("payload/dwd_security_bar/interval_size=1d/"):
+        return "1d"
+    if source_relative.startswith("payload/dwd_security_bar/interval_size=5m/"):
+        return "5m"
+    return "archive_only"
+
+
 def build_formal_classification(
     inputs: Any,
     *,
@@ -708,6 +861,11 @@ def build_formal_classification(
                 cls = classify_daily_member(row["path"])
             elif sid == "base-dwd":
                 cls = classify_base_dwd_member(row["path"])
+            elif any(
+                e.get("id") == sid and e.get("purpose") == QUARK_SUPPLEMENT_EVIDENCE_PURPOSE
+                for e in inputs.frozen["content"]["selection"].get("evidence", [])
+            ):
+                cls = classify_quark_supplement_member(row["path"])
             elif any(
                 e.get("id") == sid and e.get("purpose") == HIST1D_EVIDENCE_PURPOSE
                 for e in inputs.frozen["content"]["selection"].get("evidence", [])

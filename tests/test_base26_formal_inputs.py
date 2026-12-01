@@ -422,6 +422,151 @@ def test_build_formal_classification_total_coverage():
     assert document["o5_source_identity"]
 
 
+# --- quark exact-supplement injection ------------------------------------------------
+
+
+def _write_supp_bar(root: Path, relative: str, *, interval: str, rows: int) -> dict:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    table = pa.table({
+        "interval_size": pa.array([interval] * rows, type=pa.string()),
+        "open": pa.array([1] * rows, type=pa.decimal128(38, 10)),
+    })
+    pq.write_table(table, target)
+    return {
+        "path": relative,
+        "sha256": file_sha(target),
+        "size_bytes": target.stat().st_size,
+        "rows": rows,
+    }
+
+
+def _supplement_fixture(tmp_path: Path, *, interval: str = "1d", rows: int = 3):
+    root = tmp_path / "supp"
+    root.mkdir()
+    rel = ("payload/dwd_security_bar/interval_size=" + interval
+           + "/observation_start_year=2026/observation_start_month=8/part-quark.parquet")
+    member_row = _write_supp_bar(root, rel, interval=interval, rows=rows)
+    manifest = {
+        "kind": "quark-exact-supplement-v1",
+        "keys": {"1d": rows, "5m": 0},
+        "members": [member_row],
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    files = [member_row, {
+        "path": "manifest.json",
+        "sha256": file_sha(root / "manifest.json"),
+        "size_bytes": (root / "manifest.json").stat().st_size,
+    }]
+    return root, files
+
+
+def test_inject_quark_supplement_appends_members(tmp_path, monkeypatch):
+    pytest.importorskip("pyarrow")
+    from quanthus.pipelines.securities_warehouse.base26_formal_inputs import (
+        inject_quark_supplement_composition,
+    )
+
+    monkeypatch.setattr(
+        "quanthus.pipelines.securities_warehouse.base_build_composition._lineage",
+        lambda paths, budget: [["quark_exact_supplement_v1", "quark-merge-cecb8b2f", "sha256:test"]],
+    )
+    root, files = _supplement_fixture(tmp_path)
+
+    class Inputs:
+        pass
+
+    inputs = Inputs()
+    inputs.frozen = {"content": {"selection": {"evidence": [
+        {"id": "quark-supp", "purpose": "historical_supplement_input",
+         "parent_manifests": [SHA0], "files": files},
+    ]}}}
+    inputs.roots = {"quark-supp": str(root)}
+    plan = _plan_fixture()
+    before_rows = plan["tables"]["dwd_security_bar"]["rows"]
+    binding = {"predecessor_manifest_sha256": "sha256:" + "8" * 64, "predecessor_through": "2026-10-31"}
+    out = inject_quark_supplement_composition(
+        plan, inputs=inputs, binding=binding, frequency="1d", budget=None,
+    )
+    table = out["tables"]["dwd_security_bar"]
+    assert table["rows"] == before_rows + 3
+    assert "quark_exact_supplement" in table["source_ids"]
+    assert out["sources"]["quark_exact_supplement"]["role"] == "one_time_exact_gap_fill"
+
+
+def test_inject_quark_supplement_rejects_foreign_manifest(tmp_path):
+    pytest.importorskip("pyarrow")
+    from quanthus.pipelines.securities_warehouse.base26_formal_inputs import (
+        inject_quark_supplement_composition,
+    )
+
+    root, files = _supplement_fixture(tmp_path)
+    (root / "manifest.json").write_text(json.dumps({"kind": "something-else", "members": []}))
+
+    class Inputs:
+        pass
+
+    inputs = Inputs()
+    inputs.frozen = {"content": {"selection": {"evidence": [
+        {"id": "quark-supp", "purpose": "historical_supplement_input",
+         "parent_manifests": [SHA0], "files": files},
+    ]}}}
+    inputs.roots = {"quark-supp": str(root)}
+    binding = {"predecessor_manifest_sha256": "sha256:" + "8" * 64, "predecessor_through": "2026-10-31"}
+    with pytest.raises(BoundedError, match="BASE26_QUARK_SUPPLEMENT_KIND_INVALID"):
+        inject_quark_supplement_composition(
+            _plan_fixture(), inputs=inputs, binding=binding, frequency="1d", budget=None,
+        )
+
+
+def test_inject_quark_supplement_rejects_member_over_cutoff(tmp_path):
+    pytest.importorskip("pyarrow")
+    from quanthus.pipelines.securities_warehouse.base26_formal_inputs import (
+        inject_quark_supplement_composition,
+    )
+
+    root = tmp_path / "supp"
+    root.mkdir()
+    rel = ("payload/dwd_security_bar/interval_size=1d"
+           + "/observation_start_year=2026/observation_start_month=11/part-quark.parquet")
+    member_row = _write_supp_bar(root, rel, interval="1d", rows=2)
+    manifest = {"kind": "quark-exact-supplement-v1", "keys": {"1d": 2}, "members": [member_row]}
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    files = [member_row, {
+        "path": "manifest.json",
+        "sha256": file_sha(root / "manifest.json"),
+        "size_bytes": (root / "manifest.json").stat().st_size,
+    }]
+
+    class Inputs:
+        pass
+
+    inputs = Inputs()
+    inputs.frozen = {"content": {"selection": {"evidence": [
+        {"id": "quark-supp", "purpose": "historical_supplement_input",
+         "parent_manifests": [SHA0], "files": files},
+    ]}}}
+    inputs.roots = {"quark-supp": str(root)}
+    binding = {"predecessor_manifest_sha256": "sha256:" + "8" * 64, "predecessor_through": "2026-10-31"}
+    with pytest.raises(BoundedError, match="BASE26_QUARK_SUPPLEMENT_PARTITION_EXCEEDS_CUTOFF"):
+        inject_quark_supplement_composition(
+            _plan_fixture(), inputs=inputs, binding=binding, frequency="1d", budget=None,
+        )
+
+
+def test_classify_quark_supplement_members():
+    from quanthus.pipelines.securities_warehouse.base26_formal_inputs import (
+        classify_quark_supplement_member,
+    )
+
+    assert classify_quark_supplement_member("payload/dwd_security_bar/interval_size=1d/x/part.parquet") == "1d"
+    assert classify_quark_supplement_member("payload/dwd_security_bar/interval_size=5m/x/part.parquet") == "5m"
+    assert classify_quark_supplement_member("manifest.json") == "archive_only"
+
+
 def test_build_formal_classification_fails_on_uncovered_member():
     class Inputs:
         pass

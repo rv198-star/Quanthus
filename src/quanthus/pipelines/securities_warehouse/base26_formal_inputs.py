@@ -219,7 +219,7 @@ def attach_hist1d_to_selection(
 # --- lane composition injection ---------------------------------------------------
 
 _BAR_PARTITION_RE = re.compile(
-    r"^payload/dwd_security_bar/interval_size=1d/observation_start_year=(\d{4})/observation_start_month=(\d{1,2})/[^/]+\.parquet$"
+    r"^payload/dwd_security_bar/interval_size=(1d|5m)/observation_start_year=(\d{4})/observation_start_month=(\d{1,2})/[^/]+\.parquet$"
 )
 
 
@@ -227,12 +227,12 @@ def _bar_partition(path: str) -> tuple[str, int, int] | None:
     match = _BAR_PARTITION_RE.match(path)
     if match is None:
         return None
-    year, month = int(match.group(1)), int(match.group(2))
+    frequency, year, month = match.group(1), int(match.group(2)), int(match.group(3))
     # Preserve the source partition spelling exactly: partition keys are
     # byte-level coordinates, never reconstructed integers.  Zero padding is
     # whatever the upstream materialization declared.
     return (
-        "interval_size=1d/observation_start_year=" + match.group(1) + "/observation_start_month=" + match.group(2),
+        "interval_size=" + frequency + "/observation_start_year=" + match.group(2) + "/observation_start_month=" + match.group(3),
         year,
         month,
     )

@@ -533,6 +533,61 @@ def test_inject_quark_supplement_appends_members(tmp_path, monkeypatch):
     assert out["sources"]["quark_exact_supplement"]["role"] == "one_time_exact_gap_fill"
 
 
+def test_inject_quark_supplement_dual_frequency_closure_filters_by_lane(tmp_path, monkeypatch):
+    """Production R4 shape: one frozen supplement evidence carries both 1d and
+    5m members.  The 1d lane must skip 5m members by frequency; it must not
+    reject them as malformed partition shapes."""
+    pytest.importorskip("pyarrow")
+    from quanthus.pipelines.securities_warehouse.base26_formal_inputs import (
+        inject_quark_supplement_composition,
+    )
+
+    monkeypatch.setattr(
+        "quanthus.pipelines.securities_warehouse.base_build_composition._lineage",
+        lambda paths, budget: [["quark_exact_supplement_v1", "quark-merge-cecb8b2f", "sha256:test"]],
+    )
+    root = tmp_path / "supp"
+    root.mkdir()
+    rows = []
+    for interval in ("1d", "5m"):
+        rel = ("payload/dwd_security_bar/interval_size=" + interval
+               + "/observation_start_year=2026/observation_start_month=8/part-quark.parquet")
+        rows.append(_write_supp_bar(root, rel, interval=interval, rows=2))
+    manifest = {"kind": "quark-exact-supplement-v1", "keys": {"1d": 2, "5m": 2}, "members": rows}
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    files = [*rows, {
+        "path": "manifest.json",
+        "sha256": file_sha(root / "manifest.json"),
+        "size_bytes": (root / "manifest.json").stat().st_size,
+    }]
+
+    class Inputs:
+        pass
+
+    inputs = Inputs()
+    inputs.frozen = {"content": {"selection": {"evidence": [
+        {"id": "quark-supp", "purpose": "historical_supplement_input",
+         "parent_manifests": [SHA0], "files": files},
+    ]}}}
+    inputs.roots = {"quark-supp": str(root)}
+    binding = {"predecessor_manifest_sha256": "sha256:" + "8" * 64, "predecessor_through": "2026-10-31"}
+    out = inject_quark_supplement_composition(
+        _plan_fixture(), inputs=inputs, binding=binding, frequency="1d", budget=None,
+    )
+    files_out = out["tables"]["dwd_security_bar"]["files"]
+    added = [f for f in files_out if f.get("source_id") == "quark_exact_supplement"]
+    assert len(added) == 1
+    assert added[0]["partition"].startswith("interval_size=1d/")
+
+
+def test_bar_partition_rejects_unknown_frequency_shape():
+    from quanthus.pipelines.securities_warehouse.base26_formal_inputs import _bar_partition
+
+    assert _bar_partition("payload/dwd_security_bar/interval_size=1m/observation_start_year=2026/observation_start_month=8/part.parquet") is None
+    assert _bar_partition("payload/dwd_security_bar/interval_size=1d/observation_start_year=2026/observation_start_month=8/part.parquet") is not None
+    assert _bar_partition("payload/dwd_security_bar/interval_size=5m/observation_start_year=2026/observation_start_month=9/part.parquet") is not None
+
+
 def test_inject_quark_supplement_rejects_foreign_manifest(tmp_path):
     pytest.importorskip("pyarrow")
     from quanthus.pipelines.securities_warehouse.base26_formal_inputs import (

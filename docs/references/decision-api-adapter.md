@@ -117,3 +117,43 @@ P11 消费侧（对齐 v2.3 L3 文本边界与 PRD v1.1.2）应在上游完成�
 密钥轮换原则：版本化配置只引用环境变量名；轮换时更新各节点 env 文件即可，配置文档与代码不变。已在对话明文出现的 key 建议在稳定运行后轮换。
 
 链条在线核验（2026-11-27，CN 本机）：`--chain config/decision-providers.v1.json` 一次通过，首选供应商 gw72-gemini-decision-1 应答 5.0s，390 input tokens；封存夹具 `sha256:c625daad…`（`artifacts/p11-decision-adapter-755/smoke-20261127-chain.replay.json`），回放往返一致。failover 路径由离线脚本化传输测试覆盖（transport/timeout 与精确获准瞬态集合内状态切换、其余确定性状态不切换、exhaustion 携带完整历史），并经真实传输对本地模拟服务器的 16×4 状态码×响应体矩阵、分段滴注、慢响应头、关闭式正文与跨批共享截止测试复核；链模式烟测与单端点同享获准 HTTPS 主机白名单校验（R3 修订，离线进程级测试覆盖）。
+
+## 8. 六通道、三模型统一包装（2026-12-01）
+
+本节记录“六通道、三模型”包装的当前工程事实。它是适配层和离线/受控 smoke 证据，不改变既有默认运行链，也不授权 #759、舆情 DAG、推荐或交易链切换。
+
+### 8.1 供应商平面与通道边界
+
+* `gw.72live.com` 与 `gw.mindthus.com` 是同一 Magpie 主机的两个接入域名，不计为独立通道。OpenCode Go 也不是独立公网 endpoint，而是同一 Magpie 故障域内的计费/路由通道；通道身份按 `(gateway_id, dialect, wire_model)` 固定，不能按响应回传 model 反推。
+* 消费面按 Owner 指定的模型优先级收敛为 Gemini、OpenAI/GPT Luna、Jev 三个逻辑模型。六通道保留为证据和受控备份：`config/decision-channel-registry.v1.json` 记录每条通道的 wire model、计费路由、期望回传 model、状态、证据、共享故障域和浮动别名；`config/decision-providers-three-model.v2.json` 是 opt-in 可执行链。
+* 本恢复链是纯 Magpie，无 OpenAI 直连 endpoint，也无 loopback proxy 依赖。既有 `config/decision-providers.v1.json`、`config/decision-providers.v2.json`、`decision-providers-primary-gemini.v2.json`、`decision-providers-review-openai.v2.json` 保持原样以兼容历史消费；其中直连 OpenAI 的历史事实仍有效，但不作为本次 #759 恢复路径。
+
+### 8.2 受控 smoke 事实（公开无敏感输入，2026-12-01）
+
+| 通道 | wire model | 回传 model | 结果 | usage | fixture SHA256 |
+| --- | --- | --- | --- | --- | --- |
+| opencode-go-gemini-decision-1 | `opencode-go/gemini-decision-1` | `gemini-decision-1` | 200，1.932s | 390 input / 0 output | `81c79ea05ae5083596c982720bb201da63d2e13d832190a09f686b14a801fcaf` |
+| magpie-gpt-6-luna-decision | `gpt-6-luna-decision` | `gpt-6-luna-decision` | 200，1.074s | 580 input / 0 output | `ef0916e963399f8b7f2e2c10412f4339990b3d5f3b273facb8d5cdfcda52cb5c` |
+| magpie-jev-latest | `typesafe/jev-latest` | `jev-1.14.0` | 200，0.748s | 656 input / 97 output | `1be7478f5158199e6db026fb05c49d1fe7766baaf2719cfacd9b6fe1a4a1f0f6` |
+| magpie-gemini-decision-1 | `google/gemini-decision-1` | `google/gemini-decision-1` | 200，8.712s（30s 预算）；12s 预算两次 timeout | 390 input / 0 output | `2d648c92f5e671e7e9272fdcac3053c78c1a55af9e6d05ab54a2bb17d92dba3e` |
+| opencode-go-gpt-6-luna-decision | `opencode-go/gpt-6-luna-decision` | `gpt-6-luna-decision` | 200，1.587s | 580 input / 0 output | `095e3b72aa2365a0e556cba8ea9d9c5971d8f15d122a6527e8eab7d89f2b5297` |
+| opencode-go-jev-1-14 | `opencode-go/jev-1.14` | `jev-1.14` | 200，0.849s | 656 input / 97 output | `d407809227fbe68ec567194d690dd784862d1b36f05f1aab76423347e76c7151` |
+
+fixture 位于 `artifacts/p11-decision-adapter-755/six-channel-smoke-20261201/`。矩阵探针还固定了反例：`typesafe/jev-1.14` 在 canonical 路径是 400，`opencode-go/jev-latest` 是 400，裸 `gpt-6-luna`、`auto/gpt-6-luna`、`g-openai/gpt-6-luna` 都是普通会话模型而不是 Decision 模型，在 `/v1/decisions` 上返回 400。
+
+### 8.3 opt-in 链语义
+
+`config/decision-providers-three-model.v2.json` 的顺序是跨模型主干优先、同模型备份置后：
+
+1. `opencode-go/gemini-decision-1`（Gemini 主，稳定 smoke）
+2. `gpt-6-luna-decision`（OpenAI/GPT Luna 主，Magpie canonical 名）
+3. `typesafe/jev-latest`（Jev 主，浮动别名，当前回传 `jev-1.14.0`）
+4. `google/gemini-decision-1`（Gemini canonical 备份，degraded，30s per-attempt budget）
+5. `opencode-go/gpt-6-luna-decision`（GPT OpenCode Go 备份）
+6. `opencode-go/jev-1.14`（Jev OpenCode Go 备份）
+
+排序原因是同模型两条 Magpie 通道共享网关故障域且上游错误高度相关；如果先连续尝试同模型备份，慢超时可能耗尽共享 absolute deadline，反而让其他更高优先级模型来不及派发。failover 仍只覆盖传输错误、timeout 和 `{408,409,425,429,500,502,503,504}`；400/401/403/404 与 schema 错误立即 fail-closed。attempts 现在同时保留 `model`（wire model）和 `response_model`（成功应答回传 model），配合 registry 的 billing_route/shared_failure_domain 才能完整归因。
+
+### 8.4 #759 恢复边界
+
+适配层能提供的只是事实与机制：正确 wire model、逐次 HTTP 状态、错误体摘要、not_dispatched 证明、usage 四态、offline replay、以及新链的受控 smoke 结果。12-02 已经发生的 400/404 是否作废、能否重跑、跨模型 failover 是否符合舆情预登记的模型一致性要求、以及何时切换到 opt-in 链，仍归 P11 Owner/预登记决定；本适配器交付本身不构成恢复授权。若未来 Magpie 侧引入 group/auto 聚合，必须由单一一层拥有 failover；网关接管后本地对应通道应收敛为 `max_attempts=1`，本地仍保留 absolute deadline、确定性错误 fail-closed、response model 审计和独立账本。

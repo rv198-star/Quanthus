@@ -34,6 +34,13 @@ from quanthus.decision_api.backends import (
     TransportBudget,
     UrllibJsonTransport,
 )
+from quanthus.decision_api.channel_registry import (
+    CHANNEL_REGISTRY_SCHEMA_VERSION,
+    DecisionChannelRecord,
+    DecisionChannelRegistry,
+    load_channel_registry,
+    parse_channel_registry,
+)
 from quanthus.decision_api.providers import (
     PROVIDERS_SCHEMA_VERSION,
     DecisionProviderExhaustedError,
@@ -79,6 +86,7 @@ from quanthus.decision_api.types import (
 )
 
 __all__ = [
+    "CHANNEL_REGISTRY_SCHEMA_VERSION",
     "ChoiceAnswer",
     "ChoiceOption",
     "ChoiceQuestion",
@@ -87,6 +95,8 @@ __all__ = [
     "PROVIDERS_SCHEMA_VERSION",
     "DecisionAnswer",
     "DecisionBackend",
+    "DecisionChannelRecord",
+    "DecisionChannelRegistry",
     "DecisionDeadline",
     "DecisionError",
     "DecisionHttpError",
@@ -119,8 +129,10 @@ __all__ = [
     "build_priority_backend",
     "build_provider_backends",
     "chain_worst_case_usd",
+    "load_channel_registry",
     "load_provider_chain",
     "load_replay_fixture",
+    "parse_channel_registry",
     "parse_provider_chain",
     "reserve_worst_case_usd",
     "request_digest",

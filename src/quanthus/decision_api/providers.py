@@ -86,9 +86,15 @@ PROVIDERS_SCHEMA_VERSION_V2 = "quanthus.decision-providers.v2"
 PROVIDER_TYPE_OPENAI_GA = "openai-ga"
 PROVIDER_TYPE_SYSTEMONE_ALPHA = "systemone-alpha"
 PROVIDER_TYPE_OPENROUTER_ALPHA = "openrouter-alpha"
+PROVIDER_TYPE_OPENCODE_GO_GA = "opencode-go-ga"
 
 _PROVIDER_TYPES = frozenset(
-    {PROVIDER_TYPE_OPENAI_GA, PROVIDER_TYPE_SYSTEMONE_ALPHA, PROVIDER_TYPE_OPENROUTER_ALPHA}
+    {
+        PROVIDER_TYPE_OPENAI_GA,
+        PROVIDER_TYPE_SYSTEMONE_ALPHA,
+        PROVIDER_TYPE_OPENROUTER_ALPHA,
+        PROVIDER_TYPE_OPENCODE_GO_GA,
+    }
 )
 
 # Approved transient statuses: only these HTTP failures may switch provider.
@@ -104,6 +110,7 @@ TYPE_ENDPOINT_PATHS = {
     PROVIDER_TYPE_OPENAI_GA: ("/v1/decisions",),
     PROVIDER_TYPE_SYSTEMONE_ALPHA: ("/v1/systemone",),
     PROVIDER_TYPE_OPENROUTER_ALPHA: ("/api/alpha/decisions",),
+    PROVIDER_TYPE_OPENCODE_GO_GA: ("/v1/decisions",),
 }
 
 # Minimum remaining budget worth dispatching a new attempt with.
@@ -352,7 +359,7 @@ def build_provider_backends(
 
 
 def _dialect_for_type(provider_type: str) -> str:
-    if provider_type == PROVIDER_TYPE_OPENAI_GA:
+    if provider_type in (PROVIDER_TYPE_OPENAI_GA, PROVIDER_TYPE_OPENCODE_GO_GA):
         return DECISIONS_DIALECT_OPENAI_GA
     return DECISIONS_DIALECT_OPENROUTER_ALPHA
 
@@ -721,6 +728,7 @@ class PriorityBackend(DecisionBackend):
                     elapsed,
                     response.usage,
                     True,
+                    response_model=response.model,
                 )
             )
             self._fill_not_dispatched(attempts, position + 1, candidates, "answered_upstream")
@@ -760,6 +768,7 @@ class PriorityBackend(DecisionBackend):
         elapsed: float,
         usage: TokenUsage | None,
         wire_reached: bool,
+        response_model: str | None = None,
     ) -> AttemptRecord:
         snapshot = _usage_snapshot(usage, wire_reached=wire_reached)
         if usage is None and wire_reached and outcome not in ("timeout", "transport"):
@@ -774,6 +783,7 @@ class PriorityBackend(DecisionBackend):
         return {
             "provider_id": spec.id,
             "model": spec.model,
+            "response_model": response_model,
             "dialect": backend.dialect,
             "outcome": outcome,
             "elapsed_seconds": round(elapsed, 3),
@@ -791,6 +801,7 @@ __all__ = [
     "MIN_ATTEMPT_SLIVER_SECONDS",
     "PROVIDERS_SCHEMA_VERSION",
     "PROVIDER_TYPE_OPENAI_GA",
+    "PROVIDER_TYPE_OPENCODE_GO_GA",
     "PROVIDER_TYPE_OPENROUTER_ALPHA",
     "PROVIDER_TYPE_SYSTEMONE_ALPHA",
     "TYPE_ENDPOINT_PATHS",

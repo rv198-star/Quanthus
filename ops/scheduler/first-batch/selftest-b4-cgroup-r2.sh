@@ -103,6 +103,11 @@ rm -f $B4_GO_CLOCK
 
 # N3-mismatch: fake artifact hashes corrupted -> infra must die at hash gate,
 # fake artifact must survive, and ONLY stand-in units may be acted upon.
+# v4: infra enforces the phase chain and window revalidation, so seed the
+# preflight receipt and a valid go-clock first; the hash gate is what we test.
+echo "preflight ok selftest-seed" > $TEV/runstate
+end_long=$(date -Is -d '+30 minutes' 2>/dev/null || date -v+30M -Iseconds)
+echo "$(date -Is) $end_long" > $B4_GO_CLOCK
 echo fake-db-content > $B4_ROOT_PREFECT_DIR/prefect.db
 echo fake-wal > $B4_ROOT_PREFECT_DIR/prefect.db-wal
 echo fake-memo > $B4_ROOT_PREFECT_DIR/memo_store.toml

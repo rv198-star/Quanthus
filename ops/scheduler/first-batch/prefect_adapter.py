@@ -15,6 +15,7 @@ and alert linkage.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -312,7 +313,11 @@ def watchdog_once(
     disposals = []
     alerted_path = evidence_dir / "watchdog-alerted.json"
     try:
-        alerted = set(json.loads(alerted_path.read_text()))
+        # entries are (kind, run-name) pairs; legacy plain run names map to orphan kind
+        alerted = set(
+            tuple(e) if isinstance(e, list) else ("orphan", e)
+            for e in json.loads(alerted_path.read_text())
+        )
     except Exception:
         alerted = set()
     for run in flow_runs(["PENDING", "RUNNING", "SCHEDULED"], limit=100):
@@ -355,19 +360,47 @@ def watchdog_once(
     # the business work after the platform gave up on the run - exactly the
     # mismatch a rollback or re-trigger must not silently inherit.
     inconsistencies = []
+    crash_losses = []
     for run in flow_runs(["CRASHED", "FAILED"], limit=25):
         params = run.get("parameters") or {}
         run_dir = params.get("run_dir")
         if not run_dir:
             continue
-        receipt = Path(run_dir) / "standin-receipt.json"
+        rd = Path(run_dir)
+        receipt = rd / "standin-receipt.json"
         if receipt.exists():
-            item = {"run": run["name"], "state": run["state_type"], "run_dir": run_dir,
-                    "orphan_receipt": True}
-            if run["name"] not in alerted:
+            item = {
+                "run": run["name"],
+                "state": run["state_type"],
+                "run_dir": run_dir,
+                "orphan_receipt": True,
+            }
+            if ("orphan", run["name"]) not in alerted:
                 inconsistencies.append(item)
                 findings.append({**item, "age_seconds": 0.0, "disposal": "consistency-alert-only"})
-                alerted.add(run["name"])
+                alerted.add(("orphan", run["name"]))
+            continue
+        # Crash-loss audit: business demonstrably started (attempts recorded or
+        # the lock file exists) yet ended without any terminal business artifact -
+        # no receipt, no refusal and no business self-failure alert. That shape
+        # means the business entry was terminated externally (OOM/kill) and the
+        # platform terminal state must not be read as a business decision.
+        started = (rd / "state.json").exists() or (rd / "chain.lock").exists()
+        refusal = (rd / "standin-concurrent-refusal.json").exists()
+        self_failure = (rd / "cutoff-alert.json").exists()
+        if started and not receipt.exists() and not refusal and not self_failure:
+            item = {
+                "run": run["name"],
+                "state": run["state_type"],
+                "run_dir": run_dir,
+                "crash_loss": True,
+            }
+            if ("crash-loss", run["name"]) not in alerted:
+                crash_losses.append(item)
+                findings.append(
+                    {**item, "age_seconds": 0.0, "disposal": "crash-loss-consistency-alert-only"}
+                )
+                alerted.add(("crash-loss", run["name"]))
     report = {
         "checked_at": now.isoformat(),
         "pool": pool,
@@ -375,6 +408,7 @@ def watchdog_once(
         "findings": findings,
         "disposed": len(disposals),
         "crashed_with_orphan_receipt": inconsistencies,
+        "crash_loss_without_receipt": crash_losses,
     }
     evidence_dir.mkdir(parents=True, exist_ok=True)
     # Only findings earn a durable report; routine checks overwrite one heartbeat.
@@ -383,17 +417,16 @@ def watchdog_once(
             json.dumps(report, indent=2)
         )
     (evidence_dir / "watchdog-heartbeat.json").write_text(json.dumps(report, indent=2))
-    if (disposals or inconsistencies) and alert:
+    if (disposals or inconsistencies or crash_losses) and alert:
         send_alert(
             "worker-zombie",
-            f"{len(disposals)} zombie run(s) auto-disposed, {len(inconsistencies)} orphan-receipt inconsistency(ies)",
+            f"{len(disposals)} zombie run(s) auto-disposed, {len(inconsistencies)} orphan-receipt, "
+            f"{len(crash_losses)} crash-loss inconsistency(ies)",
             report,
             evidence_dir,
         )
-    try:
-        alerted_path.write_text(json.dumps(sorted(alerted)))
-    except Exception:
-        pass
+    with contextlib.suppress(Exception):
+        alerted_path.write_text(json.dumps(sorted(list(e) for e in alerted)))
     return report
 
 

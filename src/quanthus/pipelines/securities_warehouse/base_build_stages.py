@@ -73,6 +73,60 @@ def _inventory(root: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def validate_bounded_stage_reuse(
+    reuse: object, *, stages: dict[str, "Stage"], runtime_code_revision: str
+) -> dict[str, dict[str, Any]]:
+    """Validate an explicit upstream-equivalence reuse declaration.
+
+    This is a bounded contract exception, never an implicit cache: every rule
+    names one existing stage, the exact upstream code revision, the exact
+    upstream stage identity, the exact upstream output identity, the upstream
+    semantic receipt that anchors the lineage, and the Owner decision that
+    authorized it.  Unknown or underspecified rules fail closed before any
+    stage directory is created.
+    """
+    if reuse is None:
+        return {}
+    if isinstance(reuse, dict):
+        rules = reuse.get("rules")
+        if set(reuse) != {"rules"} or not isinstance(rules, list):
+            raise BoundedError("BUILD_STAGE_REUSE_CONTRACT_INVALID")
+    else:
+        raise BoundedError("BUILD_STAGE_REUSE_CONTRACT_INVALID")
+    required = {
+        "stage",
+        "upstream_code_revision",
+        "upstream_stage_identity",
+        "upstream_output_identity",
+        "upstream_semantic_receipt",
+        "decision_ref",
+    }
+    out: dict[str, dict[str, Any]] = {}
+    for rule in rules:
+        if not isinstance(rule, dict) or set(rule) != required:
+            raise BoundedError("BUILD_STAGE_REUSE_CONTRACT_INVALID")
+        stage = rule["stage"]
+        if (
+            not isinstance(stage, str)
+            or stage not in stages
+            or not re.fullmatch(r"[0-9a-f]{40}", str(rule["upstream_code_revision"]))
+            or rule["upstream_code_revision"] == runtime_code_revision
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(rule["upstream_stage_identity"]))
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(rule["upstream_output_identity"]))
+            or not isinstance(rule["upstream_semantic_receipt"], str)
+            or not rule["upstream_semantic_receipt"]
+            or "/" in rule["upstream_semantic_receipt"]
+            or ".." in rule["upstream_semantic_receipt"]
+            or not isinstance(rule["decision_ref"], str)
+            or not rule["decision_ref"]
+        ):
+            raise BoundedError("BUILD_STAGE_REUSE_CONTRACT_INVALID")
+        if stage in out:
+            raise BoundedError("BUILD_STAGE_REUSE_CONTRACT_INVALID")
+        out[stage] = dict(rule)
+    return out
+
+
 class StageRunner:
     """One lock covers graph execution; source identities are supplied, never guessed.
 
@@ -89,6 +143,7 @@ class StageRunner:
         binding: dict[str, Any],
         stages: list[Stage],
         limits: Limits | None = None,
+        bounded_reuse: object | None = None,
     ) -> None:
         self.root = disjoint_output(root, sources)
         self.sources, self.limits = sources, limits
@@ -121,6 +176,11 @@ class StageRunner:
             ):
                 raise BoundedError("BUILD_STAGE_GRAPH_INVALID")
             canonical(stage.configuration)
+        self.bounded_reuse = validate_bounded_stage_reuse(
+            bounded_reuse,
+            stages=self.stages,
+            runtime_code_revision=binding["code_revision"],
+        )
         self._order()  # Detect a cycle before any directories are created.
 
     def _order(self) -> list[str]:
@@ -184,15 +244,31 @@ class StageRunner:
                     != identity({k: v for k, v in receipt.items() if k != "identity"})
                 ):
                     raise BoundedError("BUILD_STAGE_RECEIPT_CHANGED")
+                reuse_contract = None
                 if receipt["stage_identity"] != key:
-                    continue
+                    rule = self.bounded_reuse.get(stage.name)
+                    if (
+                        rule is None
+                        or receipt["stage_identity"] != rule["upstream_stage_identity"]
+                        or receipt["output_identity"] != rule["upstream_output_identity"]
+                        or (
+                            isinstance(receipt.get("binding"), dict)
+                            and receipt["binding"].get("code_revision") is not None
+                            and receipt["binding"].get("code_revision") != rule["upstream_code_revision"]
+                        )
+                    ):
+                        continue
+                    reuse_contract = dict(rule)
                 output = member(attempt, "output")
                 if _inventory(output) != receipt["content"]["files"]:
                     raise BoundedError("BUILD_STAGE_OUTPUT_BYTES_CHANGED")
                 if identity(receipt["content"]) != receipt["output_identity"]:
                     raise BoundedError("BUILD_STAGE_OUTPUT_IDENTITY_CHANGED")
                 stage.verify(output, receipt["content"]["result"])
-                return {"path": output, "receipt": receipt, "reused": True}
+                hit = {"path": output, "receipt": receipt, "reused": True}
+                if reuse_contract is not None:
+                    hit["reuse_contract"] = reuse_contract
+                return hit
             except (OSError, ValueError, KeyError, BoundedError) as exc:
                 # Preserve the receipt and bytes. A fresh attempt is required;
                 # a bad completed stage never permits skipping its verification.
@@ -243,13 +319,21 @@ class StageRunner:
                         raise BoundedError("BUILD_STAGE_UNKNOWN_ATTEMPT_PRESERVED")
                 hit = self._existing(stage, key, attempts)
                 if hit is not None:
-                    self._event(
-                        {
-                            "stage": name,
-                            "status": "VERIFIED_REUSE",
-                            "output_identity": hit["receipt"]["output_identity"],
-                        }
-                    )
+                    event = {
+                        "stage": name,
+                        "status": "VERIFIED_REUSE",
+                        "output_identity": hit["receipt"]["output_identity"],
+                    }
+                    if hit.get("reuse_contract") is not None:
+                        event["status"] = "VERIFIED_BOUNDED_EQUIVALENCE_REUSE"
+                        event["upstream_stage_identity"] = hit["reuse_contract"][
+                            "upstream_stage_identity"
+                        ]
+                        event["upstream_code_revision"] = hit["reuse_contract"][
+                            "upstream_code_revision"
+                        ]
+                        event["decision_ref"] = hit["reuse_contract"]["decision_ref"]
+                    self._event(event)
                     completed[name] = hit
                     continue
                 number = 1 + max((int(p.name[8:]) for p in attempts), default=0)
@@ -280,6 +364,7 @@ class StageRunner:
                     receipt = {
                         "kind": KIND,
                         "stage": name,
+                        "binding": self.binding,
                         "stage_identity": key,
                         "dependencies": dependency_ids,
                         "content": content,

@@ -53,7 +53,8 @@ def _lineage(paths: list[Path], budget: Budget) -> list[list[str]]:
 
 def build_composition_plan(*, predecessor: Path, delta: Path, rules: dict[str, Any],
                            contract: dict[str, Any], binding: dict[str, Any],
-                           budget: Budget) -> dict[str, Any]:
+                           budget: Budget,
+                           semantic_binding: dict[str, Any] | None = None) -> dict[str, Any]:
     """Freeze table rules while retaining original coverage and immutable bytes.
 
     `binding` must be the exact identity previously passed to period composition;
@@ -61,6 +62,19 @@ def build_composition_plan(*, predecessor: Path, delta: Path, rules: dict[str, A
     Source roots are execution locations only, never future reading dependencies.
     """
     validate_contract(contract)
+    runtime_binding = dict(binding)
+    if semantic_binding is not None and semantic_binding != binding:
+        # Bounded upstream-equivalence lineage: the runtime job controls which
+        # executable is running, while the composition semantic lineage remains
+        # the exact binding of the verified period/ODS bytes being consumed.
+        # Only code_revision may differ; every data, policy and scope identity
+        # must remain byte-identical.  The runtime revision is preserved in the
+        # plan as explicit provenance, never as a hidden override.
+        expected = dict(semantic_binding)
+        expected["code_revision"] = binding["code_revision"]
+        if expected != binding:
+            raise BoundedError("BUILD_COMPOSITION_BOUNDED_LINEAGE_INVALID")
+        binding = dict(semantic_binding)
     if (set(binding) != {"predecessor_manifest_sha256", "frozen_input_identity",
                          "code_revision", "policy_identity", "predecessor_through",
                          "through_date", "target_version"}
@@ -139,6 +153,12 @@ def build_composition_plan(*, predecessor: Path, delta: Path, rules: dict[str, A
         },
         "tables": {}, "table_dispositions": {},
     }
+    if semantic_binding is not None and runtime_binding != binding:
+        plan["execution_binding"] = {
+            "runtime_code_revision": runtime_binding["code_revision"],
+            "semantic_code_revision": binding["code_revision"],
+            "bounded_upstream_lineage": True,
+        }
     for table in sorted(rules["tables"]):
         budget.begin_stage("composition-" + table)
         previous = record["layout"][table]

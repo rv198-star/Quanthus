@@ -38,12 +38,17 @@ def materialize_dwd(
     config_root: Path,
     output: Path,
     budget: Budget,
+    upstream_binding_compatible: Any | None = None,
 ) -> dict[str, Any]:
     admission = load(member(period, "ADMISSION.json"))
-    if admission.get("binding") != binding or admission.get("identity") != identity(
+    binding_ok = admission.get("binding") == binding
+    if not binding_ok and upstream_binding_compatible is not None:
+        binding_ok = upstream_binding_compatible(admission.get("binding"), stage="period")
+    if not binding_ok or admission.get("identity") != identity(
         {k: v for k, v in admission.items() if k != "identity"}
     ):
         raise BoundedError("BUILD_PAIR_PERIOD_BINDING_CHANGED")
+    semantic_binding = admission.get("binding")
     window_receipt = audit_windows(windows, budget)
     if load(windows / "PLAN.json")["period_admission_identity"] != admission["identity"]:
         raise BoundedError("BUILD_PAIR_WINDOW_BINDING_CHANGED")
@@ -63,6 +68,7 @@ def materialize_dwd(
         contract=contract,
         binding=binding,
         budget=budget,
+        semantic_binding=semantic_binding,
     )
     old = load(member(predecessor, "MATERIALIZATION.json"))
     limitations = load_list(member(predecessor, "evidence/limitations.json"))
@@ -121,6 +127,7 @@ def materialization_stages(
     config_root: Path,
     limits: Limits,
     job_root: Path | None = None,
+    upstream_binding_compatible: Any | None = None,
 ) -> list[Stage]:
     """The period is a single graph predecessor for both layer consumers."""
     sources = [Path(p) for p in inputs.roots.values()]
@@ -195,6 +202,7 @@ def materialization_stages(
                 config_root=config_root,
                 output=output / "DWD",
                 budget=budget,
+            upstream_binding_compatible=upstream_binding_compatible,
             )
         return {
             "materialization_sha256": file_sha(output / "DWD/MATERIALIZATION.json"),

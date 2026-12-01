@@ -170,3 +170,70 @@ def test_failure_receipt_keeps_a_stable_reason_for_the_next_recovery(tmp_path):
         StageRunner(root=tmp_path / "job", sources=[], binding=binding(), stages=[stage]).execute()
     failure = json.loads((tmp_path / "job/stages/period/attempt-000001/FAILURE.json").read_text())
     assert failure["reason_code"] == "BUILD_PERIOD_SOURCE_REPLAY_DIFFERS"
+
+
+def _bounded_rule(stage, receipt, *, revision=None):
+    return {
+        "stage": stage,
+        "upstream_code_revision": revision or "b" * 40,
+        "upstream_stage_identity": receipt["stage_identity"],
+        "upstream_output_identity": receipt["output_identity"],
+        "upstream_semantic_receipt": "ADMISSION.json",
+        "decision_ref": "OWNER-BOUNDED-REUSE-TEST",
+    }
+
+
+def test_declared_upstream_stage_reuses_verified_bytes_but_rebuilds_dependents(tmp_path):
+    calls = []
+    first = runner(tmp_path, calls).execute()
+    assert not first["source-admission"]["reused"]
+    changed = dict(binding())
+    changed["code_revision"] = "e" * 40
+    reuse = {"rules": [_bounded_rule("source-admission", first["source-admission"]["receipt"])]}
+    second = StageRunner(root=tmp_path / "job", sources=[], binding=changed,
+                         stages=pipeline(calls), bounded_reuse=reuse).execute()
+    assert second["source-admission"]["reused"]
+    assert second["source-admission"]["reuse_contract"]["upstream_code_revision"] == "b" * 40
+    assert second["source-admission"]["receipt"]["stage_identity"] == first["source-admission"]["receipt"]["stage_identity"]
+    assert second["source-admission"]["receipt"]["output_identity"] == first["source-admission"]["receipt"]["output_identity"]
+    assert not second["ods"]["reused"]
+    assert not second["dwd"]["reused"]
+    events = [json.loads(s) for s in (tmp_path / "job/events.jsonl").read_text().splitlines()]
+    assert any(e["status"] == "VERIFIED_BOUNDED_EQUIVALENCE_REUSE" and e["stage"] == "source-admission" for e in events)
+
+
+@pytest.mark.parametrize("mutation", ["stage_identity", "output_identity", "revision", "undeclared"])
+def test_bounded_reuse_fails_closed_without_exact_declared_match(tmp_path, mutation):
+    calls = []
+    first = runner(tmp_path, calls).execute()
+    changed = dict(binding())
+    changed["code_revision"] = "e" * 40
+    if mutation == "undeclared":
+        reuse = None
+    else:
+        rule = _bounded_rule("source-admission", first["source-admission"]["receipt"])
+        if mutation == "stage_identity":
+            rule["upstream_stage_identity"] = "sha256:" + "0" * 64
+        elif mutation == "output_identity":
+            rule["upstream_output_identity"] = "sha256:" + "0" * 64
+        else:
+            rule["upstream_code_revision"] = "f" * 40
+        reuse = {"rules": [rule]}
+    second = StageRunner(root=tmp_path / "job", sources=[], binding=changed,
+                         stages=pipeline(calls), bounded_reuse=reuse).execute()
+    assert not second["source-admission"]["reused"]
+    assert second["source-admission"]["receipt"]["stage_identity"] != first["source-admission"]["receipt"]["stage_identity"]
+    assert second["source-admission"]["path"].parent.name == "attempt-000002"
+
+
+def test_reuse_contract_rejects_same_runtime_revision_and_unknown_stage(tmp_path):
+    changed = dict(binding())
+    changed["code_revision"] = "e" * 40
+    bad = {"rules": [_bounded_rule("missing", {"stage_identity": "sha256:" + "0" * 64, "output_identity": "sha256:" + "0" * 64})]}
+    with pytest.raises(BoundedError, match="BUILD_STAGE_REUSE_CONTRACT_INVALID"):
+        StageRunner(root=tmp_path / "job", sources=[], binding=changed,
+                    stages=pipeline([]), bounded_reuse=bad)
+    same = {"rules": [_bounded_rule("source-admission", {"stage_identity": "sha256:" + "0" * 64, "output_identity": "sha256:" + "0" * 64}, revision="e" * 40)]}
+    with pytest.raises(BoundedError, match="BUILD_STAGE_REUSE_CONTRACT_INVALID"):
+        StageRunner(root=tmp_path / "job", sources=[], binding=changed,
+                    stages=pipeline([]), bounded_reuse=same)

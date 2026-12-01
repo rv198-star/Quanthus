@@ -49,6 +49,7 @@ JOB_KEYS = {
 }
 JOB_REAUDIT_KEYS = JOB_KEYS | {"materialization_revision"}
 JOB_FREQUENCY_KEY = "frequency_scope"
+JOB_REUSE_KEY = "bounded_stage_reuse"
 AUDIT_JOB = "p10-standard-base-pair-audit-job-v1"
 AUDIT_KEYS = {
     "contract",
@@ -194,9 +195,18 @@ def run_audit(*, job: dict[str, Any], contract: dict[str, Any]) -> dict[str, Any
 
 
 def validate_job(job: dict[str, Any]) -> None:
+    reuse_keys = {
+        frozenset(JOB_KEYS),
+        frozenset(JOB_REAUDIT_KEYS),
+        frozenset(JOB_KEYS | {JOB_FREQUENCY_KEY}),
+        frozenset(JOB_REAUDIT_KEYS | {JOB_FREQUENCY_KEY}),
+        frozenset(JOB_KEYS | {JOB_REUSE_KEY}),
+        frozenset(JOB_REAUDIT_KEYS | {JOB_REUSE_KEY}),
+        frozenset(JOB_KEYS | {JOB_FREQUENCY_KEY, JOB_REUSE_KEY}),
+        frozenset(JOB_REAUDIT_KEYS | {JOB_FREQUENCY_KEY, JOB_REUSE_KEY}),
+    }
     if (
-        set(job) not in (JOB_KEYS, JOB_REAUDIT_KEYS, JOB_KEYS | {JOB_FREQUENCY_KEY},
-                         JOB_REAUDIT_KEYS | {JOB_FREQUENCY_KEY})
+        frozenset(job) not in reuse_keys
         or job["contract"] != JOB
         or not re.fullmatch(r"[0-9a-f]{40}", str(job["builder_revision"]))
         or (
@@ -205,6 +215,28 @@ def validate_job(job: dict[str, Any]) -> None:
         )
     ):
         raise BoundedError("BUILD_JOB_SCHEMA_OR_REVISION_INVALID")
+    if JOB_REUSE_KEY in job:
+        reuse = job[JOB_REUSE_KEY]
+        if not isinstance(reuse, dict) or set(reuse) != {"rules"} or not isinstance(reuse["rules"], list):
+            raise BoundedError("BUILD_JOB_REUSE_SCHEMA_INVALID")
+        for rule in reuse["rules"]:
+            if (
+                not isinstance(rule, dict)
+                or set(rule) != {"stage", "upstream_code_revision", "upstream_stage_identity",
+                                 "upstream_output_identity", "upstream_semantic_receipt", "decision_ref"}
+                or not re.fullmatch(r"[0-9a-f]{40}", str(rule.get("upstream_code_revision")))
+                or rule.get("upstream_code_revision") == job["builder_revision"]
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(rule.get("upstream_stage_identity")))
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(rule.get("upstream_output_identity")))
+                or not isinstance(rule.get("stage"), str)
+                or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", str(rule.get("stage")))
+                or not isinstance(rule.get("upstream_semantic_receipt"), str)
+                or "/" in str(rule.get("upstream_semantic_receipt"))
+                or ".." in str(rule.get("upstream_semantic_receipt"))
+                or not isinstance(rule.get("decision_ref"), str)
+                or not rule.get("decision_ref")
+            ):
+                raise BoundedError("BUILD_JOB_REUSE_SCHEMA_INVALID")
     if JOB_FREQUENCY_KEY in job:
         from .base26_frequency import FREQUENCY_VALUES, validate_frequency_view
 
@@ -316,6 +348,7 @@ def materialize_stage_selection(
     limits: Limits,
     job_root: Path,
     frequency_scope: dict[str, Any] | None = None,
+    upstream_binding_compatible: Any | None = None,
 ) -> list[Stage]:
     """The exact stage list the materialize action runs, in one testable seam.
 
@@ -334,6 +367,7 @@ def materialize_stage_selection(
         config_root=config_root,
         limits=limits,
         job_root=job_root,
+        upstream_binding_compatible=upstream_binding_compatible,
     )
     if frequency_scope is None:
         return standard
@@ -360,6 +394,7 @@ def materialize_stage_selection(
             contract=contract,
             config_root=config_root,
             limits=limits,
+            upstream_binding_compatible=upstream_binding_compatible,
         )
         replaced = [lane if stage.name == "dwd" else stage for stage in standard]
         if [stage.name for stage in replaced] != [stage.name for stage in standard]:
@@ -391,6 +426,7 @@ def materialize_stage_selection(
             contract=contract,
             config_root=config_root,
             limits=limits,
+            upstream_binding_compatible=upstream_binding_compatible,
         )
         if len(frequencies) > 1:
             lane = Stage(
@@ -540,6 +576,27 @@ def run(
         "through_date": selection["through_date"],
         "target_version": selection["target_version"],
     }
+    bounded_reuse = job.get(JOB_REUSE_KEY)
+    reuse_rules = {r["stage"]: r for r in (bounded_reuse or {}).get("rules", [])}
+
+    def upstream_binding_compatible(actual: object, *, stage: str) -> bool:
+        """Exact binding equality, or the explicitly declared upstream lineage.
+
+        A bounded reuse never says the old stage was produced by the current
+        executable.  It says the stage's frozen receipt is accepted as the
+        upstream semantic lineage under the named Owner decision while every
+        non-code binding field remains byte-identical.  Anything else fails.
+        """
+        if actual == binding:
+            return True
+        rule = reuse_rules.get(stage)
+        if not isinstance(actual, dict) or rule is None:
+            return False
+        if actual.get("code_revision") != rule["upstream_code_revision"]:
+            return False
+        expected = dict(binding)
+        expected["code_revision"] = rule["upstream_code_revision"]
+        return actual == expected
     config = REPOSITORY / "config/pipelines"
     rules = load(config / "base22-independent-image.v1.json")
     schemas = image_schemas(
@@ -576,7 +633,7 @@ def run(
         receipt = load(member(output, "period/ADMISSION.json"))
         delta = load(member(output, "period/delta/DELTA.json"))
         if (
-            receipt.get("binding") != binding
+            not upstream_binding_compatible(receipt.get("binding"), stage="period")
             or receipt.get("identity")
             != identity({k: v for k, v in receipt.items() if k != "identity"})
             or receipt["identity"] != result["admission_identity"]
@@ -600,6 +657,7 @@ def run(
                 limits=limits,
                 job_root=Path(job["work_root"]),
                 frequency_scope=job.get(JOB_FREQUENCY_KEY),
+                upstream_binding_compatible=upstream_binding_compatible,
             )
         )
     runner = StageRunner(
@@ -616,6 +674,7 @@ def run(
             },
         },
         stages=stages,
+        bounded_reuse=bounded_reuse,
     )
     all_completed = runner.execute()
     completed = all_completed["period"]
@@ -630,6 +689,11 @@ def run(
             name: {
                 "output": str(r["path"]),
                 "reused": r["reused"],
+                **(
+                    {"bounded_reuse": r["reuse_contract"]}
+                    if r.get("reuse_contract") is not None
+                    else {}
+                ),
                 "output_identity": r["receipt"]["output_identity"],
             }
             for name, r in all_completed.items()

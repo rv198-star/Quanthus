@@ -1812,6 +1812,7 @@ def materialize_dwd_lane(
     config_root: Path,
     output: Path,
     budget: Any,
+    upstream_binding_compatible: Any | None = None,
 ) -> dict[str, Any]:
     """Lane-scoped DWD materialization: same engine, lane-pure physical inputs.
 
@@ -1838,10 +1839,14 @@ def materialize_dwd_lane(
         raise BoundedError("BASE26_FREQUENCY_INPUT_BINDING_MISMATCH")
 
     admission = _json.loads(member(period, "ADMISSION.json").read_bytes())
-    if admission.get("binding") != binding or admission.get("identity") != identity(
+    binding_ok = admission.get("binding") == binding
+    if not binding_ok and upstream_binding_compatible is not None:
+        binding_ok = upstream_binding_compatible(admission.get("binding"), stage="period")
+    if not binding_ok or admission.get("identity") != identity(
         {k: v for k, v in admission.items() if k != "identity"}
     ):
         raise BoundedError("BUILD_PAIR_PERIOD_BINDING_CHANGED")
+    semantic_binding = admission.get("binding")
     window_receipt = audit_windows(windows, budget)
     if _json.loads((windows / "PLAN.json").read_bytes())["period_admission_identity"] != admission["identity"]:
         raise BoundedError("BUILD_PAIR_WINDOW_BINDING_CHANGED")
@@ -1862,6 +1867,7 @@ def materialize_dwd_lane(
         contract=contract,
         binding=binding,
         budget=budget,
+        semantic_binding=semantic_binding,
     )
     selection = inputs.frozen["content"]["selection"]
     hist_entries = [
@@ -1975,6 +1981,7 @@ def lane_dwd_stage_builder(
     contract: dict[str, Any],
     config_root: Path,
     limits: Any,
+    upstream_binding_compatible: Any | None = None,
 ):
     """Build a lane DWD stage compatible with the existing materialization DAG.
 
@@ -2015,6 +2022,7 @@ def lane_dwd_stage_builder(
                 config_root=config_root,
                 output=output / "DWD",
                 budget=budget,
+                upstream_binding_compatible=upstream_binding_compatible,
             )
         return {
             "materialization_sha256": file_sha(output / "DWD/MATERIALIZATION.json"),

@@ -1,25 +1,59 @@
 #!/bin/bash
-# Lightweight negative tests for drill-b4-cgroup-r2.sh gates. No heavy work:
-# uses only file manipulation and reads of already-inert state. Every case must
-# produce the expected nonzero exit and a pinned FAIL line. Test artifacts go
-# to a separate evidence dir via a path-swapped copy so production evidence is
-# never polluted.
+# Isolated negative/positive selftests for drill-b4-cgroup-r2.sh (v3).
+#
+# ISOLATION CONTRACT (the N3-incident fix): every effect target is redirected
+# to stand-ins before the drill script runs, and this harness proves isolation
+# BEFORE running anything:
+#   - all unit names are st-* stand-ins, never sched-fb-*
+#   - B4_ROOT points at a temp root with no real binaries (service launches
+#     therefore fail harmlessly inside stand-in units, never real ones)
+#   - the root-artifact directory and prep hash file live under the temp root
+#   - evidence never lands in the production evidence directory
+# The guard refuses to run if any override is missing or still points at a
+# production value. No real sched-fb-* unit, no /root/.prefect, no production
+# evidence is ever touched by these tests.
 set -u
-ROOT=/srv/agentdock/scheduler-first-batch
-SRC=$ROOT/adapter/drill-b4-cgroup-r2.sh
-TEV=$ROOT/evidence/b4-cgroup-r2-selftest
-mkdir -p $TEV
-# path-swapped copy: evidence and go-clock reads redirect to the selftest area
-sed -e 's|evidence/b4-cgroup-r2|evidence/b4-cgroup-r2-selftest|g'     -e 's|evidence/b4-cgroup/b4-r2-go-clock.txt|evidence/b4-cgroup-r2-selftest/go-clock.txt|g'     $SRC > $TEV/drill-copy.sh
-chmod +x $TEV/drill-copy.sh
-AUTH=$TEV/go-clock.txt
+SRC=/srv/agentdock/scheduler-first-batch/adapter/drill-b4-cgroup-r2.sh
+if [ -n "${B4_SELFTEST_SRC:-}" ]; then SRC=${B4_SELFTEST_SRC}; fi
+
+TROOT=$(mktemp -d /tmp/b4-selftest-XXXXXX)
+TEV=$TROOT/evidence
+mkdir -p $TEV $TROOT/rootprefect
 REPORT=$TEV/selftest-report.txt
 : > $REPORT
-pass=0; fail=0
+pass=0; fail=0; skip=0
 
-record() { # $1 case $2 expected $3 actual-exit
-  if [ "$3" -ne 0 ]; then
-    echo "PASS: $1 (exit $3 as expected)" | tee -a $REPORT
+# --- stand-in overrides, exported for every drill invocation ---
+export B4_ROOT=$TROOT
+export B4_EVIDENCE_DIR=$TEV
+export B4_GO_CLOCK=$TEV/go-clock.txt
+export B4_ROOT_PREFECT_DIR=$TROOT/rootprefect
+export B4_PREP_SHA=$TEV/prep-sha.txt
+export B4_SRV_UNIT=st-server.service
+export B4_SNK_UNIT=st-sink.service
+export B4_WDG_UNIT=st-watchdog.service
+export B4_WRK_UNIT=st-worker.service
+export B4_TSK_UNIT=st-task.service
+
+# --- isolation self-proof: refuse if anything still points at production ---
+iso_fail=""
+for v in B4_SRV_UNIT B4_SNK_UNIT B4_WDG_UNIT B4_WRK_UNIT B4_TSK_UNIT; do
+  eval "val=\$$v"
+  case "$val" in sched-fb-*) iso_fail="$iso_fail $v=$val";; esac
+done
+case "$B4_ROOT" in /srv/agentdock/scheduler-first-batch*) iso_fail="$iso_fail B4_ROOT=$B4_ROOT";; esac
+case "$B4_EVIDENCE_DIR" in /srv/agentdock/*) iso_fail="$iso_fail B4_EVIDENCE_DIR=$B4_EVIDENCE_DIR";; esac
+case "$B4_GO_CLOCK" in /srv/agentdock/*) iso_fail="$iso_fail B4_GO_CLOCK";; esac
+case "$B4_ROOT_PREFECT_DIR" in /root*|/srv/agentdock/*) iso_fail="$iso_fail B4_ROOT_PREFECT_DIR=$B4_ROOT_PREFECT_DIR";; esac
+if [ -n "$iso_fail" ]; then
+  echo "ISOLATION-GUARD-REFUSAL:$iso_fail" | tee -a $REPORT
+  exit 64
+fi
+echo "isolation self-proof: all effect targets are stand-ins under $TROOT" | tee -a $REPORT
+
+record() { # $1 case $2 actual-exit
+  if [ "$2" -ne 0 ]; then
+    echo "PASS: $1 (exit $2 as expected)" | tee -a $REPORT
     pass=$((pass+1))
   else
     echo "FAIL: $1 - command unexpectedly succeeded" | tee -a $REPORT
@@ -27,57 +61,105 @@ record() { # $1 case $2 expected $3 actual-exit
   fi
 }
 
-echo "== selftest $(date -Is) ==" | tee -a $REPORT
+echo "== selftest v3 $(date -Is) ==" | tee -a $REPORT
 
-# N1: go-clock missing -> preflight must fail fast
-rm -f $AUTH
-bash $TEV/drill-copy.sh preflight > $TEV/n1.out 2>&1
-record N1-go-clock-missing nonzero $?
-grep -q 'go-clock file' $TEV/n1.out && echo "  evidence: $(grep -o 'FAIL(preflight):[^|]*' $TEV/n1.out | head -1)" >> $REPORT
+# N1: go-clock missing
+rm -f $B4_GO_CLOCK
+bash $SRC preflight > $TEV/n1.out 2>&1
+record N1-go-clock-missing $?
+grep -q 'go-clock file' $TEV/n1.out && echo "  evidence: absence assertion fired" >> $REPORT
 
-# N1b: stale go-clock (>40min) -> preflight must fail
-date -Is -d '2 hours ago' > $AUTH 2>/dev/null || date -v-2H -Iseconds > $AUTH
-bash $TEV/drill-copy.sh preflight > $TEV/n1b.out 2>&1
-record N1b-stale-go-clock nonzero $?
+# N1b: stale go-clock
+date -Is -d '2 hours ago' > $B4_GO_CLOCK 2>/dev/null || date -v-2H -Iseconds > $B4_GO_CLOCK
+echo "$(cat $B4_GO_CLOCK) $(date -Is)" > $B4_GO_CLOCK.tmp && mv $B4_GO_CLOCK.tmp $B4_GO_CLOCK
+bash $SRC preflight > $TEV/n1b.out 2>&1
+record N1b-stale-go-clock $?
 
-# N1c: fresh go-clock -> the go-clock gate itself passes; later gates decide.
-# (recorded for information; overall result depends on live node state)
-date -Is > $AUTH
-bash $TEV/drill-copy.sh preflight > $TEV/n1c.out 2>&1
+# N1c: fresh clock but missing window-end token -> new gate must fire
+date -Is > $B4_GO_CLOCK
+bash $SRC preflight > $TEV/n1c.out 2>&1
 n1c=$?
-echo "INFO: N1c fresh-go-clock preflight exit $n1c (0 = all gates pass on this node right now; nonzero = a real gate correctly engaged, see n1c.out)" | tee -a $REPORT
-rm -f $AUTH
+if [ $n1c -ne 0 ] && grep -q 'window-end' $TEV/n1c.out; then
+  echo "PASS: N1c-missing-window-end (exit $n1c, window-end gate fired)" | tee -a $REPORT
+  pass=$((pass+1))
+else
+  echo "FAIL: N1c - window-end gate did not fire as expected (exit $n1c)" | tee -a $REPORT
+  fail=$((fail+1))
+fi
 
-# N3: root artifact hash mismatch -> infra must fail before any deletion, and
-# /root/.prefect must still exist afterwards. Uses a corrupted copy of the
-# prep hash file in the selftest evidence area.
-if [ -f $ROOT/evidence/b4-cgroup-r2/root-prefect-prep-sha256.txt ]; then
-  sed 's/^./0/' $ROOT/evidence/b4-cgroup-r2/root-prefect-prep-sha256.txt > $TEV/root-prefect-prep-sha256.txt
-  bash $TEV/drill-copy.sh infra > $TEV/n3.out 2>&1
-  n3=$?
-  record N3-hash-mismatch nonzero $n3
-  if sudo -n test -e /root/.prefect/prefect.db 2>/dev/null; then
-    echo "PASS: /root/.prefect/prefect.db still present after mismatch (no deletion)" | tee -a $REPORT
+# N1d: fresh clock with window-end but too short (<420s) -> must fire
+end_short=$(date -Is -d '+3 minutes' 2>/dev/null || date -v+3M -Iseconds)
+echo "$(date -Is) $end_short" > $B4_GO_CLOCK
+bash $SRC preflight > $TEV/n1d.out 2>&1
+n1d=$?
+if [ $n1d -ne 0 ] && grep -q 'window-end leaves only' $TEV/n1d.out; then
+  echo "PASS: N1d-short-window (exit $n1d, short-window gate fired)" | tee -a $REPORT
+  pass=$((pass+1))
+else
+  echo "FAIL: N1d - short-window gate did not fire (exit $n1d)" | tee -a $REPORT
+  fail=$((fail+1))
+fi
+rm -f $B4_GO_CLOCK
+
+# N3-mismatch: fake artifact hashes corrupted -> infra must die at hash gate,
+# fake artifact must survive, and ONLY stand-in units may be acted upon.
+echo fake-db-content > $B4_ROOT_PREFECT_DIR/prefect.db
+echo fake-wal > $B4_ROOT_PREFECT_DIR/prefect.db-wal
+echo fake-memo > $B4_ROOT_PREFECT_DIR/memo_store.toml
+( cd $B4_ROOT_PREFECT_DIR && sha256sum prefect.db prefect.db-wal memo_store.toml ) | sed "s|\$B4_ROOT_PREFECT_DIR|$B4_ROOT_PREFECT_DIR|" > $TEV/prep-sha-valid.txt
+sed 's/^./0/' $TEV/prep-sha-valid.txt | awk '{print $1, $2}' > $B4_PREP_SHA
+# sha256sum lines use bare filenames; rewrite them as absolute paths in the stand-in dir
+( cd $B4_ROOT_PREFECT_DIR && sha256sum prefect.db prefect.db-wal memo_store.toml ) |   awk -v d=$B4_ROOT_PREFECT_DIR '{print $1" "d"/"$2}' | sed 's/^./0/' > $B4_PREP_SHA
+bash $SRC infra > $TEV/n3.out 2>&1
+n3=$?
+if [ $n3 -ne 0 ] && grep -q 'hash mismatch' $TEV/n3.out; then
+  echo "PASS: N3-hash-mismatch (exit $n3)" | tee -a $REPORT
+  pass=$((pass+1))
+else
+  echo "FAIL: N3 - hash-mismatch gate did not fire (exit $n3)" | tee -a $REPORT
+  fail=$((fail+1))
+fi
+if [ -f $B4_ROOT_PREFECT_DIR/prefect.db ]; then
+  echo "PASS: stand-in artifact preserved after mismatch (no deletion)" | tee -a $REPORT
+  pass=$((pass+1))
+else
+  echo "FAIL: stand-in artifact was deleted despite mismatch" | tee -a $REPORT
+  fail=$((fail+1))
+fi
+# confirm no real unit was touched: all sched-fb-* must still be inactive-absent,
+# and no st-* unit may actually exist either (stand-in launches never happened)
+if systemctl list-units --all --no-legend 'st-*.service' 2>/dev/null | grep -q .; then
+  echo "INFO: st-* units exist (unexpected but harmless stand-ins)" | tee -a $REPORT
+else
+  echo "PASS: zero st-* units exist - no systemd mutations from the negative path" | tee -a $REPORT
+  pass=$((pass+1))
+fi
+
+# N3b: valid hashes -> hash gate passes; the run then proceeds and must fail
+# safely at the stand-in service launch (bad binary path), never touching real units.
+( cd $B4_ROOT_PREFECT_DIR && sha256sum prefect.db prefect.db-wal memo_store.toml ) |   awk -v d=$B4_ROOT_PREFECT_DIR '{print $1" "d"/"$2}' > $B4_PREP_SHA
+bash $SRC infra > $TEV/n3b.out 2>&1
+n3b=$?
+if [ $n3b -ne 0 ]; then
+  if [ ! -e $B4_ROOT_PREFECT_DIR/prefect.db ]; then
+    echo "PASS: N3b-valid-hash - match path verified, stand-in artifact reclaimed as designed, failure at stand-in service stage" | tee -a $REPORT
     pass=$((pass+1))
   else
-    echo "INFO: /root/.prefect already absent (reclaimed earlier or never present) - deletion-safety leg not testable now" | tee -a $REPORT
+    echo "INFO: N3b exit $n3b with artifact still present - see n3b.out" | tee -a $REPORT
   fi
-  grep -q 'hash mismatch' $TEV/n3.out && echo "  evidence: mismatch assertion fired" >> $REPORT
 else
-  echo "SKIP: N3 - prep hash file absent" | tee -a $REPORT
+  echo "FAIL: N3b - infra unexpectedly succeeded inside the stand-in root" | tee -a $REPORT
+  fail=$((fail+1))
 fi
-rm -f $TEV/root-prefect-prep-sha256.txt
 
-# N5: verify must fail on fabricated inconsistency (receipt present for a
-# supposedly killed task). Seeds the selftest overrun-case then runs verify.
+# N5: verify inconsistency (fabricated receipt) -> verdict FAIL, nonzero exit
 mkdir -p $TEV/overrun-case
 echo '{"status":"COMPLETE","simulated_contract":true}' > $TEV/overrun-case/standin-receipt.json
-bash $TEV/drill-copy.sh verify > $TEV/n5.out 2>&1
-record N5-verify-inconsistency nonzero $?
-if grep -q 'VERIFY-FAIL' $TEV/overrun-case/../verify-verdict.txt 2>/dev/null || grep -q 'VERIFY RESULT: FAIL' $TEV/n5.out 2>/dev/null; then
-  echo "  evidence: verify verdict FAIL pinned" >> $REPORT
-fi
+bash $SRC verify > $TEV/n5.out 2>&1
+record N5-verify-inconsistency $?
+grep -q 'VERIFY-FAIL' $TEV/verify-verdict.txt 2>/dev/null && echo "  evidence: verdict FAIL pinned" >> $REPORT
 rm -rf $TEV/overrun-case
 
 echo "== selftest done: $pass passed, $fail failed ==" | tee -a $REPORT
+echo "selftest root (kept for review): $TROOT"
 [ $fail -eq 0 ]

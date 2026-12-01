@@ -20,20 +20,28 @@
 # 05:30-09:30 / 17:30-22:30 CST; no active non-infrastructure systemd scopes;
 # no >1.5G RSS non-pilot process; MemAvailable >= 3 GiB; pilot db readable.
 set -euo pipefail
-ROOT=/srv/agentdock/scheduler-first-batch
+# ROOT is overridable ONLY for isolated selftests (stand-in root without real
+# binaries); production runs always use the default pilot root.
+ROOT=${B4_ROOT:-/srv/agentdock/scheduler-first-batch}
 export PREFECT_HOME=$ROOT/prefect-home
 export PREFECT_API_URL=http://127.0.0.1:4200/api
 PY=$ROOT/env/bin/python
 P=$ROOT/env/bin/prefect
 AD=$ROOT/adapter
-EV=$ROOT/evidence/b4-cgroup-r2
-mkdir -p $EV
 
-SRV=sched-fb-server.service
-SNK=sched-fb-sink.service
-WDG=sched-fb-watchdog.service
-WRK=sched-fb-worker.service
-TSK=sched-fb-task.service
+# Effect targets are overridable ONLY so negative selftests can run entirely
+# against isolated stand-ins. Production values are the defaults; the selftest
+# harness is required to override every one of them and prove isolation.
+SRV=${B4_SRV_UNIT:-sched-fb-server.service}
+SNK=${B4_SNK_UNIT:-sched-fb-sink.service}
+WDG=${B4_WDG_UNIT:-sched-fb-watchdog.service}
+WRK=${B4_WRK_UNIT:-sched-fb-worker.service}
+TSK=${B4_TSK_UNIT:-sched-fb-task.service}
+EV=${B4_EVIDENCE_DIR:-$ROOT/evidence/b4-cgroup-r2}
+AUTH_FILE=${B4_GO_CLOCK:-$ROOT/evidence/b4-cgroup/b4-r2-go-clock.txt}
+ROOT_PREFECT_DIR=${B4_ROOT_PREFECT_DIR:-/root/.prefect}
+PREP_SHA=${B4_PREP_SHA:-$EV/root-prefect-prep-sha256.txt}
+mkdir -p $EV
 
 phase=$1
 
@@ -43,7 +51,11 @@ closeout() {
   # Safe closeout of drill-owned units only; idempotent, best-effort, evidence-pinned.
   {
     echo "=== closeout $(date -Is) reason: $1 ==="
-    sudo -n systemctl stop $TSK $WRK 2>&1 || true
+    for u in $TSK $WRK; do
+      if systemctl status $u --no-pager >/dev/null 2>&1; then
+        sudo -n systemctl stop $u 2>&1 || true
+      fi
+    done
     sleep 2
     for u in $TSK $WRK; do
       echo "$u: $(systemctl show $u -p ActiveState,SubState --value 2>/dev/null | tr '
@@ -94,17 +106,16 @@ case $phase in
 
 preflight)
   log "== preflight $(date -Is) =="
-  AUTH=/srv/agentdock/scheduler-first-batch/evidence/b4-cgroup/b4-r2-go-clock.txt
-  if [ ! -f "$AUTH" ]; then
-    die "go-clock file $AUTH absent - Owner relay of the P12-verified idle clock required"
+  if [ ! -f "$AUTH_FILE" ]; then
+    die "go-clock file $AUTH_FILE absent - Owner relay of the P12-verified idle clock required"
   fi
-  clock_line=$(cat $AUTH)
+  clock_line=$(cat $AUTH_FILE)
   log "go-clock: $clock_line"
   age=$($PY -c "
 import sys
 from datetime import datetime, timezone
 try:
-    line = open('$AUTH').read().strip().split()[0]
+    line = open('$AUTH_FILE').read().strip().split()[0]
     t = datetime.fromisoformat(line.replace('Z', '+00:00'))
     print(int((datetime.now(timezone.utc) - t.astimezone(timezone.utc)).total_seconds()))
 except Exception as e:
@@ -117,6 +128,29 @@ except Exception as e:
     die "go-clock age $age seconds outside the 2400s validity window - P12 must re-verify idle state"
   fi
   log "go-clock age $age seconds within 40min validity"
+  window_end=$($PY -c "
+import sys
+from datetime import datetime, timezone
+try:
+    toks = open('$AUTH_FILE').read().strip().split()
+    if len(toks) < 2:
+        print('missing')
+    else:
+        end = datetime.fromisoformat(toks[1].replace('Z', '+00:00'))
+        print(int((end.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds()))
+except Exception:
+    print('parse-error')
+" 2>/dev/null)
+  if [ "$window_end" = missing ]; then
+    die "go-clock lacks the window-end ISO token (format: <idle-verified-at> <window-end>) - cannot bound the run inside the released window"
+  fi
+  if [ "$window_end" = parse-error ]; then
+    die "go-clock window-end token is not an ISO timestamp"
+  fi
+  if [ "$window_end" -lt 420 ]; then
+    die "go-clock window-end leaves only $window_end seconds - the ~7min drill plus closeout would not fit safely"
+  fi
+  log "go-clock window-end $window_end seconds ahead - drill fits inside the released window"
   hm=$(date +%H%M)
   if [ $hm -ge 530 -a $hm -lt 930 ] || [ $hm -ge 1730 -a $hm -lt 2230 ]; then
     die "inside protected window"
@@ -149,6 +183,10 @@ try:
     con = sqlite3.connect('file:/srv/agentdock/scheduler-first-batch/prefect-home/prefect.db?mode=ro&immutable=1', uri=True)
     print('pilot db flow runs:', con.execute('select count(*) from flow_run').fetchone()[0])
     print('pilot db deployments:', con.execute('select count(*) from deployment').fetchone()[0])
+    active = con.execute('select count(*) from flow_run where state_type in (\'SCHEDULED\',\'PENDING\',\'RUNNING\',\'CANCELLING\',\'PAUSED\')').fetchone()[0]
+    print('pilot db active runs:', active)
+    if active:
+        print('active runs present - refusing to drill beside live work'); sys.exit(3)
 except Exception as e:
     print('pilot db unreadable:', e); sys.exit(2)
 " 2>&1 | tee -a $EV/preflight.log || die "pilot db unreadable or empty"
@@ -158,7 +196,11 @@ except Exception as e:
 
 infra)
   log "== infra rebuild $(date -Is) =="
-  sudo -n systemctl stop $SRV 2>&1 | tee -a $EV/infra.log || die "systemctl stop $SRV command failed"
+  if systemctl status $SRV --no-pager >/dev/null 2>&1; then
+    sudo -n systemctl stop $SRV 2>&1 | tee -a $EV/infra.log || die "systemctl stop $SRV command failed"
+  else
+    log "server unit $SRV not loaded - nothing to stop (post-incident consistent state)"
+  fi
   for w in 1 2 3 4 5 6; do
     st=$(systemctl show $SRV -p ActiveState --value 2>/dev/null || echo unknown)
     [ "$st" != active ] && [ "$st" != deactivating ] && break
@@ -170,8 +212,8 @@ infra)
     die "server still active after stop - refusing to rebuild over a live unknown-state service"
   fi
   sudo -n systemctl reset-failed $SNK $WDG 2>/dev/null || true
-  prep_sha=$EV/root-prefect-prep-sha256.txt
-  if [ ! -f $prep_sha ]; then
+  prep_sha=$PREP_SHA
+  if [ ! -f "$prep_sha" ]; then
     die "prep hash file $prep_sha missing - cannot verify root artifact identity"
   fi
   mismatches=0
@@ -180,16 +222,19 @@ infra)
     echo "$file want=$want got=$got" >> $EV/root-prefect-verify.txt
     if [ "$want" != "$got" ]; then mismatches=$((mismatches+1)); fi
   done < <(awk '{print $1, $2}' $prep_sha | grep -v db-shm)
-  if sudo -n test -f /root/.prefect/prefect.db-shm 2>/dev/null; then
+  if sudo -n test -f "$ROOT_PREFECT_DIR/prefect.db-shm" 2>/dev/null; then
     echo "note: db-shm presence is runtime-dependent, excluded from identity check" >> $EV/root-prefect-verify.txt
   fi
   cat $EV/root-prefect-verify.txt | tee -a $EV/infra.log
   if [ $mismatches -gt 0 ]; then
     die "root artifact hash mismatch in $mismatches file(s) - identity uncertain, artifact preserved, no deletion"
   fi
-  sudo -n rm -rf /root/.prefect || die "rm -rf /root/.prefect failed"
-  if sudo -n test -e /root/.prefect; then
-    die "/root/.prefect still exists after rm"
+  if [ "$ROOT_PREFECT_DIR" = /root/.prefect ] && [ -z "${B4_ALLOW_REAL_ROOT_RECLAIM:-}" ]; then
+    die "refusing to reclaim the real /root/.prefect without explicit B4_ALLOW_REAL_ROOT_RECLAIM - Owner approval required"
+  fi
+  sudo -n rm -rf "$ROOT_PREFECT_DIR" || die "rm -rf $ROOT_PREFECT_DIR failed"
+  if sudo -n test -e "$ROOT_PREFECT_DIR"; then
+    die "$ROOT_PREFECT_DIR still exists after rm"
   fi
   log "root artifact verified identical to prep capture and reclaimed"
   sudo -n systemd-run --system --unit=$SRV --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$ROOT     --property=MemoryMax=600M --property=CPUQuota=150% --property=KillMode=control-group     --property=Description='first-batch prefect server r2'     --property=Environment=PREFECT_HOME=$ROOT/prefect-home     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     $ROOT/env/bin/prefect server start --host 127.0.0.1 --port 4200 > $EV/infra-server-launch.txt 2>&1 || die "systemd-run server command failed"
@@ -217,6 +262,12 @@ infra)
   esac
   if [ "$n" -lt 14 ]; then
     die "server sees only $n flow runs - wrong database binding, abort before any drill"
+  fi
+  deps=$(curl -sf -m 8 -X POST http://127.0.0.1:4200/api/deployments/count -H 'Content-Type: application/json' -d '{}' 2>/dev/null || echo 0)
+  pools=$(curl -sf -m 8 -X POST http://127.0.0.1:4200/api/work_pools/count -H 'Content-Type: application/json' -d '{}' 2>/dev/null || echo 0)
+  log "server deployments=$deps work_pools=$pools"
+  if [ "$deps" -lt 1 ] || [ "$pools" -lt 1 ]; then
+    die "server lacks deployments/work pools - not bound to the pilot database"
   fi
   ss -tln 2>/dev/null | grep 127.0.0.1:4200 >> $EV/infra.log || die "4200 not listening on loopback"
   ss -tln 2>/dev/null | grep 127.0.0.1:4299 >> $EV/infra.log || die "4299 sink not listening on loopback"
@@ -247,7 +298,22 @@ run)
   probe_pid=$!
   log "controlplane probe pid $probe_pid"
   $P deployment run 'first-batch-daily/first-batch-daily' -p market_date=2026-11-20     -p "run_dir=$RUNDIR" -p 'extra=["--hold-seconds","8","--allocate-mb","768"]' > $EV/overrun-trigger.txt 2>&1 || die "deployment run trigger failed"
-  log "overrun triggered at $(date -Is) - 8s pre-hold then 768MB at ~80MB/s against 400M task cap"
+  TARGET=$($PY -c "
+import json, sys, urllib.request
+req = urllib.request.Request('http://127.0.0.1:4200/api/flow_runs/filter',
+    data=json.dumps({'sort':'START_TIME_DESC','limit':10}).encode(), headers={'Content-Type':'application/json'})
+try:
+    runs = json.load(urllib.request.urlopen(req, timeout=8))
+    hit = [r for r in runs if (r.get('parameters') or {}).get('run_dir') == '$RUNDIR']
+    print(hit[0]['id'] + ' ' + hit[0]['name'] if len(hit) == 1 else 'AMBIGUOUS:' + str(len(hit)))
+except Exception:
+    print('LOOKUP-FAIL')
+" 2>/dev/null)
+  case "$TARGET" in
+    AMBIGUOUS*|LOOKUP-FAIL|'') die "target run identity not uniquely pinned ($TARGET) after trigger - refusing to drill blind";;
+  esac
+  echo "$TARGET" > $EV/target-run.txt
+  log "overrun triggered at $(date -Is) - target run $TARGET - 8s pre-hold then 768MB against 400M cap"
   WPID=$(systemctl show $WRK -p MainPID --value 2>/dev/null)
   if [ -z "$WPID" ] || [ "$WPID" = 0 ]; then die "worker MainPID unreadable"; fi
   MIGRATED=0
@@ -402,7 +468,21 @@ for r in json.load(urllib.request.urlopen(req, timeout=8)):
     msg = str((r.get('state') or {}).get('message'))[:130]
     print('run:', r['name'], r['state_type'], '|', msg)
 " 2>&1 | tee $EV/platform-state.txt | tee -a $EV/verify.log || echo "VERIFY-FAIL: platform state probe error" >> $VERDICT
-  topstate=$(grep '^run:' $EV/platform-state.txt 2>/dev/null | head -1 | awk '{print $3}' || echo none)
+  trid=$(awk '{print $1}' $EV/target-run.txt 2>/dev/null || echo none)
+  if [ "$trid" != none ]; then
+    tstate=$($PY -c "
+import json, urllib.request
+try:
+    r = json.load(urllib.request.urlopen('http://127.0.0.1:4200/api/flow_runs/$trid', timeout=8))
+    print(r['state_type'])
+except Exception:
+    print('probe-error')
+" 2>/dev/null)
+    echo "target run $trid state: $tstate" | tee -a $EV/verify.log
+    topstate=$tstate
+  else
+    topstate=$(grep '^run:' $EV/platform-state.txt 2>/dev/null | head -1 | awk '{print $3}' || echo none)
+  fi
   case "$topstate" in
     FAILED|CRASHED) echo "verify-pass: overrun run terminal as $topstate" >> $VERDICT;;
     *) echo "VERIFY-FAIL: overrun run not in expected terminal state (got $topstate)" >> $VERDICT;;

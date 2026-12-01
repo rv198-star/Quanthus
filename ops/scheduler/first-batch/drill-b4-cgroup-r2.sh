@@ -292,16 +292,12 @@ infra)
   fi
   cat $EV/root-prefect-verify.txt | tee -a $EV/infra.log
   if [ $mismatches -gt 0 ]; then
-    die "root artifact hash mismatch in $mismatches file(s) - identity uncertain, artifact preserved, no deletion"
+    die "root artifact hash mismatch in $mismatches file(s) - identity uncertain; the round cannot start on unverified state"
   fi
-  if [ "$ROOT_PREFECT_DIR" = /root/.prefect ] && [ -z "${B4_ALLOW_REAL_ROOT_RECLAIM:-}" ]; then
-    die "refusing to reclaim the real /root/.prefect without explicit B4_ALLOW_REAL_ROOT_RECLAIM - Owner approval required"
-  fi
-  sudo -n rm -rf "$ROOT_PREFECT_DIR" || die "rm -rf $ROOT_PREFECT_DIR failed"
-  if sudo -n test -e "$ROOT_PREFECT_DIR"; then
-    die "$ROOT_PREFECT_DIR still exists after rm"
-  fi
-  log "root artifact verified identical to prep capture and reclaimed"
+  # attended one-shot scope per the chief planner: the legacy root artifact is
+  # hash-verified for identity and otherwise left untouched. Its disposal is a
+  # separate cleanup task, not part of this drill.
+  log "root artifact identity verified against prep capture; left in place for the separate cleanup (no deletion in this round)"
   sudo -n systemd-run --system --unit=$SRV --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$ROOT     --property=MemoryMax=600M --property=CPUQuota=150% --property=KillMode=control-group     --property=Description='first-batch prefect server r2'     --property=Environment=PREFECT_HOME=$ROOT/prefect-home     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     $ROOT/env/bin/prefect server start --host 127.0.0.1 --port 4200 > $EV/infra-server-launch.txt 2>&1 || die "systemd-run server command failed"
   sudo -n systemd-run --system --unit=$SNK --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$AD     --property=MemoryMax=100M --property=CPUQuota=50% --property=KillMode=control-group     --property=Description='first-batch alert sink r2'     --property=Environment=PILOT_ROOT=$ROOT     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     $PY $AD/prefect_adapter.py sink > $EV/infra-sink-launch.txt 2>&1 || die "systemd-run sink command failed"
   sudo -n systemd-run --system --unit=$WDG --replace     --property=Type=exec --property=User=agentdock     --property=WorkingDirectory=$AD     --property=MemoryMax=200M --property=CPUQuota=50% --property=KillMode=control-group     --property=Description='first-batch watchdog r2'     --property=Environment=PILOT_ROOT=$ROOT     --property=Environment=PREFECT_API_URL=http://127.0.0.1:4200/api     $PY $AD/prefect_adapter.py watchdog --pool first-batch-pool --pending-grace 30 --running-grace 90 --interval 4 > $EV/infra-watchdog-launch.txt 2>&1 || die "systemd-run watchdog command failed"
@@ -609,6 +605,26 @@ except Exception:
   else
     echo "verify-pass: no orphan runner/standin processes" >> $VERDICT
   fi
+  # explicit business-subprocess accounting: the allocating standin must be
+  # gone everywhere (not only ppid-1 orphans), and the adapter record must not
+  # claim a clean exit-zero for an externally killed entry.
+  remnant=$(pgrep -af standin_business 2>/dev/null | grep -F "$RUNDIR" || true)
+  if [ -n "$remnant" ]; then
+    echo "VERIFY-FAIL: allocating business subprocess still alive: $remnant" >> $VERDICT
+  else
+    echo "verify-pass: allocating business subprocess exited, no live remnant for this run_dir" >> $VERDICT
+  fi
+  if [ -f $RUNDIR/adapter-record.json ]; then
+    rc=$($PY -c "import json;print(json.load(open('$RUNDIR/adapter-record.json')).get('exit_code'))" 2>/dev/null || echo probe-error)
+    echo "adapter record exit_code: $rc" | tee -a $EV/verify.log
+    if [ "$rc" = 0 ]; then
+      echo "VERIFY-FAIL: adapter record claims exit 0 for an OOM-killed entry - classification inconsistent" >> $VERDICT
+    else
+      echo "verify-pass: adapter record exit_code $rc consistent with an externally killed entry" >> $VERDICT
+    fi
+  else
+    echo "verify-pass: no adapter record (runner died before writing - expected in the engine-kill branch)" >> $VERDICT
+  fi
   badrows=$(awk 'NR>1 && $2!="active"' $EV/controlplane-probe.txt 2>/dev/null | wc -l)
   rows=$(awk 'NR>1' $EV/controlplane-probe.txt 2>/dev/null | wc -l)
   if [ "$badrows" -gt 0 ]; then
@@ -653,7 +669,16 @@ except Exception:
 import json
 try:
     d = json.load(open('$f'))
-    print('hit' if '$trid' in json.dumps(d) else '')
+    if d.get('kind') != 'worker-zombie':
+        print('')
+    else:
+        det = d.get('detail') or {}
+        ids = []
+        for key in ('crash_loss_without_receipt', 'crashed_with_orphan_receipt', 'findings'):
+            for item in det.get(key) or []:
+                if isinstance(item, dict) and item.get('run_id'):
+                    ids.append(item['run_id'])
+        print('hit' if '$trid' in ids else '')
 except Exception:
     print('')
 " 2>/dev/null)

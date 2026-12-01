@@ -157,11 +157,16 @@ echo "preflight ok $cdig reseed" > $TEV/runstate
 bash $SRC infra > $TEV/n3b.out 2>&1
 n3b=$?
 if [ $n3b -ne 0 ]; then
-  if [ ! -e $B4_ROOT_PREFECT_DIR/prefect.db ]; then
-    echo "PASS: N3b-valid-hash - match path verified, stand-in artifact reclaimed as designed, failure at stand-in service stage" | tee -a $REPORT
+  if [ -e $B4_ROOT_PREFECT_DIR/prefect.db ]; then
+    echo "PASS: N3b-valid-hash - match path verified, stand-in artifact preserved per attended-scope (no deletion), failure at stand-in service stage" | tee -a $REPORT
     pass=$((pass+1))
   else
-    echo "INFO: N3b exit $n3b with artifact still present - see n3b.out" | tee -a $REPORT
+    echo "FAIL: N3b - stand-in artifact vanished although this round must never delete it" | tee -a $REPORT
+    fail=$((fail+1))
+  fi
+  if grep -q 'left in place' $TEV/n3b.out; then
+    echo "PASS: N3b no-deletion note logged" | tee -a $REPORT
+    pass=$((pass+1))
   fi
 else
   echo "FAIL: N3b - infra unexpectedly succeeded inside the stand-in root" | tee -a $REPORT

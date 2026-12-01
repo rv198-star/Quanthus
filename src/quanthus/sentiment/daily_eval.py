@@ -581,9 +581,14 @@ def seal(
         },
         "members": {str(path.relative_to(folder)): digest(path) for path in files},
     }
+    receipt["sealed_at"] = datetime.now(BJT).isoformat()
     _atomic(folder / "SEALED.json", receipt)
     proof = publication(folder / "SEALED.json", day.opening, datetime.now(BJT))
     _atomic(folder / "PUBLICATION.json", proof)
+    completed_at = datetime.now(BJT)
+    if completed_at.isoformat() != proof["published_at"]:
+        proof = publication(folder / "SEALED.json", day.opening, completed_at)
+        _atomic(folder / "PUBLICATION.json", proof)
     return receipt
 
 

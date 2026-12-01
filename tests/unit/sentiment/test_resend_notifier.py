@@ -29,6 +29,7 @@ def fixture(tmp_path):
                 "received_at": "2026-12-01T08:01:00+08:00",
                 "body_available_at": "2026-12-01T08:01:00+08:00",
                 "content_sha256": "a" * 64,
+                "grade": "official",
                 "state": "JUDGED",
                 "ordinal": 3,
             }
@@ -40,6 +41,7 @@ def fixture(tmp_path):
     receipt = {
         "result_date": "2026-12-01",
         "frozen_at": "2026-12-01T09:29:59+08:00",
+        "sealed_at": "2026-12-01T09:29:58+08:00",
         "versions": {"v2.6.13": "a", "v2.6.14": "b", "v2.6.15": "c"},
         "counts": {
             version: {"JUDGED": 1, "FILTERED": 0, "MISSING": 0}
@@ -89,6 +91,9 @@ def test_submitted_unverified_receipt_and_idempotency(tmp_path, monkeypatch):
     assert result["message_id"] == "email-1"
     assert result["idempotency_key"].startswith("p11-759-sealed:2026-12-01:")
     assert result["recipient"] == "61718@qq.com"
+    assert result["sealed_at"] == "2026-12-01T09:29:58+08:00"
+    assert result["data_confidence"] == ["official"]
+    assert result["missing_items"] == []
     second = resend.send(sealed, tmp_path / "out")
     assert second["status"] == "skipped"
 
@@ -149,3 +154,23 @@ def test_late_publication_is_not_sent(tmp_path, monkeypatch):
         resend.send(sealed, tmp_path / "out", expected_result_date="2026-12-01")["reason"]
         == "PUBLICATION_NOT_ON_TIME"
     )
+
+
+def test_input_window_incomplete_writes_named_skip_receipt(tmp_path, monkeypatch):
+    sealed = fixture(tmp_path)
+    receipt = json.loads((sealed / "SEALED.json").read_text())
+    receipt["missing_windows"] = [["2026-12-01T08:00:00+08:00", "2026-12-01T09:00:00+08:00"]]
+    (sealed / "SEALED.json").write_text(json.dumps(receipt) + "\n")
+    publication = json.loads((sealed / "PUBLICATION.json").read_text())
+    publication["receipt_sha256"] = hashlib.sha256(
+        (sealed / "SEALED.json").read_bytes()
+    ).hexdigest()
+    (sealed / "PUBLICATION.json").write_text(json.dumps(publication) + "\n")
+    monkeypatch.setenv("QUANTHUS_RESEND_API_KEY", "secret")
+    monkeypatch.setenv("QUANTHUS_RESEND_FROM", "report@example.com")
+    result = resend.send(sealed, tmp_path / "out", expected_result_date="2026-12-01")
+    assert result["reason"] == "INPUT_WINDOW_INCOMPLETE"
+    transport = tmp_path / "out/2026-12-01/TRANSPORT-RECEIPT.json"
+    saved = json.loads(transport.read_text())
+    assert saved["delivery_status"] == "not_sent_input_incomplete"
+    assert saved["attempts"] == 0

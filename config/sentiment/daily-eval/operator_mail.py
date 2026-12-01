@@ -30,10 +30,15 @@ def _value(card: dict[str, Any], names: tuple[str, ...], default: Any = None) ->
     return default
 
 
-def _confidence(card: dict[str, Any]) -> Any:
+def _model_confidence(card: dict[str, Any]) -> Any:
     return _value(
         card, ("joint_probability", "direction_confidence", "object_probability", "confidence")
     )
+
+
+def _evidence_confidence(card: dict[str, Any]) -> str:
+    value = _value(card, ("data_confidence", "source_confidence", "evidence_confidence", "grade"))
+    return str(value) if value is not None else "UNKNOWN"
 
 
 def _state(card: dict[str, Any]) -> str:
@@ -68,8 +73,9 @@ def _project_card(version: str, card: dict[str, Any]) -> dict[str, Any]:
         "event": _value(card, ("matter", "id", "item_key"), "UNNAMED"),
         "impact_scope": _value(card, ("instrument", "target", "primary_target"), "UNAVAILABLE"),
         "direction": direction,
-        "confidence": _confidence(card),
-        "data_confidence": _confidence(card),
+        "confidence": _model_confidence(card),
+        "model_confidence": _model_confidence(card),
+        "data_confidence": _evidence_confidence(card),
         "evidence_time": _value(card, ("cutoff", "received_at", "first_seen"), "UNAVAILABLE"),
         "source_arrival_at": _value(
             card, ("received_at", "body_available_at", "first_seen"), "UNAVAILABLE"
@@ -94,8 +100,16 @@ def _merge(brief: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
                 "impact_scope": sorted({str(row["impact_scope"]) for row in rows}),
                 "direction": {row["version"]: row["direction"] for row in rows},
                 "confidence": {row["version"]: row["confidence"] for row in rows},
+                "model_confidence": {row["version"]: row["model_confidence"] for row in rows},
+                "data_confidence": {row["version"]: row["data_confidence"] for row in rows},
+                "source_arrival_at": {
+                    row["version"]: [row["source_arrival_at"]]
+                    for row in rows
+                    if row["source_arrival_at"] not in (None, "UNAVAILABLE")
+                },
                 "evidence_time": sorted({str(row["evidence_time"]) for row in rows}),
                 "data_missing": sorted({item for row in rows for item in row["data_missing"]}),
+                "missing_items": sorted({item for row in rows for item in row["missing_items"]}),
                 "status": {row["version"]: row["status"] for row in rows},
                 "versions": rows,
             }
@@ -139,7 +153,7 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
         "summary": summary,
         "cards": cards,
         "sealed_package_sha256": digest(receipt_path),
-        "sealed_at": receipt.get("frozen_at"),
+        "sealed_at": receipt.get("sealed_at"),
         "published_at": publication["published_at"],
         "publication_status": publication["status"],
         "counts": counts,

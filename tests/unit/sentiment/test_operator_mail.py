@@ -1,10 +1,9 @@
 import hashlib
 import json
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 import pytest
-
-from importlib.util import module_from_spec, spec_from_file_location
 
 MODULE = Path(__file__).parents[3] / "config/sentiment/daily-eval/operator_mail.py"
 spec = spec_from_file_location("operator_mail", MODULE)
@@ -29,6 +28,7 @@ def _fixture(tmp_path):
                 "first_seen": "2026-11-30T10:00:00+08:00",
                 "body_available_at": "2026-11-30T10:01:00+08:00",
                 "content_sha256": "a" * 64,
+                "grade": "official",
                 "state": "JUDGED",
                 "ordinal": 3,
             }
@@ -40,6 +40,7 @@ def _fixture(tmp_path):
     receipt = {
         "result_date": "2026-12-01",
         "frozen_at": "2026-12-01T09:29:59+08:00",
+        "sealed_at": "2026-12-01T09:29:58+08:00",
         "members": {"BRIEF-CARDS.json": hashlib.sha256(brief_bytes).hexdigest()},
         "counts": {
             version: {"JUDGED": 1, "FILTERED": 0, "MISSING": 0}
@@ -66,6 +67,9 @@ def test_build_operator_only_package(tmp_path):
     assert package["send_enabled"] is True
     assert len(package["cards"]) == 1
     assert set(package["cards"][0]["direction"]) == set(operator_mail.VERSIONS)
+    assert set(package["cards"][0]["data_confidence"].values()) == {"official"}
+    assert set(package["cards"][0]["model_confidence"]) == set(operator_mail.VERSIONS)
+    assert package["sealed_at"] == "2026-12-01T09:29:58+08:00"
     draft = (tmp_path / "mail/EMAIL-DRAFT.md").read_text()
     assert "sealed package SHA256" in draft
     assert "P6 notification transport" not in draft

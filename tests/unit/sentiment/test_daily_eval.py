@@ -75,5 +75,6 @@ def test_seal_counts_missing_versions_and_distinguishes_missing_slot(tmp_path):
     assert receipt["missing_slots"] == ["night"]
     assert all(x == {"JUDGED": 0, "FILTERED": 0, "MISSING": 1} for x in receipt["counts"].values())
     assert read(tmp_path / "SEALED.json") == receipt
+    assert receipt["sealed_at"]
     assert verified_publication(tmp_path)["status"] == "ON_TIME"
     assert all(digest(tmp_path / file) == sha for file, sha in receipt["members"].items())

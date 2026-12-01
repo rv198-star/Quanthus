@@ -61,6 +61,48 @@ def _retryable_http(code: int) -> bool:
     return code == 429 or 500 <= code <= 599
 
 
+def _flatten_strings(value: object) -> list[str]:
+    if isinstance(value, dict):
+        result = []
+        for item in value.values():
+            result.extend(_flatten_strings(item))
+        return result
+    if isinstance(value, (list, tuple, set)):
+        result = []
+        for item in value:
+            result.extend(_flatten_strings(item))
+        return result
+    if value in (None, "", "UNAVAILABLE"):
+        return []
+    return [str(value)]
+
+
+def _skip_receipt(
+    output: Path, result_date: str, package_sha: str, sealed_at: str | None, reason: str
+) -> dict[str, object]:
+    package_dir = output / result_date
+    transport = package_dir / "TRANSPORT-RECEIPT.json"
+    idempotency_key = f"p11-759-sealed:{result_date}:{package_sha}"
+    record = {
+        "schema": "quanthus.sentiment.resend-transport-receipt.v1",
+        "provider": "resend",
+        "message_id": None,
+        "http_status": None,
+        "submitted_at": None,
+        "attempts": 0,
+        "last_error": reason,
+        "delivery_status": "not_sent_input_incomplete",
+        "delivery_at": None,
+        "idempotency_key": idempotency_key,
+        "sealed_package_sha256": package_sha,
+        "sealed_at": sealed_at,
+        "result_date": result_date,
+        "receipt_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+    }
+    _atomic(transport, record)
+    return {"status": "not_ready", "reason": reason, "receipt": str(transport)}
+
+
 def send(sealed: Path, output: Path, expected_result_date: str | None = None) -> dict[str, object]:
     receipt_path = sealed / "SEALED.json"
     publication_path = sealed / "PUBLICATION.json"
@@ -76,6 +118,14 @@ def send(sealed: Path, output: Path, expected_result_date: str | None = None) ->
         return {"status": "not_ready", "reason": "SEALED_RESULT_DATE_MISMATCH"}
     if publication.get("status") != "ON_TIME":
         return {"status": "not_ready", "reason": "PUBLICATION_NOT_ON_TIME"}
+    if receipt.get("missing_windows") or receipt.get("missing_slots"):
+        return _skip_receipt(
+            output,
+            result_date,
+            package_sha,
+            receipt.get("sealed_at"),
+            "INPUT_WINDOW_INCOMPLETE",
+        )
     package_dir = output / result_date
     transport = package_dir / "TRANSPORT-RECEIPT.json"
     if transport.is_file():
@@ -157,7 +207,7 @@ def send(sealed: Path, output: Path, expected_result_date: str | None = None) ->
             "delivery_at": None,
             "idempotency_key": idempotency_key,
             "sealed_package_sha256": package_sha,
-            "sealed_at": receipt.get("frozen_at"),
+            "sealed_at": receipt.get("sealed_at"),
             "result_date": result_date,
             "versions": receipt.get("versions"),
             "recipient": recipient,
@@ -177,23 +227,31 @@ def send(sealed: Path, output: Path, expected_result_date: str | None = None) ->
         "delivery_at": None,
         "idempotency_key": idempotency_key,
         "sealed_package_sha256": package_sha,
-        "sealed_at": receipt.get("frozen_at"),
+        "sealed_at": receipt.get("sealed_at"),
         "result_date": result_date,
         "versions": receipt.get("versions"),
         "recipient": recipient,
         "receipt_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "data_confidence": sorted(
-            {str(card.get("data_confidence")) for card in draft.get("cards", [])}
+            {
+                value
+                for card in draft.get("cards", [])
+                for value in _flatten_strings(card.get("data_confidence"))
+            }
         ),
         "source_arrival_at": sorted(
             {
-                str(value)
+                value
                 for card in draft.get("cards", [])
-                for value in card.get("source_arrival_at", [])
+                for value in _flatten_strings(card.get("source_arrival_at"))
             }
         ),
         "missing_items": sorted(
-            {item for card in draft.get("cards", []) for item in card.get("missing_items", [])}
+            {
+                value
+                for card in draft.get("cards", [])
+                for value in _flatten_strings(card.get("missing_items"))
+            }
         ),
     }
     _atomic(transport, record)

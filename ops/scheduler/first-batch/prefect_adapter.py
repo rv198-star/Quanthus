@@ -313,9 +313,10 @@ def watchdog_once(
     disposals = []
     alerted_path = evidence_dir / "watchdog-alerted.json"
     try:
-        # entries are (kind, run-name) pairs; legacy plain run names map to orphan kind
+        # entries are (kind, run-id) pairs; legacy plain run names are kept as
+        # legacy-kind entries so they never collide with UUID-keyed dedupe
         alerted = set(
-            tuple(e) if isinstance(e, list) else ("orphan", e)
+            tuple(e) if isinstance(e, list) else ("legacy", e)
             for e in json.loads(alerted_path.read_text())
         )
     except Exception:
@@ -371,14 +372,15 @@ def watchdog_once(
         if receipt.exists():
             item = {
                 "run": run["name"],
+                "run_id": run["id"],
                 "state": run["state_type"],
                 "run_dir": run_dir,
                 "orphan_receipt": True,
             }
-            if ("orphan", run["name"]) not in alerted:
+            if ("orphan", run["id"]) not in alerted:
                 inconsistencies.append(item)
                 findings.append({**item, "age_seconds": 0.0, "disposal": "consistency-alert-only"})
-                alerted.add(("orphan", run["name"]))
+                alerted.add(("orphan", run["id"]))
             continue
         # Crash-loss audit: business demonstrably started (attempts recorded or
         # the lock file exists) yet ended without any terminal business artifact -
@@ -391,16 +393,17 @@ def watchdog_once(
         if started and not receipt.exists() and not refusal and not self_failure:
             item = {
                 "run": run["name"],
+                "run_id": run["id"],
                 "state": run["state_type"],
                 "run_dir": run_dir,
                 "crash_loss": True,
             }
-            if ("crash-loss", run["name"]) not in alerted:
+            if ("crash-loss", run["id"]) not in alerted:
                 crash_losses.append(item)
                 findings.append(
                     {**item, "age_seconds": 0.0, "disposal": "crash-loss-consistency-alert-only"}
                 )
-                alerted.add(("crash-loss", run["name"]))
+                alerted.add(("crash-loss", run["id"]))
     report = {
         "checked_at": now.isoformat(),
         "pool": pool,

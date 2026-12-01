@@ -51,12 +51,27 @@ RUNSTATE=$EV/runstate
 
 log() { echo "$@" | tee -a $EV/$phase.log; }
 
+clock_digest() {
+  sha256sum "$AUTH_FILE" 2>/dev/null | awk '{print $1}' | cut -c1-16
+}
+
 write_receipt() {
-  echo "$1 ok $(date -Is)" >> $RUNSTATE
+  # bound to THIS go-clock content: a receipt proves its phase ran under this
+  # exact release, never under an older one
+  echo "$1 ok $(clock_digest) $(date -Is)" >> $RUNSTATE
 }
 
 need_receipt() {
-  grep -q "^$1 ok " $RUNSTATE 2>/dev/null || die "phase-chain broken: missing success receipt for $1 - run phases in order through the controlled entry"
+  local cdig
+  cdig=$(clock_digest)
+  [ -z "$cdig" ] && die "cannot compute go-clock digest - effect phases need the release file"
+  grep -q "^$1 ok $cdig " $RUNSTATE 2>/dev/null || die "phase-chain broken: no success receipt for $1 bound to the current go-clock - rerun the chain from preflight under this release"
+}
+
+clear_receipts() {
+  # any chain failure invalidates the whole chain: later phases may never
+  # resume on stale partial receipts
+  rm -f $RUNSTATE 2>/dev/null || true
 }
 
 check_window() {
@@ -107,6 +122,7 @@ closeout() {
 
 die() {
   echo "FAIL($phase): $1" | tee -a $EV/$phase.log
+  clear_receipts
   closeout "die: $1"
   exit 1
 }
@@ -228,6 +244,14 @@ try:
 except Exception as e:
     print('pilot db unreadable:', e); sys.exit(2)
 " 2>&1 | tee -a $EV/preflight.log || die "pilot db unreadable or empty"
+  if [ -f $RUNSTATE ]; then
+    if grep -q "^preflight ok $(clock_digest) " $RUNSTATE 2>/dev/null; then
+      die "a chain already exists for this exact go-clock - refusing to double-run; use teardown first or ask the Owner for a fresh clock"
+    fi
+    log "discarding stale chain receipts from an earlier release: $(cat $RUNSTATE | tr '
+' '|')"
+    rm -f $RUNSTATE
+  fi
   census $EV/preflight-census.txt
   log "preflight PASS"
   write_receipt preflight
@@ -647,10 +671,12 @@ except Exception:
   cat $VERDICT | tee -a $EV/verify.log
   if grep -q '^VERIFY-FAIL' $VERDICT; then
     echo "VERIFY RESULT: FAIL" | tee -a $EV/verify.log
+    clear_receipts
     closeout "verify-fail"
     exit 1
   fi
   echo "VERIFY RESULT: PASS" | tee -a $EV/verify.log
+  write_receipt verify
   ;;
 
 teardown)
@@ -672,7 +698,21 @@ except Exception as e:
   log "active flow runs after teardown: $ACTIVE"
   free -m | sed -n 2p | tee -a $EV/teardown.log
   census $EV/teardown-census.txt
-  log 'teardown complete; server/sink/watchdog retained as loopback observation plane'
+  # consolidate the round terminal state: units, platform counts, verdict,
+  # oom evidence and business evidence in one pinned file
+  {
+    echo "=== round final state $(date -Is) ==="
+    echo "chain receipts: $(cat $RUNSTATE 2>/dev/null || echo none)"
+    echo "target run: $(cat $EV/target-run.txt 2>/dev/null || echo none)"
+    echo "verify verdict:"
+    cat $EV/verify-verdict.txt 2>/dev/null || echo '(no verdict)'
+    echo "oom evidence delta:"
+    cat $EV/memory-events-after.txt 2>/dev/null | head -12
+    echo "business evidence:"
+    cat $EV/business-evidence.txt 2>/dev/null | head -16
+  } > $EV/round-final-state.txt 2>&1
+  clear_receipts
+  log 'teardown complete; chain closed; server/sink/watchdog retained as loopback observation plane'
   ;;
 
 *)

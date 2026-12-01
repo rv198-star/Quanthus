@@ -103,11 +103,12 @@ rm -f $B4_GO_CLOCK
 
 # N3-mismatch: fake artifact hashes corrupted -> infra must die at hash gate,
 # fake artifact must survive, and ONLY stand-in units may be acted upon.
-# v4: infra enforces the phase chain and window revalidation, so seed the
-# preflight receipt and a valid go-clock first; the hash gate is what we test.
-echo "preflight ok selftest-seed" > $TEV/runstate
+# v4/v5: infra enforces the authorization-bound phase chain, so seed a valid
+# go-clock first, then receipts carrying THIS clock's digest.
 end_long=$(date -Is -d '+30 minutes' 2>/dev/null || date -v+30M -Iseconds)
 echo "$(date -Is) $end_long" > $B4_GO_CLOCK
+cdig=$(sha256sum $B4_GO_CLOCK | awk '{print $1}' | cut -c1-16)
+echo "preflight ok $cdig selftest-seed" > $TEV/runstate
 echo fake-db-content > $B4_ROOT_PREFECT_DIR/prefect.db
 echo fake-wal > $B4_ROOT_PREFECT_DIR/prefect.db-wal
 echo fake-memo > $B4_ROOT_PREFECT_DIR/memo_store.toml
@@ -174,14 +175,29 @@ else
   fail=$((fail+1))
 fi
 
-# with forged receipts the chain passes and the verdict logic itself must
-# still catch the fabricated inconsistency.
-echo "preflight ok fake" > $TEV/runstate
-echo "infra ok fake" >> $TEV/runstate
-echo "run ok fake" >> $TEV/runstate
-date -Is > $B4_GO_CLOCK
+# chain negative: receipts written for a DIFFERENT go-clock digest must not
+# authorize verify under this clock.
+echo "preflight ok deadbeefdeadbeef foreign" > $TEV/runstate
+echo "infra ok deadbeefdeadbeef foreign" >> $TEV/runstate
+echo "run ok deadbeefdeadbeef foreign" >> $TEV/runstate
+bash $SRC verify > $TEV/n5-foreign.out 2>&1
+n5f=$?
+if [ $n5f -ne 0 ] && grep -q 'bound to the current go-clock' $TEV/n5-foreign.out; then
+  echo "PASS: N5b-foreign-chain-rejected (exit $n5f, stale-clock receipts rejected)" | tee -a $REPORT
+  pass=$((pass+1))
+else
+  echo "FAIL: N5b - foreign-digest receipts were not rejected (exit $n5f)" | tee -a $REPORT
+  fail=$((fail+1))
+fi
+
+# with correctly bound receipts the chain passes and the verdict logic itself
+# must still catch the fabricated inconsistency.
 end_long=$(date -Is -d '+30 minutes' 2>/dev/null || date -v+30M -Iseconds)
 echo "$(date -Is) $end_long" > $B4_GO_CLOCK
+cdig=$(sha256sum $B4_GO_CLOCK | awk '{print $1}' | cut -c1-16)
+echo "preflight ok $cdig seed" > $TEV/runstate
+echo "infra ok $cdig seed" >> $TEV/runstate
+echo "run ok $cdig seed" >> $TEV/runstate
 bash $SRC verify > $TEV/n5.out 2>&1
 record N5-verify-inconsistency $?
 grep -q 'VERIFY-FAIL' $TEV/verify-verdict.txt 2>/dev/null && echo "  evidence: verdict FAIL pinned" >> $REPORT

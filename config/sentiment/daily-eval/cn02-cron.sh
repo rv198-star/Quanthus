@@ -27,7 +27,11 @@ if [ "$1" = seal ]; then
     seal_output=$(/usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/launch.py" seal --root "$job_root")
     printf '%s\n' "$seal_output"
     case "$seal_output" in
-        FIRST_FORMAL_SESSION_NOT_STARTED|PROCESSING_WINDOW_OPEN|OUTSIDE_REGISTERED_SESSIONS|WAIT_*)
+        OUTSIDE_REGISTERED_SESSIONS)
+            echo "SEAL_PREFLIGHT_NO_REGISTERED_SESSION" >&2
+            exit 1
+            ;;
+        FIRST_FORMAL_SESSION_NOT_STARTED|PROCESSING_WINDOW_OPEN|WAIT_*)
             exit 0
             ;;
     esac

@@ -1,6 +1,6 @@
 # Quanthus 调度基线清单（2026-12-03）
 
-核对时钟为 CN02 2026-12-03 01:17:16 CST、OCI-US 2026-12-03 01:20:34 CST。核对只读，未停任务、未改 timer、未改 cron、未改 CURRENT。
+核对时钟为 CN02 2026-12-03 01:49:19 CST、OCI-US 2026-12-03 01:20:34 CST。核对只读，未停任务、未改 timer、未改 cron、未改 CURRENT。OCI-US 本轮直接 SSH 别名仍不可解析，沿用此前 NexusDock 只读快照并单列为非本轮复核事实。
 
 ## 分类规则
 
@@ -29,7 +29,7 @@
 | P12 train runner | `fp-train-runner.scope` | active，约 10 MB RSS，当前无待发射段 | P12。C/D 边界，纳入临时任务清单，停止需 P12 事实确认 |
 | P12 pause watcher | `fp-pause-watcher.scope` | active，约 12 MB RSS，控制面 | P12。C 类守护，登记心跳，不纳入重任务预算 |
 | P6 replay | Docker scope `quanthus-p6-cn02-replay`，worker `cn02-p6-replay-1` | active，预激活配置，控制器关闭 | P6。G/C 背景项，不能被调度器误停或当作 P12 任务 |
-| P11 #759 rolling | agentdock crontab，每 5 分钟，08:00–23:59 与 00:00–09:59 | 当前未见 rolling 进程 | P11。A/C 混合，保留 cron，封存回执登记到 A 槽位 |
+| P11 #759 rolling | agentdock crontab，每 5 分钟，08:00–23:59 与 00:00–09:59 | 01:49 复核时未见 rolling 进程，原生 cron 仍在 | P11。A/C 混合，保留 cron，封存回执登记到 A 槽位 |
 | P11 #759 seal | agentdock crontab，每日 09:29 | 现行 seal 入口 | P11。A 类，正式封存成功必须由 SEALED/PUBLICATION 回执确认 |
 | 维护循环 | agentdock crontab，每分钟 | active | AgentDock 维护线。G 类，不进入 Quanthus 业务队列 |
 | xianyu scheduler | Docker scope `xianyu-scheduler`，端口 8091 | active，另一项目 | G 类，明确排除，调度器不接管、不停用 |
@@ -43,6 +43,13 @@ Docker API 对当前 SSH 用户不可读，本表对 Docker 使用 systemd scope
 | Base 2.6 F4/release-set | Owner 批准后的手工命令/SSH 会话 | 无 Quanthus timer；当前有 `dwd-1d` 打包上传进程，运行在用户 session scope | Base Owner。E 类，调度器记录 run/阶段/资源，不自动启动、停止或重试 |
 | Base 2.6 rclone | `rclone-base26.service` | active running | Base/节点基础服务，G 类，不当作构建调度器 |
 | Base 后续阶段 | release-set → ODS archive → audit/controller seal | GDrive archive/final seal 仍 BLOCKED/HOLD | E 类，按阶段回执推进，容量门和 owner approval 不变 |
+
+## 01:49 CN02 补充观察
+
+- MemAvailable 约 14 GiB，根盘可用约 18 GiB，swap 可用约 913 MiB。
+- P12 `fp-pause-watcher.scope`、`fp-train-runner.scope` 为轻量值守。P10 forward-news 为常驻服务，P12 isolated/acceptance 为常驻服务。
+- B4 五个 unit 未运行，4200/4299 无监听。22:30 后没有 `8416f3dd` smoke 发射记录。
+- Docker scope 中的 P10 临时调度和 `quanthus.platform.worker` 只记为既有容器/平台背景项，未计入 B4 临时队列。当前 SSH 用户不能读取 Docker API，容器内业务状态不作推断。
 
 ## 当前调度核心边界
 

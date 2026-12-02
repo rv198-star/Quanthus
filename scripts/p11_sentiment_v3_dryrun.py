@@ -37,6 +37,11 @@ CONFIDENCE_LABELS = {
     "stub_high": "替身高",
     "not_applicable": "不适用",
 }
+DIRECTION_LABELS = {
+    "TAILWIND": "利好倾向",
+    "HEADWIND": "逆风",
+    "NEUTRAL_OR_UNCLEAR": "中性或不明",
+}
 
 
 def canonical(value: Any) -> str:
@@ -53,6 +58,10 @@ def display_label(value: str) -> str:
 
 def display_confidence(value: str) -> str:
     return CONFIDENCE_LABELS.get(value, value)
+
+
+def display_direction(value: str) -> str:
+    return DIRECTION_LABELS.get(value, value)
 
 
 def event(
@@ -538,7 +547,8 @@ def render_report(outputs: dict[str, Any], counts: dict[str, int]) -> str:
                 f"事实：{card['fact_summary']}",
                 f"影响范围：{display_label(card['impact_scope'])}",
                 f"判断：{card['why_it_matters']}",
-                f"方向：{card['direction']}，数据置信度：{display_confidence(card['data_confidence'])}",
+                f"方向：{display_direction(card['direction'])}，"
+                f"数据置信度：{display_confidence(card['data_confidence'])}",
                 f"模型置信度：{display_confidence(card['model_confidence'])}",
                 f"下一步：{card['next_observation']}",
                 "",
@@ -551,7 +561,8 @@ def render_report(outputs: dict[str, Any], counts: dict[str, int]) -> str:
                 "## 动态主导事件",
                 f"事实：{card['fact_summary']}",
                 f"判断：{card['why_it_matters']}",
-                f"方向：{card['direction']}，数据置信度：{display_confidence(card['data_confidence'])}，"
+                f"方向：{display_direction(card['direction'])}，"
+                f"数据置信度：{display_confidence(card['data_confidence'])}，"
                 f"模型置信度：{display_confidence(card['model_confidence'])}",
                 "",
             ]
@@ -560,7 +571,7 @@ def render_report(outputs: dict[str, Any], counts: dict[str, int]) -> str:
         lines.append("## 系统性硬风险")
         for card in outputs["hard_risk_alerts"]:
             lines.append(
-                f"- {card['fact_summary']} 方向：{card['direction']}；"
+                f"- {card['fact_summary']} 方向：{display_direction(card['direction'])}；"
                 f"数据置信度：{display_confidence(card['data_confidence'])}；"
                 f"模型置信度：{display_confidence(card['model_confidence'])}。"
             )
@@ -571,7 +582,7 @@ def render_report(outputs: dict[str, Any], counts: dict[str, int]) -> str:
         fundamental = "已绑定基本面快照" if card["fundamental_snapshot_ref"] else "基本面快照缺失"
         lines.append(
             f"- {scope_label} {card['instrument_identity']}：{card['fact_summary']} "
-            f"跟踪方向：{card['direction']}；{fundamental}；"
+            f"跟踪方向：{display_direction(card['direction'])}；{fundamental}；"
             f"数据置信度：{display_confidence(card['data_confidence'])}；"
             f"模型置信度：{display_confidence(card['model_confidence'])}。"
         )

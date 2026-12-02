@@ -19,6 +19,24 @@ AS_OF = "2026-12-02T08:00:00+08:00"
 KNOWLEDGE_CUTOFF = "2026-12-02T08:00:00+08:00"
 CODE_REVISION = "p11-sentiment-v3-dryrun-20261202"
 DATA_CONFIDENCE = "HIGH"
+VIEW_LABELS = {
+    "macro_policy": "宏观政策",
+    "market_temperature": "市场温度",
+    "industry_chain": "产业链与行业扩散",
+    "external_cross_asset": "外部市场与跨资产",
+    "dynamic_lead_event": "动态主导事件",
+    "systemic_hard_risk": "系统性硬风险",
+    "holding": "持仓个股",
+    "watchlist": "观察清单个股",
+}
+CONFIDENCE_LABELS = {
+    "HIGH": "高",
+    "MEDIUM": "中",
+    "LOW": "低",
+    "UNAVAILABLE": "不可用",
+    "stub_high": "替身高",
+    "not_applicable": "不适用",
+}
 
 
 def canonical(value: Any) -> str:
@@ -27,6 +45,14 @@ def canonical(value: Any) -> str:
 
 def digest(value: Any) -> str:
     return hashlib.sha256(canonical(value).encode("utf-8")).hexdigest()
+
+
+def display_label(value: str) -> str:
+    return VIEW_LABELS.get(value, value)
+
+
+def display_confidence(value: str) -> str:
+    return CONFIDENCE_LABELS.get(value, value)
 
 
 def event(
@@ -499,13 +525,15 @@ def render_report(outputs: dict[str, Any], counts: dict[str, int]) -> str:
         "## 四个固定视角",
     ]
     for card in outputs["fixed_global_cards"]:
+        scope_label = display_label(card["scope"])
         lines.extend(
             [
-                f"### {card['scope']}",
+                f"### {scope_label}",
                 f"事实：{card['fact_summary']}",
-                f"影响：{card['impact_scope']}",
+                f"影响范围：{display_label(card['impact_scope'])}",
                 f"判断：{card['why_it_matters']}",
-                f"方向：{card['direction']}，数据置信度：{card['data_confidence']}",
+                f"方向：{card['direction']}，数据置信度：{display_confidence(card['data_confidence'])}",
+                f"模型置信度：{display_confidence(card['model_confidence'])}",
                 f"下一步：{card['next_observation']}",
                 "",
             ]
@@ -517,19 +545,29 @@ def render_report(outputs: dict[str, Any], counts: dict[str, int]) -> str:
                 "## 动态主导事件",
                 f"事实：{card['fact_summary']}",
                 f"判断：{card['why_it_matters']}",
+                f"方向：{card['direction']}，数据置信度：{display_confidence(card['data_confidence'])}，"
+                f"模型置信度：{display_confidence(card['model_confidence'])}",
                 "",
             ]
         )
     if outputs["hard_risk_alerts"]:
         lines.append("## 系统性硬风险")
         for card in outputs["hard_risk_alerts"]:
-            lines.append(f"- {card['fact_summary']} 方向：{card['direction']}。")
+            lines.append(
+                f"- {card['fact_summary']} 方向：{card['direction']}；"
+                f"数据置信度：{display_confidence(card['data_confidence'])}；"
+                f"模型置信度：{display_confidence(card['model_confidence'])}。"
+            )
         lines.append("")
     lines.append("## 持仓与观察清单")
     for card in outputs["stock_cards"]:
+        scope_label = display_label(card["scope"])
+        fundamental = "已绑定基本面快照" if card["fundamental_snapshot_ref"] else "基本面快照缺失"
         lines.append(
-            f"- {card['instrument_identity']}：{card['fact_summary']} "
-            f"跟踪方向：{card['direction']}。"
+            f"- {scope_label} {card['instrument_identity']}：{card['fact_summary']} "
+            f"跟踪方向：{card['direction']}；{fundamental}；"
+            f"数据置信度：{display_confidence(card['data_confidence'])}；"
+            f"模型置信度：{display_confidence(card['model_confidence'])}。"
         )
     lines.extend(
         [

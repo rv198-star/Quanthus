@@ -415,11 +415,16 @@ def card_from_event(item: dict[str, Any], *, card_id: str, scope: str, why: str)
 def build_outputs(
     items: list[dict[str, Any]], routed: list[dict[str, Any]], clusters: list[dict[str, Any]]
 ) -> dict[str, Any]:
+    global_items = [
+        item
+        for item in items
+        if not item["risk_flag"] and not item["holding_match"] and not item["watchlist_match"]
+    ]
     global_candidates = {
-        "macro_policy": [x for x in items if x["view"] == "macro_policy"],
-        "market_temperature": [x for x in items if x["view"] == "market_temperature"],
-        "industry_chain": [x for x in items if x["view"] == "industry_chain"],
-        "external_cross_asset": [x for x in items if x["view"] == "external_cross_asset"],
+        "macro_policy": [x for x in global_items if x["view"] == "macro_policy"],
+        "market_temperature": [x for x in global_items if x["view"] == "market_temperature"],
+        "industry_chain": [x for x in global_items if x["view"] == "industry_chain"],
+        "external_cross_asset": [x for x in global_items if x["view"] == "external_cross_asset"],
     }
     fixed_cards = []
     why_map = {
@@ -434,9 +439,10 @@ def build_outputs(
         "industry_chain",
         "external_cross_asset",
     ):
-        candidates = sorted(
-            global_candidates[view], key=lambda x: (not x["dynamic_candidate"], x["event_id"])
-        )
+        candidates = [x for x in global_candidates[view] if not x["dynamic_candidate"]]
+        if not candidates:
+            candidates = global_candidates[view]
+        candidates = sorted(candidates, key=lambda x: x["event_id"])
         if candidates:
             fixed_cards.append(
                 card_from_event(

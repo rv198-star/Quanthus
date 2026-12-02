@@ -28,10 +28,10 @@ if [ "$1" = seal ]; then
     printf '%s\n' "$seal_output"
     case "$seal_output" in
         OUTSIDE_REGISTERED_SESSIONS)
-            echo "SEAL_PREFLIGHT_NO_REGISTERED_SESSION" >&2
+            echo "SEAL_PREFLIGHT_NO_REGISTERED_SESSION $(TZ=Asia/Shanghai /bin/date +%F)" >&2
             exit 1
             ;;
-        FIRST_FORMAL_SESSION_NOT_STARTED|PROCESSING_WINDOW_OPEN|WAIT_*)
+        FIRST_FORMAL_SESSION_NOT_STARTED|PROCESSING_WINDOW_OPEN|SEAL_MARKET_CLOSED|WAIT_*)
             exit 0
             ;;
     esac

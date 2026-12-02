@@ -103,14 +103,7 @@ def _skip_receipt(
     return {"status": "not_ready", "reason": reason, "receipt": str(transport)}
 
 
-def send(
-    sealed: Path,
-    output: Path,
-    expected_result_date: str | None = None,
-    *,
-    allow_late_recovery: bool = False,
-    recovery_completion: Path | None = None,
-) -> dict[str, object]:
+def send(sealed: Path, output: Path, expected_result_date: str | None = None) -> dict[str, object]:
     receipt_path = sealed / "SEALED.json"
     publication_path = sealed / "PUBLICATION.json"
     if not receipt_path.is_file() or not publication_path.is_file():
@@ -123,22 +116,8 @@ def send(
     result_date = str(receipt["result_date"])
     if expected_result_date is not None and result_date != expected_result_date:
         return {"status": "not_ready", "reason": "SEALED_RESULT_DATE_MISMATCH"}
-    publication_status = publication.get("status")
-    late_recovery = publication_status == "LATE" and allow_late_recovery
-    if publication_status != "ON_TIME" and not late_recovery:
+    if publication.get("status") != "ON_TIME":
         return {"status": "not_ready", "reason": "PUBLICATION_NOT_ON_TIME"}
-    recovery_sha = None
-    if late_recovery:
-        if recovery_completion is None or not recovery_completion.is_file():
-            return {"status": "not_ready", "reason": "RECOVERY_COMPLETION_MISSING"}
-        recovery = json.loads(recovery_completion.read_bytes())
-        recovery_sha = digest(recovery_completion)
-        if (
-            recovery.get("completion_outcome") != "COMPLETE_LATE"
-            or recovery.get("status") != "COMPLETE"
-            or recovery.get("counts", {}).get("pending") != 0
-        ):
-            return {"status": "not_ready", "reason": "RECOVERY_COMPLETION_INCOMPLETE"}
     if not receipt.get("sealed_at"):
         return {"status": "not_ready", "reason": "SEALED_AT_MISSING"}
     if receipt.get("missing_windows") or receipt.get("missing_slots"):
@@ -163,22 +142,11 @@ def send(
     draft = json.loads((package_dir / "EMAIL-PACKAGE.json").read_bytes())
     api_key, sender, api_url, recipient = _settings()
     idempotency_key = f"p11-759-sealed:{result_date}:{package_sha}"
-    body = (package_dir / "EMAIL-DRAFT.md").read_text()
-    if late_recovery:
-        body = (
-            "运行标签：COMPLETE_LATE / RECOVERY\n"
-            "本邮件对应迟到封存结果，恢复回件已完成，未按时封存。\n"
-            f"恢复完成件 SHA256：{recovery_sha}\n\n" + body
-        )
     payload = {
         "from": sender,
         "to": [recipient],
-        "subject": (
-            f"Quanthus 舆情评测日报 {result_date} COMPLETE_LATE RECOVERY"
-            if late_recovery
-            else f"Quanthus 舆情评测日报 {result_date} {publication_status}"
-        ),
-        "text": body,
+        "subject": f"Quanthus 舆情评测日报 {result_date} {publication['status']}",
+        "text": (package_dir / "EMAIL-DRAFT.md").read_text(),
     }
     try:
         configured_retries = int(os.environ.get("QUANTHUS_RESEND_RETRIES", "2"))
@@ -243,9 +211,6 @@ def send(
             "sealed_package_sha256": package_sha,
             "sealed_at": receipt.get("sealed_at"),
             "result_date": result_date,
-            "publication_status": publication_status,
-            "late_recovery": late_recovery,
-            "recovery_completion_sha256": recovery_sha,
             "versions": receipt.get("versions"),
             "recipient": recipient,
             "receipt_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -266,9 +231,6 @@ def send(
         "sealed_package_sha256": package_sha,
         "sealed_at": receipt.get("sealed_at"),
         "result_date": result_date,
-        "publication_status": publication_status,
-        "late_recovery": late_recovery,
-        "recovery_completion_sha256": recovery_sha,
         "versions": receipt.get("versions"),
         "recipient": recipient,
         "receipt_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -303,21 +265,13 @@ def main() -> None:
     parser.add_argument("--sealed", type=Path, required=True)
     parser.add_argument("--result-date", required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--allow-late-recovery", action="store_true")
-    parser.add_argument("--recovery-completion", type=Path)
     args = parser.parse_args()
     sealed = args.sealed
     if not (sealed / "SEALED.json").is_file():
         sealed = sealed / args.result_date
     print(
         json.dumps(
-            send(
-                sealed,
-                args.out,
-                expected_result_date=args.result_date,
-                allow_late_recovery=args.allow_late_recovery,
-                recovery_completion=args.recovery_completion,
-            ),
+            send(sealed, args.out, expected_result_date=args.result_date),
             ensure_ascii=False,
             sort_keys=True,
         )

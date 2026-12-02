@@ -102,6 +102,19 @@ def should_skip_initial_seal(mode: str, current_day: str, first_result_date: str
     return mode == "seal" and current_day == first_result_date
 
 
+def can_skip_closed_day(root: Path, sessions: list[dict[str, str]], current_day: str) -> bool:
+    """Only skip gaps between registered trading days with no work for the date."""
+    linked_dates = {
+        row[key] for row in sessions for key in ("previous_session", "result_date", "next_session")
+    }
+    return (
+        current_day not in linked_dates
+        and any(row["previous_session"] < current_day < row["result_date"] for row in sessions)
+        and not (root / "control" / f"{current_day}.json").exists()
+        and not (root / "sealed" / current_day).exists()
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=("check", "day", "night", "rolling", "seal"))
@@ -149,33 +162,36 @@ def main() -> None:
     sentinel_path = Path(pin["sentinels_path"])
     read(sentinel_path, pin["sentinels_sha256"])
     now = datetime.now(BJT)
+    current_day = now.date().isoformat()
+    sessions = approved["sessions"]
     active = [
         row
-        for row in approved["sessions"]
+        for row in sessions
         if (
-            row["result_date"] == now.date().isoformat()
+            row["result_date"] == current_day
             if args.mode == "seal"
-            else row["previous_session"] <= now.date().isoformat() <= row["result_date"]
+            else row["previous_session"] <= current_day <= row["result_date"]
             and datetime.combine(date.fromisoformat(row["previous_session"]), time(8), BJT)
             < now
             < datetime.combine(date.fromisoformat(row["result_date"]), time(9, 25), BJT)
         )
     ]
     if not active:
+        if args.mode == "seal" and can_skip_closed_day(root, sessions, current_day):
+            print("SEAL_MARKET_CLOSED")
+            return
         print("OUTSIDE_REGISTERED_SESSIONS")
         return
     # At 08:00 both adjacent result days can have a window. Once the new
     # session opens, prefer the row whose previous session is today so the
     # first hourly batch is assigned to the next result date.
-    selected = select_session(active, now.date().isoformat())
+    selected = select_session(active, current_day)
     if should_skip_initial_prewindow(
-        now.time(), selected["result_date"], approved["sessions"][0]["result_date"]
+        now.time(), selected["result_date"], sessions[0]["result_date"]
     ):
         print("FIRST_FORMAL_SESSION_NOT_STARTED")
         return
-    if should_skip_initial_seal(
-        args.mode, now.date().isoformat(), approved["sessions"][0]["result_date"]
-    ):
+    if should_skip_initial_seal(args.mode, current_day, sessions[0]["result_date"]):
         print("FIRST_FORMAL_SESSION_NOT_STARTED")
         return
     day = Day(

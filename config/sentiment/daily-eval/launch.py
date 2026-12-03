@@ -7,10 +7,12 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import quanthus
+
+CATCHUP_GRACE = timedelta(minutes=10)
 
 ADAPTER = "c5632f71ccbe8a947bee24436eae17551510611d"
 ADAPTER_CONFIG = "54461d06edf1ce228ebbdf3a517c05ed7e59ff2cd5445e851e7de5d13f7a499a"
@@ -96,7 +98,7 @@ def result_day_catchup_due(root: Path, row: dict[str, str], now: datetime) -> bo
     """Keep an unfinished 08:00 boundary ahead of the newly opened session."""
     result_day = date.fromisoformat(row["result_date"])
     boundary = datetime.combine(result_day, time(8), now.tzinfo)
-    if now < boundary:
+    if now < boundary or now >= boundary + CATCHUP_GRACE:
         return False
     control = root / "control" / f"{row['result_date']}.json"
     if not control.is_file():

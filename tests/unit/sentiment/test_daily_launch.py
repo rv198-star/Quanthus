@@ -29,6 +29,8 @@ def test_result_day_catchup_is_due_after_0800(tmp_path):
     after = launch.datetime(2026, 12, 3, 8, 1, tzinfo=BJT)
     assert not launch.result_day_catchup_due(tmp_path, row, before)
     assert launch.result_day_catchup_due(tmp_path, row, after)
+    after_grace = launch.datetime(2026, 12, 3, 8, 11, tzinfo=BJT)
+    assert not launch.result_day_catchup_due(tmp_path, row, after_grace)
 
 
 def test_result_day_catchup_clears_after_boundary_slot(tmp_path):

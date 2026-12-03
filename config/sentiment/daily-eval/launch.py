@@ -92,6 +92,23 @@ def select_session(active: list[dict[str, str]], current_day: str) -> dict[str, 
     return selected
 
 
+def result_day_catchup_due(root: Path, row: dict[str, str], now: datetime) -> bool:
+    """Keep an unfinished 08:00 boundary ahead of the newly opened session."""
+    result_day = date.fromisoformat(row["result_date"])
+    boundary = datetime.combine(result_day, time(8), now.tzinfo)
+    if now < boundary:
+        return False
+    control = root / "control" / f"{row['result_date']}.json"
+    if not control.is_file():
+        return True
+    try:
+        slots = json.loads(control.read_text())["slots"].values()
+    except (OSError, KeyError, TypeError, ValueError):
+        return True
+    boundary_iso = boundary.isoformat()
+    return not any(slot.get("end_inclusive") == boundary_iso for slot in slots)
+
+
 def should_skip_initial_prewindow(
     current_time: time, selected_result_date: str, first_result_date: str
 ) -> bool:
@@ -164,10 +181,15 @@ def main() -> None:
     if not active:
         print("OUTSIDE_REGISTERED_SESSIONS")
         return
-    # At 08:00 both adjacent result days can have a window. Once the new
-    # session opens, prefer the row whose previous session is today so the
-    # first hourly batch is assigned to the next result date.
-    selected = select_session(active, now.date().isoformat())
+    # At 08:00 both adjacent result days can have a window. Complete the
+    # previous result day's boundary before selecting the newly opened session.
+    catchup = [
+        row
+        for row in active
+        if row["result_date"] == now.date().isoformat()
+        and result_day_catchup_due(root, row, now)
+    ]
+    selected = catchup[0] if len(catchup) == 1 else select_session(active, now.date().isoformat())
     if should_skip_initial_prewindow(
         now.time(), selected["result_date"], approved["sessions"][0]["result_date"]
     ):

@@ -1,0 +1,2370 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Quanthus 调度任务全局观测台 [示例只读原型]</title>
+<style>
+  :root {
+    --bg-canvas: #0b0f17;
+    --bg-surface: #111827;
+    --bg-elevated: #172033;
+    --bg-hover: #1e293b;
+    --bg-input: #0d1320;
+    --border-subtle: #233044;
+    --border-strong: #33455e;
+    --text-primary: #e5edf8;
+    --text-secondary: #9fb0c7;
+    --text-muted: #6c7f99;
+
+    --accent-blue: #38bdf8;
+    --accent-blue-bg: rgba(56, 189, 248, 0.14);
+    --status-ok: #22c55e;
+    --status-ok-bg: rgba(34, 197, 94, 0.14);
+    --status-warn: #f59e0b;
+    --status-warn-bg: rgba(245, 158, 11, 0.15);
+    --status-err: #ef4444;
+    --status-err-bg: rgba(239, 68, 68, 0.16);
+    --status-purple: #a855f7;
+    --status-purple-bg: rgba(168, 85, 247, 0.16);
+    --status-cyan: #06b6d4;
+    --status-cyan-bg: rgba(6, 182, 212, 0.15);
+    --status-gray: #94a3b8;
+    --status-gray-bg: rgba(148, 163, 184, 0.14);
+
+    --conflict-overlap: #f59e0b;
+    --conflict-overlap-bg: rgba(245, 158, 11, 0.15);
+    --conflict-resource: #ef4444;
+    --conflict-resource-bg: rgba(239, 68, 68, 0.16);
+    --conflict-lock: #c084fc;
+    --conflict-lock-bg: rgba(192, 132, 252, 0.16);
+
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.55);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button, input, select {
+    font-family: inherit;
+    font-size: 12.5px;
+    color: var(--text-primary);
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    letter-spacing: -0.01em;
+  }
+
+  /* Top Navigation & Global Status Bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    background: rgba(11, 15, 23, 0.94);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 10px 20px;
+  }
+
+  .topbar-inner {
+    max-width: 1520px;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #0ea5e9, #6366f1);
+    display: grid;
+    place-items: center;
+    font-weight: 700;
+    font-size: 14px;
+    color: #fff;
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }
+
+  .brand-sub {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-left: 2px;
+  }
+
+  .status-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .pill-demo {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #7dd3fc;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+  }
+
+  .pill-readonly {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.42);
+    color: #fbbf24;
+    font-weight: 600;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .dot-ok { background: var(--status-ok); box-shadow: 0 0 6px var(--status-ok); }
+  .dot-warn { background: var(--status-warn); box-shadow: 0 0 6px var(--status-warn); }
+  .dot-err { background: var(--status-err); box-shadow: 0 0 6px var(--status-err); }
+  .dot-blue { background: var(--accent-blue); box-shadow: 0 0 6px var(--accent-blue); }
+
+  .global-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .ctrl-select, .ctrl-input {
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 5px 10px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  .ctrl-select:focus, .ctrl-input:focus { border-color: var(--accent-blue); }
+
+  .btn {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 5px 11px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.15s, border-color 0.15s;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--bg-hover); border-color: var(--accent-blue); }
+  .btn-sm { padding: 3px 8px; font-size: 11.5px; }
+  .btn-evidence {
+    background: rgba(56, 189, 248, 0.1);
+    border-color: rgba(56, 189, 248, 0.35);
+    color: #7dd3fc;
+  }
+  .btn-evidence:hover { background: rgba(56, 189, 248, 0.22); }
+
+  .toggle-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    cursor: pointer;
+    user-select: none;
+  }
+  .toggle-wrap input { accent-color: var(--accent-blue); cursor: pointer; margin: 0; }
+
+  /* Main Container */
+  .container {
+    max-width: 1520px;
+    margin: 0 auto;
+    padding: 16px 20px 32px;
+  }
+
+  /* KPI Summary Cards */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .kpi-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+    cursor: pointer;
+    transition: border-color 0.15s, transform 0.12s, background 0.15s;
+    position: relative;
+    overflow: hidden;
+  }
+  .kpi-card:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-elevated);
+    transform: translateY(-1px);
+  }
+  .kpi-card::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 3px;
+    background: var(--kpi-accent, var(--accent-blue));
+  }
+  .kpi-label {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .kpi-tag {
+    font-size: 10px;
+    color: var(--text-muted);
+    background: var(--bg-input);
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-subtle);
+  }
+  .kpi-value {
+    font-size: 24px;
+    font-weight: 700;
+    margin: 4px 0 2px;
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Main Panel & Tabs */
+  .panel {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+
+  .tabs-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: #0e1422;
+  }
+
+  .tabs-list {
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+  }
+
+  .tab-btn {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--text-secondary);
+    padding: 12px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .tab-btn:hover { color: var(--text-primary); }
+  .tab-btn.active {
+    color: var(--accent-blue);
+    border-bottom-color: var(--accent-blue);
+  }
+
+  .tab-count {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+  }
+  .tab-btn.active .tab-count {
+    background: var(--accent-blue-bg);
+    color: #7dd3fc;
+  }
+
+  .panel-body {
+    padding: 16px;
+  }
+
+  /* Toolbar / Filters */
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .filter-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .chip {
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    font-size: 12px;
+    transition: all 0.15s;
+  }
+  .chip:hover { border-color: var(--border-strong); color: var(--text-primary); }
+  .chip.active {
+    background: var(--accent-blue-bg);
+    border-color: var(--accent-blue);
+    color: #bae6fd;
+    font-weight: 600;
+  }
+
+  .search-input {
+    min-width: 240px;
+  }
+
+  /* Tables */
+  .table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 980px;
+  }
+
+  thead th {
+    background: #0d1423;
+    color: var(--text-secondary);
+    font-weight: 600;
+    font-size: 11.5px;
+    text-align: left;
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    white-space: nowrap;
+  }
+
+  tbody td {
+    padding: 9px 10px;
+    border-bottom: 1px solid rgba(35, 48, 68, 0.65);
+    vertical-align: middle;
+  }
+
+  tbody tr:last-child td { border-bottom: none; }
+
+  tbody tr.clickable-row {
+    cursor: pointer;
+    transition: background 0.12s;
+  }
+  tbody tr.clickable-row:hover { background: var(--bg-hover); }
+  tbody tr.selected-row { background: rgba(56, 189, 248, 0.1); }
+
+  .task-name-cell {
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .task-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-weight: 400;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Badges */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    border: 1px solid transparent;
+  }
+
+  .cat-daily { background: rgba(239, 68, 68, 0.15); color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }
+  .cat-backfill { background: rgba(245, 158, 11, 0.15); color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); }
+  .cat-service { background: rgba(6, 182, 212, 0.15); color: #67e8f9; border-color: rgba(6, 182, 212, 0.35); }
+  .cat-owner { background: rgba(168, 85, 247, 0.15); color: #d8b4fe; border-color: rgba(168, 85, 247, 0.35); }
+  .cat-build { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.35); }
+  .cat-kernel { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.42); }
+
+  .st-ok { background: var(--status-ok-bg); color: #86efac; border-color: rgba(34, 197, 94, 0.35); }
+  .st-run { background: var(--accent-blue-bg); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); }
+  .st-warn { background: var(--status-warn-bg); color: #fde68a; border-color: rgba(245, 158, 11, 0.4); }
+  .st-err { background: var(--status-err-bg); color: #fca5a5; border-color: rgba(239, 68, 68, 0.4); }
+  .st-purple { background: var(--status-purple-bg); color: #e9d5ff; border-color: rgba(168, 85, 247, 0.4); }
+  .st-gray { background: var(--status-gray-bg); color: #cbd5e1; border-color: rgba(148, 163, 184, 0.35); }
+
+  .demo-micro {
+    font-size: 9.5px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(56, 189, 248, 0.12);
+    color: #7dd3fc;
+    border: 1px solid rgba(56, 189, 248, 0.25);
+  }
+
+  /* Timeline View */
+  .timeline-header-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .timeline-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+  .tl-leg-item { display: inline-flex; align-items: center; gap: 5px; }
+  .tl-swatch { width: 12px; height: 8px; border-radius: 2px; display: inline-block; }
+
+  .timeline-shell {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: #0d1320;
+    overflow-x: auto;
+  }
+
+  .timeline-inner {
+    min-width: 1020px;
+    position: relative;
+  }
+
+  .tl-axis {
+    display: grid;
+    grid-template-columns: 230px 1fr;
+    border-bottom: 1px solid var(--border-subtle);
+    background: #0f172a;
+  }
+  .tl-axis-label {
+    padding: 8px 12px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    border-right: 1px solid var(--border-subtle);
+  }
+  .tl-axis-ticks {
+    position: relative;
+    height: 32px;
+  }
+  .tl-tick {
+    position: absolute;
+    top: 0; bottom: 0;
+    border-left: 1px dashed rgba(148, 163, 184, 0.18);
+    padding-left: 5px;
+    font-size: 10.5px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+  }
+
+  .tl-row {
+    display: grid;
+    grid-template-columns: 230px 1fr;
+    border-bottom: 1px solid rgba(35, 48, 68, 0.55);
+    min-height: 44px;
+  }
+  .tl-row:last-child { border-bottom: none; }
+  .tl-row-meta {
+    padding: 7px 12px;
+    border-right: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    background: rgba(17, 24, 39, 0.55);
+  }
+  .tl-row-title {
+    font-weight: 600;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tl-row-sub { font-size: 10.5px; color: var(--text-muted); }
+
+  .tl-track {
+    position: relative;
+    min-height: 44px;
+    background-image: linear-gradient(to right, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+    background-size: 12.5% 100%;
+  }
+
+  .tl-now-line {
+    position: absolute;
+    top: 0; bottom: 0;
+    width: 2px;
+    background: #38bdf8;
+    z-index: 6;
+    pointer-events: none;
+  }
+  .tl-now-badge {
+    position: absolute;
+    top: 2px;
+    transform: translateX(-50%);
+    background: #0284c7;
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+    z-index: 7;
+  }
+
+  .tl-bar {
+    position: absolute;
+    top: 8px;
+    height: 28px;
+    border-radius: 5px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    overflow: hidden;
+    white-space: nowrap;
+    border: 1px solid transparent;
+    transition: filter 0.15s, transform 0.12s;
+    z-index: 4;
+  }
+  .tl-bar:hover { filter: brightness(1.18); transform: translateY(-1px); z-index: 8; }
+
+  .tl-bar-ok { background: rgba(34, 197, 94, 0.24); border-color: #22c55e; color: #bbf7d0; }
+  .tl-bar-run { background: rgba(56, 189, 248, 0.26); border-color: #38bdf8; color: #e0f2fe; }
+  .tl-bar-warn { background: rgba(245, 158, 11, 0.24); border-color: #f59e0b; color: #fef3c7; }
+  .tl-bar-err { background: rgba(239, 68, 68, 0.26); border-color: #ef4444; color: #fee2e2; }
+  .tl-bar-manual {
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(168, 85, 247, 0.22),
+      rgba(168, 85, 247, 0.22) 6px,
+      rgba(168, 85, 247, 0.1) 6px,
+      rgba(168, 85, 247, 0.1) 12px
+    );
+    border: 1px dashed #c084fc;
+    color: #f3e8ff;
+  }
+  .tl-bar-gray { background: rgba(148, 163, 184, 0.2); border-color: #94a3b8; color: #e2e8f0; }
+
+  .tl-deadline {
+    position: absolute;
+    top: 3px; bottom: 3px;
+    width: 2px;
+    background: #f43f5e;
+    z-index: 5;
+  }
+  .tl-deadline::after {
+    content: attr(data-label);
+    position: absolute;
+    top: -1px;
+    left: 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #fda4af;
+    background: rgba(136, 19, 55, 0.85);
+    padding: 0 4px;
+    border-radius: 3px;
+    white-space: nowrap;
+  }
+
+  .tl-conflict-band {
+    position: absolute;
+    top: 0; bottom: 0;
+    z-index: 2;
+    pointer-events: none;
+    border-left: 1px solid rgba(239, 68, 68, 0.55);
+    border-right: 1px solid rgba(239, 68, 68, 0.55);
+  }
+  .tl-conflict-band.resource { background: rgba(239, 68, 68, 0.11); }
+  .tl-conflict-band.overlap { background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.45); }
+  .tl-conflict-band.lock { background: rgba(192, 132, 252, 0.11); border-color: rgba(192, 132, 252, 0.5); }
+
+  /* Resource Cards */
+  .node-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 16px;
+  }
+
+  .node-card {
+    background: #0d1423;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 14px;
+  }
+
+  .node-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+  .node-title { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+
+  .meter-list { display: grid; gap: 9px; margin-bottom: 12px; }
+  .meter-row { display: grid; gap: 4px; }
+  .meter-top { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-secondary); }
+  .meter-track {
+    height: 7px;
+    background: var(--bg-elevated);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .meter-fill { height: 100%; border-radius: 999px; }
+
+  .node-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 10px;
+    font-size: 11.5px;
+  }
+  .meta-box-title { color: var(--text-muted); margin-bottom: 4px; font-size: 11px; }
+  .tag-list { display: flex; flex-wrap: wrap; gap: 5px; }
+
+  /* Conflict cards / rows */
+  .conflict-badge-overlap {
+    background: var(--conflict-overlap-bg);
+    color: #fcd34d;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+  }
+  .conflict-badge-resource {
+    background: var(--conflict-resource-bg);
+    color: #fca5a5;
+    border: 1px solid rgba(239, 68, 68, 0.45);
+  }
+  .conflict-badge-lock {
+    background: var(--conflict-lock-bg);
+    color: #e9d5ff;
+    border: 1px solid rgba(192, 132, 252, 0.45);
+  }
+
+  /* Rate bar */
+  .rate-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .rate-track {
+    width: 68px;
+    height: 6px;
+    background: var(--bg-elevated);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .rate-fill { height: 100%; border-radius: 999px; }
+
+  /* Drawer */
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(3, 7, 15, 0.62);
+    z-index: 45;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+  }
+  .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+
+  .drawer {
+    position: fixed;
+    top: 0; right: 0; bottom: 0;
+    width: 560px;
+    max-width: 96vw;
+    background: #0f1626;
+    border-left: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-drawer);
+    z-index: 50;
+    transform: translateX(100%);
+    transition: transform 0.22s ease;
+    display: flex;
+    flex-direction: column;
+  }
+  .drawer.open { transform: translateX(0); }
+
+  .drawer-head {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border-subtle);
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    background: #0c1220;
+  }
+  .drawer-title { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
+  .drawer-body {
+    padding: 16px 18px 24px;
+    overflow-y: auto;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .alert-banner {
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    font-size: 12px;
+    border: 1px solid;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .alert-danger {
+    background: rgba(239, 68, 68, 0.13);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #fecaca;
+  }
+  .alert-warn {
+    background: rgba(245, 158, 11, 0.13);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #fde68a;
+  }
+
+  .dual-status {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .status-box {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+  }
+  .status-box-label { font-size: 11px; color: var(--text-muted); margin-bottom: 5px; }
+
+  .section-box {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+  }
+  .section-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .chain-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .chain-step {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 5px;
+    background: #0c1220;
+    border: 1px solid rgba(35, 48, 68, 0.8);
+    align-items: center;
+  }
+  .chain-key { font-size: 11px; color: var(--text-muted); }
+  .chain-val { word-break: break-all; color: var(--text-primary); }
+
+  .seam-box {
+    background: rgba(245, 158, 11, 0.06);
+    border: 1px dashed rgba(245, 158, 11, 0.45);
+    border-radius: var(--radius-md);
+    padding: 12px 14px;
+  }
+  .seam-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .btn-seam {
+    background: rgba(148, 163, 184, 0.08);
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    color: var(--text-secondary);
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    cursor: not-allowed;
+    font-size: 11.5px;
+  }
+  .seam-notice {
+    margin-top: 8px;
+    font-size: 11.5px;
+    color: #fbbf24;
+    min-height: 18px;
+  }
+
+  /* Footer */
+  .footer {
+    margin-top: 18px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .legend-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+  .footer-disclaimer {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 9px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .empty-state {
+    padding: 32px;
+    text-align: center;
+    color: var(--text-muted);
+  }
+
+  /* Responsive */
+  @media (max-width: 1200px) {
+    .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @media (max-width: 900px) {
+    .node-grid { grid-template-columns: 1fr; }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .topbar { padding: 10px 12px; }
+    .container { padding: 12px; }
+    .search-input { min-width: 100%; }
+  }
+  @media (max-width: 560px) {
+    .kpi-grid { grid-template-columns: 1fr; }
+    .dual-status { grid-template-columns: 1fr; }
+    .chain-step { grid-template-columns: 1fr; gap: 2px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark">Q</div>
+      <div>
+        <div class="brand-title">Quanthus 调度任务全局观测台 <span class="pill pill-demo">示例数据</span></div>
+        <div class="brand-sub">全局观测 · 全局可见优先 · 权威执行面分治</div>
+      </div>
+    </div>
+
+    <div class="status-strip">
+      <span class="pill" title="CN02 主算力与生产调度节点 (示例)"><span class="dot dot-warn"></span>CN02 · 负载偏高（示例）</span>
+      <span class="pill" title="OCI-US 仅登记只读观察节点 (示例)"><span class="dot dot-ok"></span>OCI-US · 只读登记（示例）</span>
+      <span class="pill">最后采集：<strong id="lastCollected" class="mono">2026-12-03 09:18:35</strong></span>
+      <span class="pill" id="freshnessPill"><span class="dot dot-ok"></span>新鲜度：<strong id="freshnessText">0s 前 · 新鲜</strong></span>
+      <span class="pill pill-readonly">只读模式 · 控制动作未接入</span>
+    </div>
+
+    <div class="global-controls">
+      <select id="timeRangeSelect" class="ctrl-select" aria-label="时间范围">
+        <option value="today24">窗口：今日 ±24 小时（示例）</option>
+        <option value="past24">窗口：过去 24h</option>
+        <option value="next24">窗口：未来 24h</option>
+        <option value="week7">窗口：过去 7 天</option>
+      </select>
+      <label class="toggle-wrap" title="模拟每 5 秒刷新一次采集时间戳">
+        <input type="checkbox" id="autoRefreshToggle" checked>
+        <span>自动刷新(模拟)</span>
+      </label>
+      <button type="button" class="btn" id="manualRefreshBtn">立即刷新</button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <!-- KPI Overview Cards -->
+  <section class="kpi-grid" id="kpiGrid" aria-label="全局总览指标"></section>
+
+  <!-- Main Workspace Panel -->
+  <section class="panel">
+    <div class="tabs-bar">
+      <div class="tabs-list" role="tablist">
+        <button class="tab-btn active" data-tab="today" role="tab">当前与今日 <span class="tab-count" id="cnt-today">0</span></button>
+        <button class="tab-btn" data-tab="timeline" role="tab">时间轴与并行 <span class="tab-count" id="cnt-timeline">0</span></button>
+        <button class="tab-btn" data-tab="failures" role="tab">失败与频繁失败 <span class="tab-count" id="cnt-failures">0</span></button>
+        <button class="tab-btn" data-tab="backfill" role="tab">重跑与补数 <span class="tab-count" id="cnt-backfill">0</span></button>
+        <button class="tab-btn" data-tab="resources" role="tab">资源与冲突 <span class="tab-count" id="cnt-resources">0</span></button>
+      </div>
+      <div style="font-size:11.5px; color:var(--text-muted); padding:8px 0;">
+        视图基准：<span class="mono" id="rangeLabel">2026-12-02 18:00 ~ 2026-12-04 06:00</span> · 点击任意任务行打开证据链抽屉
+      </div>
+    </div>
+
+    <div class="panel-body" id="tabContent"></div>
+  </section>
+
+  <!-- Footer Legend & Read-only Disclaimer -->
+  <footer class="footer">
+    <div class="legend-row">
+      <strong style="color:var(--text-primary);">状态图例（示例）：</strong>
+      <span class="badge st-ok">按时完成 / 正常</span>
+      <span class="badge st-run">运行中</span>
+      <span class="badge st-warn">迟到完成 / 等待补全</span>
+      <span class="badge st-err">执行失败 / 回执缺失</span>
+      <span class="badge st-purple">已阻断 / 待核实 / 需要对账</span>
+      <span class="badge st-gray">待启动 / 只读登记</span>
+    </div>
+    <div class="legend-row">
+      <strong style="color:var(--text-primary);">冲突类型颜色：</strong>
+      <span class="badge conflict-badge-overlap">计划重叠</span>
+      <span class="badge conflict-badge-resource">实际资源越限</span>
+      <span class="badge conflict-badge-lock">锁争用</span>
+    </div>
+    <div class="footer-disclaimer">
+      <span><strong>当前为只读原型，控制动作待后续接入</strong>（所有控制接缝仅展示“需要负责人批准 / 当前只读”，不触发任何外部 API 或生产任务）。</span>
+      <span>数据来源：本地模拟数据（示例） · 未连接 CN02、OCI-US、Prefect API 或 PostgreSQL 生产库</span>
+    </div>
+  </footer>
+</main>
+
+<!-- Slide-over Task Detail Drawer -->
+<div class="drawer-backdrop" id="drawerBackdrop"></div>
+<aside class="drawer" id="taskDrawer" aria-label="任务详情与证据链">
+  <div class="drawer-head">
+    <div>
+      <div class="drawer-title" id="drawerTitle">任务详情</div>
+      <div class="task-sub" id="drawerSubtitle"></div>
+    </div>
+    <button type="button" class="btn btn-sm" id="closeDrawerBtn">关闭 (ESC)</button>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+
+<script>
+(function() {
+  "use strict";
+
+  const BASE_NOW = new Date("2026-12-03T09:18:35");
+  let simulatedNow = new Date(BASE_NOW.getTime());
+  let secondsSinceCollect = 0;
+
+  // All mock data is explicitly marked 示例
+  const TASKS = [
+    {
+      task_id: "qth.p10.daily.prod",
+      name: "P10 每日行情采集",
+      category: "daily-production",
+      categoryLabel: "每日正式生产",
+      triggerSource: "CN02 每日定时器",
+      authorityPlane: "CN02 定时器与执行进程",
+      node: "CN02",
+      scheduledTime: "2026-12-03 18:00",
+      hardDeadline: "2026-12-03 19:30",
+      platformStatus: "PENDING",
+      businessStatus: "PENDING",
+      flags: [],
+      lastRun: "2026-12-02 18:02 (超时转补数)",
+      failCount: 1,
+      consecutiveFails: 0,
+      failRate: 12,
+      owner: "P10 数据线",
+      nextStep: "等待 18:00 窗口启动；确认 12-02 补数回执无锁残留",
+      recentError: "昨日采集窗口因上游行情延迟超时，已转入迟到补数",
+      windowTag: "next24",
+      tlStart: 58, tlWidth: 13, tlDeadline: 68, tlKind: "gray",
+      evidence: {
+        业务义务标识: "obl-p10-20261203-daily",
+        attempt_id: "att-p10-20261203-00",
+        平台运行标识: "systemd://cn02/qth-p10-daily.timer#next",
+        派发意图标识: "di-20261203-p10-001",
+        业务回执标识: "PENDING_EXECUTION",
+        输入摘要: "sha256:8f41c09e7b2a4d11e0c93a51f7b29c4a1102d8e9",
+        输出摘要: "PENDING_EXECUTION",
+        资源快照: "预留 CN02 16G RAM / 4 vCPU · scope: p10-prod.slice",
+        lock: "lock:p10:daily:2026-12-03 (未持有)",
+        alert: "无活动告警 · 距离硬截止约 10h 11m"
+      }
+    },
+    {
+      task_id: "qth.p12.daily.prod",
+      name: "P12 每日出包",
+      category: "daily-production",
+      categoryLabel: "每日正式生产",
+      triggerSource: "CN02 每日定时器",
+      authorityPlane: "CN02 定时器与执行进程",
+      node: "CN02",
+      scheduledTime: "2026-12-03 06:30",
+      hardDeadline: "2026-12-03 08:00",
+      platformStatus: "SUCCEEDED",
+      businessStatus: "COMPLETE_ON_TIME",
+      flags: [],
+      lastRun: "2026-12-03 07:14 (44m)",
+      failCount: 0,
+      consecutiveFails: 0,
+      failRate: 0,
+      owner: "P12 交付协调",
+      nextStep: "已按时封账并校验回执，无需操作",
+      recentError: "无",
+      windowTag: "today24",
+      tlStart: 28, tlWidth: 10, tlDeadline: 39, tlKind: "ok",
+      evidence: {
+        业务义务标识: "obl-p12-20261203-daily",
+        attempt_id: "att-p12-20261203-01",
+        平台运行标识: "systemd://cn02/qth-p12-daily@20261203",
+        派发意图标识: "di-20261203-p12-004",
+        业务回执标识: "rcpt-p12-20261203-99a2",
+        输入摘要: "sha256:41c92a7b0d55e1c3f991a7002b8e5a44d0123f6b",
+        输出摘要: "sha256:c90e4b11a8f3d2276109e31245b8f09123aa7710",
+        资源快照: "峰值 22.4G RAM / 6.2 vCPU / 4.1G Disk IO · p12-prod.slice",
+        lock: "lock:p12:daily:2026-12-03 (已释放 07:14)",
+        alert: "无告警 · 提前 46m 完成硬截止"
+      }
+    },
+    {
+      task_id: "qth.759.sentiment.seal",
+      name: "#759 每日舆情采集与封存",
+      category: "daily-production",
+      categoryLabel: "每日正式生产",
+      triggerSource: "CN02 每日定时器",
+      authorityPlane: "CN02 定时器与执行进程",
+      node: "CN02",
+      scheduledTime: "2026-12-03 07:30",
+      hardDeadline: "2026-12-03 09:00",
+      platformStatus: "SUCCEEDED",
+      businessStatus: "RECEIPT_MISSING",
+      flags: ["RECEIPT_MISSING", "UNVERIFIED", "RECONCILIATION_REQUIRED"],
+      lastRun: "2026-12-03 08:42 (72m)",
+      failCount: 3,
+      consecutiveFails: 2,
+      failRate: 38,
+      owner: "#759 舆情专案",
+      nextStep: "核对封存清单和回执表，确认是否需要补写对账记录",
+      recentError: "进程已退出，但没有找到封存回执，业务结果暂待核实",
+      windowTag: "today24",
+      tlStart: 35, tlWidth: 11, tlDeadline: 48, tlKind: "err",
+      evidence: {
+        业务义务标识: "obl-759-20261203-seal",
+        attempt_id: "att-759-20261203-01",
+        平台运行标识: "systemd://cn02/qth-759-seal@20261203",
+        派发意图标识: "di-20261203-759-011",
+        业务回执标识: "RECEIPT_MISSING (未落盘)",
+        输入摘要: "sha256:7d11e02f9a66b30199c4e2a8f7109d3b4421a098",
+        输出摘要: "UNVERIFIED (输出校验和缺失)",
+        资源快照: "峰值 18.9G RAM / 5.1 vCPU · 结束前遭遇 92% 内存压力",
+        lock: "lock:759:seal:2026-12-03 (持有超时，待人工确认)",
+        alert: "P1 告警：RECEIPT_MISSING · RECONCILIATION_REQUIRED"
+      }
+    },
+    {
+      task_id: "qth.p10.late_backfill.20261202",
+      name: "P10 2026-12-02 迟到补数",
+      category: "backfill-recovery",
+      categoryLabel: "失败补全与迟到补数",
+      triggerSource: "补数窗口登记后触发",
+      authorityPlane: "Prefect 候选运行面（仅登记任务）",
+      node: "CN02",
+      scheduledTime: "2026-12-03 02:15",
+      hardDeadline: "2026-12-02 19:30 (已迟到)",
+      platformStatus: "SUCCEEDED",
+      businessStatus: "COMPLETE_LATE",
+      flags: ["RECONCILIATION_REQUIRED"],
+      lastRun: "2026-12-03 03:40 (85m)",
+      failCount: 1,
+      consecutiveFails: 0,
+      failRate: 20,
+      owner: "P10 数据线",
+      nextStep: "补数已完成；等待负责人确认下游看板是否读取，不改写正式结果",
+      recentError: "第一次补数因资源锁争用，第二次尝试完成",
+      windowTag: "past24",
+      tlStart: 12, tlWidth: 14, tlDeadline: null, tlKind: "warn",
+      backfill: {
+        attempt: "2 / 3",
+        closureSha: "sha256:29b4a8c10f7e5512d390b1f8c44e92a773c109ef",
+        status: "COMPLETE_LATE",
+        etaWindow: "已完成 (03:40)",
+        isLate: true,
+        rewritesOfficial: "否（仅写入 迟到补数 隔离分区）"
+      },
+      evidence: {
+        业务义务标识: "obl-p10-20261202-daily",
+        attempt_id: "att-p10-20261202-02",
+        平台运行标识: "prefect://b-candidate/flow-run/fr-9042-demo",
+        派发意图标识: "di-20261203-p10-bf-02",
+        业务回执标识: "rcpt-p10-bf-20261202-02",
+        输入摘要: "sha256:29b4a8c10f7e5512d390b1f8c44e92a773c109ef",
+        输出摘要: "sha256:e5109bc4a27d8819c0f332e4a7901b226f0081cd",
+        资源快照: "峰值 26.1G RAM / 7.4 vCPU · cn02-backfill.slice",
+        lock: "lock:p10:backfill:2026-12-02 (已释放)",
+        alert: "已标记 迟到完成 · 下游需对账确认"
+      }
+    },
+    {
+      task_id: "qth.759.recovery.catchup",
+      name: "#759 失败项补全",
+      category: "backfill-recovery",
+      categoryLabel: "失败补全与迟到补数",
+      triggerSource: "补数窗口登记后触发",
+      authorityPlane: "Prefect 候选运行面（仅登记任务）",
+      node: "CN02",
+      scheduledTime: "2026-12-03 11:30",
+      hardDeadline: "2026-12-03 14:00",
+      platformStatus: "PENDING",
+      businessStatus: "PENDING_BACKFILL",
+      flags: ["RECONCILIATION_REQUIRED"],
+      lastRun: "尚未执行",
+      failCount: 0,
+      consecutiveFails: 0,
+      failRate: 0,
+      owner: "#759 舆情专案",
+      nextStep: "等待封存回执核对完成、CN02 资源降下来后排队补全",
+      recentError: "无，正在等待前置核对和资源窗口",
+      windowTag: "next24",
+      tlStart: 52, tlWidth: 12, tlDeadline: null, tlKind: "warn",
+      backfill: {
+        attempt: "1 / 3 (待调度)",
+        closureSha: "sha256:7d11e02f9a66b30199c4e2a8f7109d3b4421a098",
+        status: "PENDING_BACKFILL",
+        etaWindow: "12-03 11:30 ~ 13:10",
+        isLate: true,
+        rewritesOfficial: "否（需 负责人批准后才可合并正式视图）"
+      },
+      evidence: {
+        业务义务标识: "obl-759-20261203-recovery",
+        attempt_id: "att-759-rec-01-pending",
+        平台运行标识: "prefect://b-candidate/deployment/759-catchup-demo",
+        派发意图标识: "di-20261203-759-rec-01",
+        业务回执标识: "PENDING_EXECUTION",
+        输入摘要: "sha256:7d11e02f9a66b30199c4e2a8f7109d3b4421a098",
+        输出摘要: "PENDING_EXECUTION",
+        资源快照: "预计内存 20G / 4 vCPU · 避让 P12 全池运行",
+        lock: "等待 lock:759:seal:2026-12-03 释放",
+        alert: "队列阻塞：等待前置回执核对与锁释放"
+      }
+    },
+    {
+      task_id: "qth.svc.prefect.ctrl_plane",
+      name: "Prefect 候选控制面",
+      category: "resident-service",
+      categoryLabel: "常驻守护服务",
+      triggerSource: "CN02 常驻服务",
+      authorityPlane: "仅服务已登记的补数任务",
+      node: "CN02",
+      scheduledTime: "常驻守护",
+      hardDeadline: null,
+      platformStatus: "RUNNING",
+      businessStatus: "HEALTHY",
+      flags: [],
+      lastRun: "已连续运行 14 天 6 小时",
+      failCount: 0,
+      consecutiveFails: 0,
+      failRate: 0,
+      owner: "调度平台维护",
+      nextStep: "只承接已登记的补数任务，不接管每日生产或平台内核任务",
+      recentError: "无",
+      windowTag: "today24",
+      tlStart: 4, tlWidth: 92, tlDeadline: null, tlKind: "run",
+      evidence: {
+        业务义务标识: "svc-prefect-b-candidate-plane",
+        attempt_id: "daemon-prefect-3.9.5-demo",
+        平台运行标识: "systemd://cn02/prefect-server-b-candidate.service",
+        派发意图标识: "N/A (常驻服务)",
+        业务回执标识: "hb-prefect-20261203-0918",
+        输入摘要: "config-sha256:11a9c8e3f40277b12c90e411a082f5c3",
+        输出摘要: "N/A (控制面心跳)",
+        资源快照: "常驻 1.8G RAM / 0.4 vCPU · scope: prefect-b.slice",
+        lock: "仅限补数任务队列锁",
+        alert: "边界正常：未接管每日生产或平台内核任务"
+      }
+    },
+    {
+      task_id: "qth.svc.p12.train_runner",
+      name: "P12 全池运行守护",
+      category: "resident-service",
+      categoryLabel: "常驻守护服务",
+      triggerSource: "CN02 常驻服务",
+      authorityPlane: "CN02 systemd 资源组",
+      node: "CN02",
+      scheduledTime: "常驻守护",
+      hardDeadline: null,
+      platformStatus: "RUNNING",
+      businessStatus: "RUNNING",
+      flags: [],
+      lastRun: "已连续运行 6 天 11 小时（当前内存较高）",
+      failCount: 1,
+      consecutiveFails: 0,
+      failRate: 5,
+      owner: "P12 交付协调",
+      nextStep: "关注与验收任务的内存竞争，必要时由负责人调整批次大小",
+      recentError: "08:55 触发内存高水位告警（48.2G / 52G）",
+      windowTag: "today24",
+      tlStart: 4, tlWidth: 92, tlDeadline: null, tlKind: "run",
+      evidence: {
+        业务义务标识: "svc-p12-train-runner",
+        attempt_id: "daemon-p12-train-0918",
+        平台运行标识: "systemd://cn02/p12-train-runner.service",
+        派发意图标识: "N/A (常驻训练进程)",
+        业务回执标识: "hb-p12-train-0918",
+        输入摘要: "model-sha256:9b23c01e4a77f62109d3a8e11c4509b2",
+        输出摘要: "checkpoint-sha256:3c78d112a9e044f5b219c0a881e7f420",
+        资源快照: "当前 48.2G RAM / 11.6 vCPU · scope: p12-train.slice",
+        lock: "lock:gpu-slot-0 (持有中)",
+        alert: "资源告警：CN02 内存接近上限，与 B4 cgroup 发生实际资源越限"
+      }
+    },
+    {
+      task_id: "qth.svc.pause_watcher",
+      name: "暂停窗口守护",
+      category: "resident-service",
+      categoryLabel: "常驻守护服务",
+      triggerSource: "CN02 常驻服务",
+      authorityPlane: "CN02 systemd 常驻服务",
+      node: "CN02",
+      scheduledTime: "常驻守护",
+      hardDeadline: null,
+      platformStatus: "RUNNING",
+      businessStatus: "HEALTHY",
+      flags: [],
+      lastRun: "已连续运行 29 天 2 小时",
+      failCount: 0,
+      consecutiveFails: 0,
+      failRate: 0,
+      owner: "调度平台维护",
+      nextStep: "持续监控全局暂停标记文件与维护窗口",
+      recentError: "无",
+      windowTag: "today24",
+      tlStart: 4, tlWidth: 92, tlDeadline: null, tlKind: "run",
+      evidence: {
+        业务义务标识: "svc-pause-watcher",
+        attempt_id: "daemon-pause-watcher-0918",
+        平台运行标识: "systemd://cn02/pause-watcher.service",
+        派发意图标识: "N/A (常驻守卫)",
+        业务回执标识: "hb-pause-watcher-0918",
+        输入摘要: "flag-sha256:00000000000000000000000000000000",
+        输出摘要: "N/A",
+        资源快照: "常驻 120M RAM / 0.05 vCPU · scope: system-watch.slice",
+        lock: "无锁",
+        alert: "无告警 · 当前无全局暂停标志"
+      }
+    },
+    {
+      task_id: "qth.drill.b4.cgroup",
+      name: "B4 内存隔离验收",
+      category: "owner-verification",
+      categoryLabel: "人工验收与钻测",
+      triggerSource: "负责人手工发射",
+      authorityPlane: "CN02 人工发射与 cgroup v2",
+      node: "CN02",
+      scheduledTime: "2026-12-03 08:30 (手工窗口)",
+      hardDeadline: null,
+      platformStatus: "FAILED",
+      businessStatus: "FAILED",
+      flags: ["UNVERIFIED"],
+      lastRun: "2026-12-03 08:57（内存超限终止）",
+      failCount: 4,
+      consecutiveFails: 3,
+      failRate: 75,
+      owner: "基础设施维护",
+      nextStep: "收紧内存上限并避开 P12 全池运行后，再由负责人决定是否重测",
+      recentError: "内存上限触发终止（退出码 137），与 P12 全池运行并行导致 CN02 内存达到 94%",
+      windowTag: "today24",
+      tlStart: 40, tlWidth: 8, tlDeadline: null, tlKind: "manual",
+      evidence: {
+        业务义务标识: "drill-b4-cgroup-20261203",
+        attempt_id: "att-b4-20261203-03",
+        平台运行标识: "systemd-run://cn02/b4-cgroup-drill-03.scope",
+        派发意图标识: "di-manual-b4-0903",
+        业务回执标识: "rcpt-b4-fail-137 (异常终止)",
+        输入摘要: "sha256:66e1a90c2b4f811d309a7c22e4b1f90877a2113e",
+        输出摘要: "UNVERIFIED (进程被 OOMKill)",
+        资源快照: "峰值 31.4G RAM (上限 30G) · CN02 总内存 94% 越限",
+        lock: "lock:cn02:cgroup-drill (异常退出后已自动回收)",
+        alert: "频繁失败(连续 3 次) · 实际资源越限"
+      }
+    },
+    {
+      task_id: "qth.drill.p12.smoke_1127",
+      name: "P12 11-27 生产冒烟复跑",
+      category: "owner-verification",
+      categoryLabel: "人工验收与钻测",
+      triggerSource: "负责人手工发射",
+      authorityPlane: "CN02 人工发射",
+      node: "CN02",
+      scheduledTime: "2026-12-03 09:30 (手工窗口)",
+      hardDeadline: null,
+      platformStatus: "BLOCKED",
+      businessStatus: "BLOCKED",
+      flags: ["RECONCILIATION_REQUIRED"],
+      lastRun: "2026-12-02 15:10 (部分通过)",
+      failCount: 2,
+      consecutiveFails: 1,
+      failRate: 40,
+      owner: "P12 交付协调",
+      nextStep: "等待资源锁释放、P12 全池运行降载后再放行",
+      recentError: "前置检查阻断：资源锁被 P12 全池运行持有，禁止抢占",
+      windowTag: "next24",
+      tlStart: 47, tlWidth: 9, tlDeadline: null, tlKind: "manual",
+      evidence: {
+        业务义务标识: "drill-p12-smoke-1127",
+        attempt_id: "att-smoke-1127-02",
+        平台运行标识: "manual://cn02/p12-smoke-1127#blocked",
+        派发意图标识: "di-manual-smoke-1127-02",
+        业务回执标识: "BLOCKED_PREFLIGHT",
+        输入摘要: "sha256:a190d4c27f8e3310b4c9a21f66e0d84412b9c770",
+        输出摘要: "NOT_STARTED",
+        资源快照: "申请 12G RAM + gpu-slot-0 · 当前被锁阻断",
+        lock: "等待 lock:gpu-slot-0 (争用中)",
+        alert: "已阻断：资源锁争用，且接近 10-14 研究验收窗口"
+      }
+    },
+    {
+      task_id: "qth.drill.1014.survey",
+      name: "10-14 研究验收",
+      category: "owner-verification",
+      categoryLabel: "人工验收与钻测",
+      triggerSource: "负责人预约窗口",
+      authorityPlane: "CN02 人工发射",
+      node: "CN02",
+      scheduledTime: "2026-12-03 14:00 (手工窗口)",
+      hardDeadline: null,
+      platformStatus: "PENDING",
+      businessStatus: "PENDING",
+      flags: [],
+      lastRun: "2026-12-01 14:15 (已归档)",
+      failCount: 0,
+      consecutiveFails: 0,
+      failRate: 0,
+      owner: "研究线负责人",
+      nextStep: "窗口前检查 CN02 磁盘读写和 #759 补全是否结束",
+      recentError: "无",
+      windowTag: "next24",
+      tlStart: 63, tlWidth: 10, tlDeadline: null, tlKind: "manual",
+      evidence: {
+        业务义务标识: "drill-1014-survey-20261203",
+        attempt_id: "att-1014-survey-01",
+        平台运行标识: "manual://cn02/10-14-survey#scheduled",
+        派发意图标识: "di-manual-survey-1014",
+        业务回执标识: "PENDING_EXECUTION",
+        输入摘要: "sha256:55c8e12a0f9b4410d7e3a219c88b04f1a290d311",
+        输出摘要: "PENDING_EXECUTION",
+        资源快照: "预计 8G RAM / 2 vCPU · 读密集",
+        lock: "无独占锁",
+        alert: "时间重叠提示：接近 P10 每日采集预热期约 30 分钟"
+      }
+    },
+    {
+      task_id: "qth.oci.base26.monthly_build",
+      name: "Base 2.6 月度构建",
+      category: "low-frequency-build",
+      categoryLabel: "低频构建登记",
+      triggerSource: "OCI-US 外部构建登记（只读观察）",
+      authorityPlane: "OCI-US 构建方（仅登记，不接管）",
+      node: "OCI-US",
+      scheduledTime: "2026-12-03 04:00",
+      hardDeadline: "2026-12-03 12:00",
+      platformStatus: "BLOCKED",
+      businessStatus: "BLOCKED",
+      flags: ["UNVERIFIED"],
+      lastRun: "2026-12-03 04:05 (依赖阻塞)",
+      failCount: 2,
+      consecutiveFails: 2,
+      failRate: 50,
+      owner: "Base 2.6 构建负责人",
+      nextStep: "只做只读观察和告警转发，由 OCI-US 负责人解除存储配额阻塞",
+      recentError: "OCI-US 构建缓存盘达到 91%，外部构建暂停等待清理",
+      windowTag: "today24",
+      tlStart: 20, tlWidth: 16, tlDeadline: null, tlKind: "err",
+      evidence: {
+        业务义务标识: "reg-oci-base26-202612",
+        attempt_id: "ext-oci-build-20261203-01",
+        平台运行标识: "oci-us://readonly-registry/base-2.6/monthly-202612",
+        派发意图标识: "READONLY_OBSERVE_ONLY (非本面派发)",
+        业务回执标识: "EXT_BLOCKED_STORAGE_QUOTA",
+        输入摘要: "sha256:90a7b31c5e82d44019f6a0c8b221e7d54901a3cc",
+        输出摘要: "UNVERIFIED (外部构建暂停)",
+        资源快照: "OCI-US 磁盘 91% (1.82T / 2.0T) · 内存 42%",
+        lock: "ext-lock:oci-base26-image-repo (外部持有)",
+        alert: "只读观察：已阻断 · 禁止在本控制台触发重启"
+      }
+    },
+    {
+      task_id: "qth.adr0012.kernel.replay_event",
+      name: "平台内核回放与事件处理",
+      category: "platform-kernel",
+      categoryLabel: "平台内核任务",
+      triggerSource: "PostgreSQL 事件队列",
+      authorityPlane: "PostgreSQL 任务与内核 Worker（Prefect 不接管）",
+      node: "CN02",
+      scheduledTime: "2026-12-03 08:45 (事件驱动)",
+      hardDeadline: null,
+      platformStatus: "RUNNING",
+      businessStatus: "RUNNING",
+      flags: [],
+      lastRun: "2026-12-03 08:45 (已运行 33m)",
+      failCount: 0,
+      consecutiveFails: 0,
+      failRate: 0,
+      owner: "平台内核团队",
+      nextStep: "继续回放事件流（14,280 / 18,000 条），保持 PostgreSQL 和 Worker 现有权威",
+      recentError: "无",
+      windowTag: "today24",
+      tlStart: 42, tlWidth: 15, tlDeadline: null, tlKind: "run",
+      backfill: {
+        attempt: "1 / 1 (事件回放)",
+        closureSha: "sha256:f03a91c8d4e72201b5a90c33e112d84a67b90e12",
+        status: "RUNNING (79%)",
+        etaWindow: "12-03 08:45 ~ 09:35",
+        isLate: false,
+        rewritesOfficial: "否（幂等事件回放，由 PG 事务保证）"
+      },
+      evidence: {
+        业务义务标识: "pg-obl-adr0012-replay-8841",
+        attempt_id: "pg-run-8841-worker-02",
+        平台运行标识: "pg://quanthus_kernel.jobs/8841 -> worker-cn02-02",
+        派发意图标识: "pg-lease-8841-992a (PG 行级租约)",
+        业务回执标识: "STREAMING_CHECKPOINT_14280",
+        输入摘要: "sha256:f03a91c8d4e72201b5a90c33e112d84a67b90e12",
+        输出摘要: "IN_PROGRESS (WAL offset 0x4A91C0)",
+        资源快照: "当前 6.4G RAM / 2.8 vCPU · scope: kernel-worker.slice",
+        lock: "pg_advisory_lock(884102) · Worker 租约有效",
+        alert: "权威隔离正常：Prefect 控制面无此任务控制权"
+      }
+    }
+  ];
+
+  const NODES = [
+    {
+      name: "CN02",
+      role: "主生产与钻测算力节点 (示例)",
+      status: "负载偏高",
+      statusClass: "st-warn",
+      cpu: { pct: 78, text: "25.0 / 32 vCPU" },
+      mem: { pct: 91, text: "116.5 / 128 GiB (临界)" },
+      disk: { pct: 64, text: "2.56 / 4.0 TiB" },
+      scopes: ["P12 全池运行资源组（48.2G）", "平台内核 Worker（6.4G）", "Prefect 候选资源组（1.8G）", "B4 内存隔离验收（已终止）"],
+      locks: ["GPU 资源锁（P12 全池运行）", "#759 封存锁（超时待核）", "平台内核事务锁（任务 884102）"],
+      parallelTasks: ["P12 全池运行", "平台内核回放与事件处理", "Prefect 候选控制面", "暂停窗口守护"]
+    },
+    {
+      name: "OCI-US",
+      role: "Base 2.6 构建节点（只读登记示例）",
+      status: "磁盘告警 · 只读登记",
+      statusClass: "st-err",
+      cpu: { pct: 18, text: "2.9 / 16 vCPU" },
+      mem: { pct: 42, text: "26.8 / 64 GiB" },
+      disk: { pct: 91, text: "1.82 / 2.0 TiB (配额受限)" },
+      scopes: ["Base 2.6 外部构建（只读）"],
+      locks: ["Base 2.6 镜像仓资源锁（外部持有）"],
+      parallelTasks: ["Base 2.6 月度构建（已阻断）"]
+    }
+  ];
+
+  const CONFLICTS = [
+    {
+      id: "CF-001",
+      type: "resource",
+      typeLabel: "实际资源越限",
+      node: "CN02",
+      window: "2026-12-03 08:30 ~ 08:57",
+      tasks: ["qth.drill.b4.cgroup", "qth.svc.p12.train_runner"],
+      taskNames: "B4 内存隔离验收 × P12 全池运行",
+      detail: "CN02 内存峰值达 94%（120.3G/128G），触发 cgroup v2 内存超限，B4 验收失败（退出码 137）。",
+      suggestion: "B4 验收应避开 P12 全池运行高内存批次，或由负责人下调限额。",
+      tlLeft: 40, tlWidth: 8
+    },
+    {
+      id: "CF-002",
+      type: "lock",
+      typeLabel: "锁争用",
+      node: "CN02",
+      window: "2026-12-03 09:30 ~ 10:30",
+      tasks: ["qth.drill.p12.smoke_1127", "qth.svc.p12.train_runner"],
+      taskNames: "P12 11-27 冒烟复跑 × P12 全池运行",
+      detail: "P12 11-27 冒烟复跑申请资源锁，但锁被 P12 全池运行持有，任务被阻断。",
+      suggestion: "需 P12 负责人协调维护窗口，或改用不占 GPU 的冒烟配置。",
+      tlLeft: 47, tlWidth: 9
+    },
+    {
+      id: "CF-003",
+      type: "lock",
+      typeLabel: "锁争用",
+      node: "CN02",
+      window: "2026-12-03 08:42 ~ 进行中",
+      tasks: ["qth.759.sentiment.seal", "qth.759.recovery.catchup"],
+      taskNames: "#759 每日封存 × #759 失败项补全",
+      detail: "#759 封存回执缺失后资源锁未释放，导致后续失败项补全排队等待。",
+      suggestion: "先核对回执并完成对账，经负责人批准后再清理过期锁。",
+      tlLeft: 51, tlWidth: 6
+    },
+    {
+      id: "CF-004",
+      type: "overlap",
+      typeLabel: "计划重叠",
+      node: "CN02",
+      window: "2026-12-03 14:00 ~ 18:00",
+      tasks: ["qth.drill.1014.survey", "qth.p10.daily.prod"],
+      taskNames: "10-14 研究验收 × P10 每日采集预热",
+      detail: "10-14 研究验收窗口尾段接近 P10 18:00 硬截止启动窗口，可能发生磁盘读写重叠。",
+      suggestion: "建议 10-14 研究验收在 16:30 前结束，为每日正式生产硬截止留出余量。",
+      tlLeft: 62, tlWidth: 10
+    },
+    {
+      id: "CF-005",
+      type: "resource",
+      typeLabel: "实际资源越限",
+      node: "OCI-US",
+      window: "2026-12-03 04:05 ~ 持续",
+      tasks: ["qth.oci.base26.monthly_build"],
+      taskNames: "Base 2.6 月度构建",
+      detail: "OCI-US 构建缓存盘占用 91%（1.82T/2.0T），外部构建进入阻断（本面只读观察）。",
+      suggestion: "通知 Base 2.6 构建负责人在 OCI-US 清理旧镜像层。",
+      tlLeft: 20, tlWidth: 16
+    }
+  ];
+
+  // Application State
+  const state = {
+    activeTab: "today",
+    categoryFilter: "ALL",
+    statusFilter: "ALL",
+    searchQuery: "",
+    timeRange: "today24",
+    conflictTypeFilter: "ALL",
+    conflictNodeFilter: "ALL",
+    selectedTaskId: null,
+    autoRefresh: true
+  };
+
+  // Helpers
+  function formatDateTime(d) {
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  const CATEGORY_LABELS = {
+    ALL: "全部任务",
+    "daily-production": "每日正式生产",
+    "backfill-recovery": "失败补全与迟到补数",
+    "resident-service": "常驻守护服务",
+    "owner-verification": "人工验收与钻测",
+    "low-frequency-build": "低频构建登记",
+    "platform-kernel": "平台内核任务"
+  };
+
+  const STATUS_LABELS = {
+    ALL: "全部状态",
+    PENDING: "待启动",
+    RUNNING: "运行中",
+    SUCCEEDED: "平台完成",
+    COMPLETE_ON_TIME: "按时完成",
+    COMPLETE_LATE: "迟到完成",
+    PENDING_BACKFILL: "等待补全",
+    FAILED: "执行失败",
+    BLOCKED: "已阻断",
+    RECEIPT_MISSING: "回执缺失",
+    HEALTHY: "正常",
+    UNVERIFIED: "待核实",
+    RECONCILIATION_REQUIRED: "需要对账"
+  };
+
+  function categoryLabel(cat) {
+    return CATEGORY_LABELS[cat] || cat;
+  }
+
+  function statusLabel(st) {
+    return STATUS_LABELS[st] || st;
+  }
+
+  function catClass(cat) {
+    const map = {
+      "daily-production": "cat-daily",
+      "backfill-recovery": "cat-backfill",
+      "resident-service": "cat-service",
+      "owner-verification": "cat-owner",
+      "low-frequency-build": "cat-build",
+      "platform-kernel": "cat-kernel"
+    };
+    return map[cat] || "cat-build";
+  }
+
+  function statusBadgeClass(st) {
+    const map = {
+      COMPLETE_ON_TIME: "st-ok",
+      HEALTHY: "st-ok",
+      SUCCEEDED: "st-ok",
+      RUNNING: "st-run",
+      COMPLETE_LATE: "st-warn",
+      PENDING_BACKFILL: "st-warn",
+      FAILED: "st-err",
+      RECEIPT_MISSING: "st-err",
+      BLOCKED: "st-purple",
+      UNVERIFIED: "st-purple",
+      RECONCILIATION_REQUIRED: "st-purple",
+      PENDING: "st-gray"
+    };
+    return map[st] || "st-gray";
+  }
+
+  function shortSha(sha) {
+    if (!sha || sha.length < 22) return sha || "-";
+    return sha.slice(0, 19) + "…" + sha.slice(-6);
+  }
+
+  function getFilteredTasks() {
+    const q = state.searchQuery.trim().toLowerCase();
+    return TASKS.filter((t) => {
+      if (state.categoryFilter !== "ALL" && t.category !== state.categoryFilter) return false;
+      if (state.statusFilter !== "ALL") {
+        const matchStatus = t.platformStatus === state.statusFilter || t.businessStatus === state.statusFilter || t.flags.includes(state.statusFilter);
+        if (!matchStatus) return false;
+      }
+      if (q) {
+        const hay = [t.name, t.task_id, t.categoryLabel, t.triggerSource, t.authorityPlane, t.owner, t.platformStatus, t.businessStatus, t.node].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderKpis() {
+    const pendingCount = TASKS.filter((t) => t.platformStatus === "PENDING" || t.businessStatus === "PENDING_BACKFILL").length;
+    const runningCount = TASKS.filter((t) => t.platformStatus === "RUNNING").length;
+    const failCount = TASKS.filter((t) => t.platformStatus === "FAILED" || t.businessStatus === "FAILED" || t.businessStatus === "RECEIPT_MISSING" || t.platformStatus === "BLOCKED").length;
+    const backfillCount = TASKS.filter((t) => t.backfill).length;
+    const conflictCount = CONFLICTS.length;
+    const next24Count = TASKS.filter((t) => t.windowTag === "next24" || t.category === "daily-production").length;
+
+    const cards = [
+      { label: "待跑任务", value: pendingCount, sub: "含 P10 每日采集、#759 失败项补全、研究验收", accent: "#94a3b8", action: () => { state.activeTab = "today"; state.statusFilter = "PENDING"; state.categoryFilter = "ALL"; renderAll(); } },
+      { label: "运行中", value: runningCount, sub: "平台内核任务 · 常驻运行 · 候选控制面 · 暂停守护", accent: "#38bdf8", action: () => { state.activeTab = "today"; state.statusFilter = "RUNNING"; state.categoryFilter = "ALL"; renderAll(); } },
+      { label: "失败 / 频繁失败 / 异常", value: failCount, sub: "B4 执行失败 · #759 回执缺失 · 2 项被阻断", accent: "#ef4444", action: () => { state.activeTab = "failures"; renderAll(); } },
+      { label: "补数 / 重跑", value: backfillCount, sub: "P10 迟到完成 · #759 等待补全", accent: "#f59e0b", action: () => { state.activeTab = "backfill"; renderAll(); } },
+      { label: "资源与锁冲突", value: conflictCount, sub: "2 项资源越限 · 2 项锁争用 · 1 项时间重叠", accent: "#c084fc", action: () => { state.activeTab = "resources"; renderAll(); } },
+      { label: "未来 24 小时窗口", value: next24Count, sub: "每日正式生产 3 项 · 人工验收窗口 2 项", accent: "#22c55e", action: () => { state.activeTab = "timeline"; state.timeRange = "next24"; document.getElementById("timeRangeSelect").value = "next24"; renderAll(); } }
+    ];
+
+    const grid = document.getElementById("kpiGrid");
+    grid.innerHTML = "";
+    cards.forEach((c) => {
+      const el = document.createElement("div");
+      el.className = "kpi-card";
+      el.style.setProperty("--kpi-accent", c.accent);
+      el.innerHTML = `
+        <div class="kpi-label"><span>${c.label}</span><span class="kpi-tag">示例</span></div>
+        <div class="kpi-value" style="color:${c.accent}">${c.value}</div>
+        <div class="kpi-sub">${c.sub}</div>
+      `;
+      el.addEventListener("click", c.action);
+      grid.appendChild(el);
+    });
+
+    document.getElementById("cnt-today").textContent = TASKS.length;
+    document.getElementById("cnt-timeline").textContent = TASKS.length;
+    document.getElementById("cnt-failures").textContent = TASKS.filter((t) => t.failCount > 0 || t.platformStatus === "BLOCKED" || t.flags.length > 0).length;
+    document.getElementById("cnt-backfill").textContent = TASKS.filter((t) => t.backfill || t.businessStatus === "RECEIPT_MISSING").length;
+    document.getElementById("cnt-resources").textContent = CONFLICTS.length;
+  }
+
+  function renderRangeLabel() {
+    const map = {
+      today24: "2026-12-02 18:00 ~ 2026-12-04 06:00 (今日 ±24h)",
+      past24: "2026-12-02 09:18 ~ 2026-12-03 09:18 (过去 24h)",
+      next24: "2026-12-03 09:18 ~ 2026-12-04 09:18 (未来 24h)",
+      week7: "2026-11-26 00:00 ~ 2026-12-03 23:59 (过去 7 天)"
+    };
+    document.getElementById("rangeLabel").textContent = map[state.timeRange] || map.today24;
+  }
+
+  function renderTodayTab(container) {
+    const categories = ["ALL", "daily-production", "backfill-recovery", "resident-service", "owner-verification", "low-frequency-build", "platform-kernel"];
+    const statuses = ["ALL", "RUNNING", "PENDING", "COMPLETE_ON_TIME", "COMPLETE_LATE", "PENDING_BACKFILL", "FAILED", "BLOCKED", "RECEIPT_MISSING"];
+    const filtered = getFilteredTasks();
+
+    container.innerHTML = `
+      <div class="toolbar">
+        <div class="filter-group" id="catFilters">
+          ${categories.map((c) => `<button type="button" class="chip ${state.categoryFilter === c ? "active" : ""}" data-cat="${c}">${categoryLabel(c)}</button>`).join("")}
+        </div>
+        <div class="filter-group">
+          <select id="statusFilterSelect" class="ctrl-select" aria-label="按状态筛选">
+            ${statuses.map((s) => `<option value="${s}" ${state.statusFilter === s ? "selected" : ""}>${statusLabel(s)}</option>`).join("")}
+          </select>
+          <input type="search" id="taskSearchInput" class="ctrl-input search-input" placeholder="搜索任务名 / 任务编号 / 负责人 / 执行面..." value="${state.searchQuery.replace(/"/g, "&quot;")}">
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>任务名</th>
+              <th>任务性质</th>
+              <th>触发源</th>
+              <th>权威执行面</th>
+              <th>计划时间</th>
+              <th>平台状态</th>
+              <th>业务结果</th>
+              <th>最近运行</th>
+              <th>失败次数</th>
+              <th>负责人</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filtered.length === 0 ? `<tr><td colspan="11" class="empty-state">没有匹配当前筛选条件的模拟任务，请调整筛选或搜索词。</td></tr>` : filtered.map((t) => `
+              <tr class="clickable-row ${state.selectedTaskId === t.task_id ? "selected-row" : ""}" data-task-id="${t.task_id}">
+                <td>
+                  <div class="task-name-cell">
+                    <span>${t.name} <span class="demo-micro">示例</span></span>
+                    <span class="task-sub mono">${t.task_id} · ${t.node}</span>
+                  </div>
+                </td>
+                <td><span class="badge ${catClass(t.category)}">${categoryLabel(t.category)}</span></td>
+                <td>${t.triggerSource}</td>
+                <td><span style="color:${t.category === "platform-kernel" ? "#7dd3fc" : "var(--text-secondary)"}">${t.authorityPlane}</span></td>
+                <td class="mono">${t.scheduledTime}${t.hardDeadline ? `<div style="font-size:10.5px;color:#fda4af;">截止 ${t.hardDeadline}</div>` : ""}</td>
+                <td><span class="badge ${statusBadgeClass(t.platformStatus)}">${statusLabel(t.platformStatus)}</span></td>
+                <td>
+                  <span class="badge ${statusBadgeClass(t.businessStatus)}">${statusLabel(t.businessStatus)}</span>
+                  ${t.flags.includes("RECONCILIATION_REQUIRED") ? `<div style="margin-top:3px;"><span class="badge st-purple" style="font-size:10px;">需要对账</span></div>` : ""}
+                </td>
+                <td class="mono" style="color:var(--text-secondary);">${t.lastRun}</td>
+                <td class="mono" style="color:${t.failCount > 0 ? "#fca5a5" : "var(--text-muted)"}; font-weight:${t.failCount > 0 ? "700" : "400"};">${t.failCount}${t.consecutiveFails > 1 ? ` (连败 ${t.consecutiveFails})` : ""}</td>
+                <td>${t.owner}</td>
+                <td><button type="button" class="btn btn-sm btn-evidence" data-evidence-id="${t.task_id}">查看证据</button></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    container.querySelectorAll("#catFilters .chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.categoryFilter = btn.dataset.cat;
+        renderActiveTab();
+      });
+    });
+
+    container.querySelector("#statusFilterSelect").addEventListener("change", (e) => {
+      state.statusFilter = e.target.value;
+      renderActiveTab();
+    });
+
+    container.querySelector("#taskSearchInput").addEventListener("input", (e) => {
+      state.searchQuery = e.target.value;
+      renderActiveTab();
+    });
+
+    bindTaskRowClicks(container);
+  }
+
+  function renderTimelineTab(container) {
+    const ticks = [
+      { pct: 0, label: "12-02 18:00" },
+      { pct: 16.6, label: "12-03 00:00" },
+      { pct: 33.3, label: "12-03 06:00" },
+      { pct: 46, label: "09:18 (现在)" },
+      { pct: 58.3, label: "12-03 15:00" },
+      { pct: 75, label: "12-03 21:00" },
+      { pct: 91.6, label: "12-04 03:00" }
+    ];
+
+    const timelineTasks = TASKS.filter((t) => {
+      if (state.timeRange === "past24") return t.tlStart < 46;
+      if (state.timeRange === "next24") return (t.tlStart + t.tlWidth) >= 44;
+      return true;
+    });
+
+    container.innerHTML = `
+      <div class="timeline-header-bar">
+        <div class="timeline-legend">
+          <span class="tl-leg-item"><span class="tl-swatch" style="background:#f43f5e;"></span>每日正式生产硬截止（P10 / P12 / #759）</span>
+          <span class="tl-leg-item"><span class="tl-swatch" style="background:#c084fc; border:1px dashed #e9d5ff;"></span>人工验收与钻测窗口（内存隔离、生产冒烟、研究验收）</span>
+          <span class="tl-leg-item"><span class="tl-swatch" style="background:rgba(239,68,68,0.45);"></span>实际资源越限区间</span>
+          <span class="tl-leg-item"><span class="tl-swatch" style="background:rgba(192,132,252,0.45);"></span>锁争用区间</span>
+          <span class="tl-leg-item"><span class="tl-swatch" style="background:rgba(245,158,11,0.45);"></span>计划重叠区间</span>
+        </div>
+        <span class="demo-micro">点击任意时间条查看证据链</span>
+      </div>
+
+      <div class="timeline-shell">
+        <div class="timeline-inner">
+          <div class="tl-axis">
+            <div class="tl-axis-label">任务与执行面（示例）</div>
+            <div class="tl-axis-ticks">
+              ${ticks.map((tk) => `<div class="tl-tick" style="left:${tk.pct}%">${tk.label}</div>`).join("")}
+              <div class="tl-now-badge" style="left:46%">现在 09:18</div>
+            </div>
+          </div>
+
+          ${timelineTasks.map((t) => {
+            const rowConflicts = CONFLICTS.filter((c) => c.tasks.includes(t.task_id));
+            return `
+              <div class="tl-row">
+                <div class="tl-row-meta">
+                  <div class="tl-row-title">
+                    <span class="badge ${catClass(t.category)}" style="padding:1px 5px;font-size:10px;">${categoryLabel(t.category)}</span>
+                    <span>${t.name}</span>
+                  </div>
+                  <div class="tl-row-sub mono">${t.node} · ${statusLabel(t.businessStatus)}</div>
+                </div>
+                <div class="tl-track">
+                  <div class="tl-now-line" style="left:46%"></div>
+                  ${rowConflicts.map((c) => `<div class="tl-conflict-band ${c.type}" style="left:${c.tlLeft}%;width:${c.tlWidth}%" title="${c.typeLabel}：${c.detail}"></div>`).join("")}
+                  ${t.tlDeadline ? `<div class="tl-deadline" style="left:${t.tlDeadline}%" data-label="硬截止 ${t.hardDeadline.slice(11)}"></div>` : ""}
+                  <div class="tl-bar tl-bar-${t.tlKind}" style="left:${t.tlStart}%;width:${t.tlWidth}%" data-task-id="${t.task_id}" title="${t.name} · ${statusLabel(t.platformStatus)} / ${statusLabel(t.businessStatus)}">
+                    <span>${t.name}</span>
+                    <span class="mono" style="font-size:10px;opacity:0.9;">${statusLabel(t.businessStatus)}</span>
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      </div>
+    `;
+
+    container.querySelectorAll(".tl-bar").forEach((bar) => {
+      bar.addEventListener("click", () => openDrawer(bar.dataset.taskId));
+    });
+  }
+
+  function renderFailuresTab(container) {
+    const failedTasks = TASKS.filter((t) => t.failCount > 0 || t.platformStatus === "FAILED" || t.platformStatus === "BLOCKED" || t.businessStatus === "RECEIPT_MISSING")
+      .sort((a, b) => b.failRate - a.failRate);
+
+    container.innerHTML = `
+      <div class="toolbar">
+        <div style="font-size:12.5px;color:var(--text-secondary);">
+          聚焦失败、连续失败、阻断与回执缺失项（共 <strong>${failedTasks.length}</strong> 项，示例数据）
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>任务名与类别</th>
+              <th>平台状态 / 业务结果</th>
+              <th>近 7 日失败率</th>
+              <th>连续失败</th>
+              <th>最近错误摘要</th>
+              <th>责任人</th>
+              <th>下一步建议</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${failedTasks.map((t) => `
+              <tr class="clickable-row" data-task-id="${t.task_id}">
+                <td>
+                  <div class="task-name-cell">
+                    <span>${t.name} <span class="badge ${catClass(t.category)}" style="margin-left:4px;">${categoryLabel(t.category)}</span></span>
+                    <span class="task-sub mono">${t.task_id}</span>
+                  </div>
+                </td>
+                <td>
+                  <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
+                    <span class="badge ${statusBadgeClass(t.platformStatus)}">平台状态：${statusLabel(t.platformStatus)}</span>
+                    <span class="badge ${statusBadgeClass(t.businessStatus)}">业务结果：${statusLabel(t.businessStatus)}</span>
+                  </div>
+                </td>
+                <td>
+                  <div class="rate-bar">
+                    <div class="rate-track"><div class="rate-fill" style="width:${t.failRate}%;background:${t.failRate >= 50 ? "#ef4444" : (t.failRate >= 25 ? "#f59e0b" : "#38bdf8")};"></div></div>
+                    <span class="mono">${t.failRate}%</span>
+                  </div>
+                </td>
+                <td class="mono" style="color:${t.consecutiveFails >= 2 ? "#fca5a5" : "var(--text-secondary)"};font-weight:700;">${t.consecutiveFails} 次</td>
+                <td style="max-width:290px;color:#fecaca;">${t.recentError}</td>
+                <td>${t.owner}</td>
+                <td style="max-width:250px;color:var(--text-secondary);">${t.nextStep}</td>
+                <td><button type="button" class="btn btn-sm btn-evidence" data-evidence-id="${t.task_id}">查看证据</button></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    bindTaskRowClicks(container);
+  }
+
+  function renderBackfillTab(container) {
+    const rows = [
+      ...TASKS.filter((t) => t.backfill).map((t) => ({
+        task: t,
+        业务义务标识: t.evidence.业务义务标识,
+        attempt: t.backfill.attempt,
+        closureSha: t.backfill.closureSha,
+        status: t.backfill.status,
+        etaWindow: t.backfill.etaWindow,
+        isLate: t.backfill.isLate,
+        rewritesOfficial: t.backfill.rewritesOfficial
+      })),
+      {
+        task: TASKS.find((t) => t.task_id === "qth.759.sentiment.seal"),
+        业务义务标识: "obl-759-20261203-seal",
+        attempt: "1 / 1 (待对账)",
+        closureSha: "sha256:7d11e02f9a66b30199c4e2a8f7109d3b4421a098",
+        status: "RECEIPT_MISSING",
+        etaWindow: "等待负责人决定是否重跑",
+        isLate: true,
+        rewritesOfficial: "待核对（未确认前禁止改写正式结果）"
+      }
+    ];
+
+    container.innerHTML = `
+      <div class="toolbar">
+        <div style="font-size:12.5px;color:var(--text-secondary);">
+          追踪输入闭包 SHA、迟到状态与正式结果隔离边界（示例数据 · 重跑/补数动作需负责人批准）
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>任务标识 / 任务名</th>
+              <th>业务义务标识</th>
+              <th>执行尝试</th>
+              <th>原始输入闭包 SHA</th>
+              <th>重跑/补数状态</th>
+              <th>预计窗口</th>
+              <th>是否迟到</th>
+              <th>是否改写正式结果</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map((r) => `
+              <tr class="clickable-row" data-task-id="${r.task.task_id}">
+                <td>
+                  <div class="task-name-cell">
+                    <span>${r.task.name}</span>
+                    <span class="task-sub mono">${r.task.task_id}</span>
+                  </div>
+                </td>
+                <td class="mono">${r.业务义务标识}</td>
+                <td class="mono">${r.attempt}</td>
+                <td class="mono" title="${r.closureSha}">${shortSha(r.closureSha)}</td>
+                <td><span class="badge ${statusBadgeClass(r.status.split(" ")[0])}">${statusLabel(r.status.split(" ")[0])}</span></td>
+                <td class="mono">${r.etaWindow}</td>
+                <td><span class="badge ${r.isLate ? "st-warn" : "st-ok"}">${r.isLate ? "是（迟到）" : "否"}</span></td>
+                <td style="color:${r.rewritesOfficial.startsWith("否") ? "#86efac" : "#fde68a"};">${r.rewritesOfficial}</td>
+                <td><button type="button" class="btn btn-sm btn-evidence" data-evidence-id="${r.task.task_id}">查看证据</button></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    bindTaskRowClicks(container);
+  }
+
+  function renderResourcesTab(container) {
+    const filteredConflicts = CONFLICTS.filter((c) => {
+      if (state.conflictTypeFilter !== "ALL" && c.type !== state.conflictTypeFilter) return false;
+      if (state.conflictNodeFilter !== "ALL" && c.node !== state.conflictNodeFilter) return false;
+      return true;
+    });
+
+    const barColor = (pct) => pct >= 88 ? "#ef4444" : (pct >= 70 ? "#f59e0b" : "#22c55e");
+
+    container.innerHTML = `
+      <div class="node-grid">
+        ${NODES.map((n) => `
+          <div class="node-card">
+            <div class="node-head">
+              <div class="node-title">${n.name} <span class="demo-micro">示例</span></div>
+              <span class="badge ${n.statusClass}">${n.status}</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:10px;">${n.role}</div>
+            <div class="meter-list">
+              <div class="meter-row">
+                <div class="meter-top"><span>内存</span><span class="mono">${n.mem.text} (${n.mem.pct}%)</span></div>
+                <div class="meter-track"><div class="meter-fill" style="width:${n.mem.pct}%;background:${barColor(n.mem.pct)};"></div></div>
+              </div>
+              <div class="meter-row">
+                <div class="meter-top"><span>CPU</span><span class="mono">${n.cpu.text} (${n.cpu.pct}%)</span></div>
+                <div class="meter-track"><div class="meter-fill" style="width:${n.cpu.pct}%;background:${barColor(n.cpu.pct)};"></div></div>
+              </div>
+              <div class="meter-row">
+                <div class="meter-top"><span>磁盘</span><span class="mono">${n.disk.text} (${n.disk.pct}%)</span></div>
+                <div class="meter-track"><div class="meter-fill" style="width:${n.disk.pct}%;background:${barColor(n.disk.pct)};"></div></div>
+              </div>
+            </div>
+            <div class="node-meta-grid">
+              <div>
+                <div class="meta-box-title">活动资源组</div>
+                <div class="tag-list">${n.scopes.map((s) => `<span class="badge st-gray mono">${s}</span>`).join("")}</div>
+              </div>
+              <div>
+                <div class="meta-box-title">当前持有 / 阻塞锁</div>
+                <div class="tag-list">${n.locks.map((l) => `<span class="badge st-purple mono">${l}</span>`).join("")}</div>
+              </div>
+            </div>
+            <div style="margin-top:10px;border-top:1px solid var(--border-subtle);padding-top:8px;">
+              <div class="meta-box-title">当前并行任务</div>
+              <div class="tag-list">${n.parallelTasks.map((p) => `<span class="badge st-run">${p}</span>`).join("")}</div>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+
+      <div class="toolbar">
+        <div class="filter-group" id="conflictTypeFilters">
+          <button type="button" class="chip ${state.conflictTypeFilter === "ALL" ? "active" : ""}" data-ctype="ALL">全部冲突 (${CONFLICTS.length})</button>
+          <button type="button" class="chip ${state.conflictTypeFilter === "overlap" ? "active" : ""}" data-ctype="overlap">计划重叠</button>
+          <button type="button" class="chip ${state.conflictTypeFilter === "resource" ? "active" : ""}" data-ctype="resource">实际资源越限</button>
+          <button type="button" class="chip ${state.conflictTypeFilter === "lock" ? "active" : ""}" data-ctype="lock">锁争用</button>
+        </div>
+        <div class="filter-group">
+          <select id="conflictNodeSelect" class="ctrl-select" aria-label="按节点筛选冲突">
+            <option value="ALL" ${state.conflictNodeFilter === "ALL" ? "selected" : ""}>全部节点</option>
+            <option value="CN02" ${state.conflictNodeFilter === "CN02" ? "selected" : ""}>CN02</option>
+            <option value="OCI-US" ${state.conflictNodeFilter === "OCI-US" ? "selected" : ""}>OCI-US</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>冲突编号</th>
+              <th>冲突类型</th>
+              <th>节点</th>
+              <th>涉及并行任务</th>
+              <th>发生 / 预计窗口</th>
+              <th>冲突说明</th>
+              <th>处置建议</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredConflicts.length === 0 ? `<tr><td colspan="8" class="empty-state">当前筛选条件下无冲突记录。</td></tr>` : filteredConflicts.map((c) => `
+              <tr class="clickable-row" data-task-id="${c.tasks[0]}">
+                <td class="mono">${c.id}</td>
+                <td><span class="badge conflict-badge-${c.type}">${c.typeLabel}</span></td>
+                <td class="mono">${c.node}</td>
+                <td style="font-weight:600;">${c.taskNames}</td>
+                <td class="mono">${c.window}</td>
+                <td style="max-width:280px;color:var(--text-secondary);">${c.detail}</td>
+                <td style="max-width:220px;color:var(--text-secondary);">${c.suggestion}</td>
+                <td><button type="button" class="btn btn-sm btn-evidence" data-evidence-id="${c.tasks[0]}">查看证据</button></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    container.querySelectorAll("#conflictTypeFilters .chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.conflictTypeFilter = btn.dataset.ctype;
+        renderActiveTab();
+      });
+    });
+
+    container.querySelector("#conflictNodeSelect").addEventListener("change", (e) => {
+      state.conflictNodeFilter = e.target.value;
+      renderActiveTab();
+    });
+
+    bindTaskRowClicks(container);
+  }
+
+  function bindTaskRowClicks(container) {
+    container.querySelectorAll("tr.clickable-row").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        if (e.target.closest("button")) return;
+        openDrawer(row.dataset.taskId);
+      });
+    });
+    container.querySelectorAll("[data-evidence-id]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openDrawer(btn.dataset.evidenceId);
+      });
+    });
+  }
+
+  function openDrawer(taskId) {
+    const t = TASKS.find((x) => x.task_id === taskId);
+    if (!t) return;
+    state.selectedTaskId = taskId;
+
+    document.getElementById("drawerTitle").innerHTML = `${t.name} <span class="badge ${catClass(t.category)}" style="margin-left:6px;">${t.categoryLabel}</span>`;
+    document.getElementById("drawerSubtitle").innerHTML = `<span class="mono">${t.task_id}</span> · 节点 ${t.node} · 负责人 ${t.owner} <span class="demo-micro">示例 证据</span>`;
+
+    const hasReceiptMissing = t.flags.includes("RECEIPT_MISSING") || t.businessStatus === "RECEIPT_MISSING";
+    const hasUnverified = t.flags.includes("UNVERIFIED");
+    const hasRecon = t.flags.includes("RECONCILIATION_REQUIRED");
+
+    const alertHtml = (hasReceiptMissing || hasUnverified || hasRecon) ? `
+      <div class="alert-banner ${hasReceiptMissing ? "alert-danger" : "alert-warn"}">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          <strong>异常核对标记：</strong>
+          ${hasReceiptMissing ? `<span class="badge st-err">回执缺失</span>` : ""}
+          ${hasUnverified ? `<span class="badge st-purple">待核实</span>` : ""}
+          ${hasRecon ? `<span class="badge st-warn">需要对账</span>` : ""}
+        </div>
+        <div>平台退出状态与业务闭环结果存在差异或待核对项，请先核查下方回执与输入/输出 SHA，未经负责人批准禁止覆盖正式结果。</div>
+      </div>
+    ` : "";
+
+    const ev = t.evidence;
+    document.getElementById("drawerBody").innerHTML = `
+      ${alertHtml}
+
+      <div class="dual-status">
+        <div class="status-box">
+          <div class="status-box-label">平台状态</div>
+          <span class="badge ${statusBadgeClass(t.platformStatus)}" style="font-size:12px;">${statusLabel(t.platformStatus)}</span>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">权威执行面：${t.authorityPlane}</div>
+        </div>
+        <div class="status-box">
+          <div class="status-box-label">业务状态</div>
+          <span class="badge ${statusBadgeClass(t.businessStatus)}" style="font-size:12px;">${statusLabel(t.businessStatus)}</span>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">触发源：${t.triggerSource}</div>
+        </div>
+      </div>
+
+      <div class="section-box">
+        <div class="section-title">
+          <span>端到端证据链</span>
+          <span class="demo-micro">示例</span>
+        </div>
+        <div class="chain-list">
+          <div class="chain-step"><span class="chain-key">1. 任务编号</span><span class="chain-val mono">${t.task_id}</span></div>
+          <div class="chain-step"><span class="chain-key">2. 业务义务标识</span><span class="chain-val mono">${ev.业务义务标识}</span></div>
+          <div class="chain-step"><span class="chain-key">3. 执行尝试编号</span><span class="chain-val mono">${ev.attempt_id}</span></div>
+          <div class="chain-step"><span class="chain-key">4. 平台运行标识</span><span class="chain-val mono">${ev.平台运行标识}</span></div>
+          <div class="chain-step"><span class="chain-key">5. 派发意图标识</span><span class="chain-val mono">${ev.派发意图标识}</span></div>
+          <div class="chain-step"><span class="chain-key">6. 业务回执标识</span><span class="chain-val mono" style="color:${hasReceiptMissing ? "#fca5a5" : "var(--text-primary)"}">${ev.业务回执标识}</span></div>
+          <div class="chain-step"><span class="chain-key">7. 输入摘要</span><span class="chain-val mono">${ev.输入摘要}</span></div>
+          <div class="chain-step"><span class="chain-key">8. 输出摘要</span><span class="chain-val mono" style="color:${hasUnverified ? "#e9d5ff" : "var(--text-primary)"}">${ev.输出摘要}</span></div>
+          <div class="chain-step"><span class="chain-key">9. 资源快照</span><span class="chain-val">${ev.资源快照}</span></div>
+          <div class="chain-step"><span class="chain-key">10. 资源锁</span><span class="chain-val mono">${ev.lock}</span></div>
+          <div class="chain-step"><span class="chain-key">11. 告警记录</span><span class="chain-val" style="color:${(hasReceiptMissing || t.platformStatus === "FAILED") ? "#fca5a5" : "var(--text-secondary)"}">${ev.alert}</span></div>
+        </div>
+      </div>
+
+      <div class="section-box">
+        <div class="section-title"><span>最近诊断与下一步</span></div>
+        <div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px;"><strong>最近错误：</strong>${t.recentError}</div>
+        <div style="font-size:12px;color:var(--text-primary);"><strong>建议下一步：</strong>${t.nextStep}</div>
+      </div>
+
+      <div class="seam-box">
+        <div class="section-title" style="color:#fbbf24;margin-bottom:4px;">
+          <span>后续可操作项 · 预留位置</span>
+          <span class="badge st-warn">需要负责人批准 · 当前只读</span>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-secondary);">
+          本原型严格处于只读观测阶段，以下接缝仅标识未来审批与受控动作入口，不会连接任何执行面或触发真实任务。
+        </div>
+        <div class="seam-actions">
+          <button type="button" class="btn-seam" data-seam="申请重跑 / 补数">申请重跑 / 补数</button>
+          <button type="button" class="btn-seam" data-seam="标记已对账">标记已对账</button>
+          <button type="button" class="btn-seam" data-seam="申请释放过期锁">申请释放过期锁</button>
+          <button type="button" class="btn-seam" data-seam="暂停当前调度窗口">暂停当前调度窗口</button>
+        </div>
+        <div class="seam-notice" id="seamNotice"></div>
+      </div>
+    `;
+
+    document.querySelectorAll(".btn-seam").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const notice = document.getElementById("seamNotice");
+        notice.textContent = `已拦截「${btn.dataset.seam}」：当前只读模式，需要负责人批准后在后续版本接入执行面。`;
+      });
+    });
+
+    document.getElementById("drawerBackdrop").classList.add("open");
+    document.getElementById("taskDrawer").classList.add("open");
+    if (state.activeTab === "today") renderActiveTab();
+  }
+
+  function closeDrawer() {
+    state.selectedTaskId = null;
+    document.getElementById("drawerBackdrop").classList.remove("open");
+    document.getElementById("taskDrawer").classList.remove("open");
+    if (state.activeTab === "today") renderActiveTab();
+  }
+
+  function renderActiveTab() {
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tab === state.activeTab);
+    });
+    const container = document.getElementById("tabContent");
+    if (state.activeTab === "today") renderTodayTab(container);
+    else if (state.activeTab === "timeline") renderTimelineTab(container);
+    else if (state.activeTab === "failures") renderFailuresTab(container);
+    else if (state.activeTab === "backfill") renderBackfillTab(container);
+    else if (state.activeTab === "resources") renderResourcesTab(container);
+  }
+
+  function renderAll() {
+    renderKpis();
+    renderRangeLabel();
+    renderActiveTab();
+  }
+
+  function triggerSimulatedRefresh() {
+    simulatedNow = new Date(simulatedNow.getTime() + 5000);
+    secondsSinceCollect = 0;
+    document.getElementById("lastCollected").textContent = formatDateTime(simulatedNow);
+    updateFreshnessUI();
+  }
+
+  function updateFreshnessUI() {
+    const el = document.getElementById("freshnessText");
+    const pill = document.getElementById("freshnessPill");
+    const dot = pill.querySelector(".dot");
+    if (secondsSinceCollect <= 10) {
+      el.textContent = `${secondsSinceCollect}s 前 · 新鲜`;
+      dot.className = "dot dot-ok";
+    } else if (secondsSinceCollect <= 30) {
+      el.textContent = `${secondsSinceCollect}s 前 · 正常`;
+      dot.className = "dot dot-blue";
+    } else {
+      el.textContent = `${secondsSinceCollect}s 前 · 待刷新`;
+      dot.className = "dot dot-warn";
+    }
+  }
+
+  // Event Listeners
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.activeTab = btn.dataset.tab;
+      renderActiveTab();
+    });
+  });
+
+  document.getElementById("timeRangeSelect").addEventListener("change", (e) => {
+    state.timeRange = e.target.value;
+    renderRangeLabel();
+    renderActiveTab();
+  });
+
+  document.getElementById("manualRefreshBtn").addEventListener("click", triggerSimulatedRefresh);
+
+  document.getElementById("autoRefreshToggle").addEventListener("change", (e) => {
+    state.autoRefresh = e.target.checked;
+  });
+
+  document.getElementById("closeDrawerBtn").addEventListener("click", closeDrawer);
+  document.getElementById("drawerBackdrop").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDrawer();
+  });
+
+  // Simulated Freshness & Auto-refresh Timer
+  setInterval(() => {
+    secondsSinceCollect += 1;
+    if (state.autoRefresh && secondsSinceCollect >= 5) {
+      triggerSimulatedRefresh();
+    } else {
+      updateFreshnessUI();
+    }
+  }, 1000);
+
+  // Initial Render
+  renderAll();
+})();
+</script>
+</body>
+</html>

@@ -7,10 +7,12 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import quanthus
+
+CATCHUP_GRACE = timedelta(minutes=10)
 
 ADAPTER = "c5632f71ccbe8a947bee24436eae17551510611d"
 ADAPTER_CONFIG = "54461d06edf1ce228ebbdf3a517c05ed7e59ff2cd5445e851e7de5d13f7a499a"
@@ -90,6 +92,23 @@ def select_session(active: list[dict[str, str]], current_day: str) -> dict[str, 
     if sum(row["result_date"] == selected["result_date"] for row in active) != 1:
         raise SystemExit("AMBIGUOUS_REGISTERED_SESSION")
     return selected
+
+
+def result_day_catchup_due(root: Path, row: dict[str, str], now: datetime) -> bool:
+    """Keep an unfinished 08:00 boundary ahead of the newly opened session."""
+    result_day = date.fromisoformat(row["result_date"])
+    boundary = datetime.combine(result_day, time(8), now.tzinfo)
+    if now < boundary or now >= boundary + CATCHUP_GRACE:
+        return False
+    control = root / "control" / f"{row['result_date']}.json"
+    if not control.is_file():
+        return True
+    try:
+        slots = json.loads(control.read_text())["slots"].values()
+    except (OSError, KeyError, TypeError, ValueError):
+        return True
+    boundary_iso = boundary.isoformat()
+    return not any(slot.get("end_inclusive") == boundary_iso for slot in slots)
 
 
 def should_skip_initial_prewindow(
@@ -182,10 +201,16 @@ def main() -> None:
             return
         print("OUTSIDE_REGISTERED_SESSIONS")
         return
-    # At 08:00 both adjacent result days can have a window. Once the new
-    # session opens, prefer the row whose previous session is today so the
-    # first hourly batch is assigned to the next result date.
-    selected = select_session(active, current_day)
+    # At 08:00 both adjacent result days can have a window. Complete the
+    # previous result day's boundary before selecting the newly opened session.
+    catchup = [
+        row
+        for row in active
+        if args.mode != "seal"
+        and row["result_date"] == current_day
+        and result_day_catchup_due(root, row, now)
+    ]
+    selected = catchup[0] if len(catchup) == 1 else select_session(active, current_day)
     if should_skip_initial_prewindow(
         now.time(), selected["result_date"], sessions[0]["result_date"]
     ):

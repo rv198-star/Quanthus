@@ -1,0 +1,58 @@
+{
+  "schema_version": "scheduler-ops-capture.v1",
+  "source": {
+    "source_id": "oci-base26-20261204T0558",
+    "source_type": "manual_lease",
+    "node": "OCI-US",
+    "authority": "oci_manual",
+    "collector_status": "ok",
+    "collector_detail": "直接 SSH 别名本轮不可解析；沿用 Base Owner 回传快照，快照时间即为观测时间",
+    "observed_at": "2026-12-03T17:20:34Z",
+    "source_revision": "fixture-demo-v1",
+    "freshness_policy_id": "low_frequency"
+  },
+  "facts": [
+    {
+      "fact_type": "attempt",
+      "attempt_id": "base26-dwd-1d-pack-20261203",
+      "task_id": "base26.f4_release_set",
+      "platform_run_ref": "oci-user-session:dwd-1d-pack",
+      "authority": "oci_manual",
+      "platform_status": "RUNNING",
+      "started_at": "2026-12-02T20:00:00Z",
+      "ended_at": null,
+      "node": "OCI-US",
+      "host_detail": "user session scope",
+      "exit_code": null,
+      "cleanup_confirmed": null,
+      "note": "dwd-1d 打包上传进程（候选稿记录）；阶段 receipt 待 Base Owner 回传"
+    },
+    {
+      "fact_type": "attempt",
+      "attempt_id": "rclone-base26-svc",
+      "task_id": "base26.rclone",
+      "authority": "systemd_cron",
+      "platform_status": "RUNNING",
+      "started_at": "2026-11-20T00:00:00Z",
+      "ended_at": null,
+      "node": "OCI-US",
+      "host_detail": "rclone-base26.service",
+      "exit_code": null
+    },
+    {
+      "fact_type": "window",
+      "window_id": "base26-owner-window-20261203",
+      "kind": "owner_approved",
+      "task_id": "base26.f4_release_set",
+      "node": "OCI-US",
+      "resource_class": "oci-build",
+      "window_start": "2026-12-02T20:00:00Z",
+      "window_end": "2026-12-04T04:00:00Z",
+      "owner": "Base 2.6 Owner",
+      "resource_contract": {
+        "free_floor_bytes": 17179869184,
+        "single_writer": true
+      }
+    }
+  ]
+}

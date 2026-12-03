@@ -1,0 +1,50 @@
+{
+  "schema_version": "scheduler-ops-capture.v1",
+  "source": {
+    "source_id": "locks-20261204T0558",
+    "source_type": "manual_lease",
+    "node": "CN02",
+    "authority": "manual_owner",
+    "collector_status": "ok",
+    "observed_at": "2026-12-04T05:58:25Z",
+    "source_revision": "fixture-demo-v1"
+  },
+  "facts": [
+    {
+      "fact_type": "lock",
+      "lock_id": "p11-759.launcher.lock",
+      "lock_kind": "file",
+      "holder": "rolling.sh:20261204-0555",
+      "attempt_id": "p11-759-rolling-20261204-0555",
+      "task_id": "p11.759.rolling",
+      "node": "CN02",
+      "acquired_at": "2026-12-03T21:55:01Z",
+      "released_at": "2026-12-03T21:57:40Z",
+      "state": "released"
+    },
+    {
+      "fact_type": "lock",
+      "lock_id": "p10-late-backfill.chain.lock",
+      "lock_kind": "file",
+      "holder": "p10-late-backfill-20261202-r4",
+      "attempt_id": "p10-late-backfill-20261202-r4",
+      "task_id": "p10.late_backfill",
+      "node": "CN02",
+      "acquired_at": "2026-12-03T01:20:00Z",
+      "released_at": "2026-12-03T03:48:30Z",
+      "state": "released"
+    },
+    {
+      "fact_type": "lock",
+      "lock_id": "BUILD.lock",
+      "lock_kind": "file",
+      "holder": "base26-dwd-1d-pack-upload",
+      "attempt_id": "base26-dwd-1d-pack-20261203",
+      "task_id": "base26.f4_release_set",
+      "node": "OCI-US",
+      "acquired_at": "2026-12-02T20:00:00Z",
+      "released_at": null,
+      "state": "held"
+    }
+  ]
+}

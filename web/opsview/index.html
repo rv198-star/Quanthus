@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Quanthus 调度任务全局观测台（只读 v1）</title>
+<link rel="stylesheet" href="/static/opsview.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark">Q</div>
+      <div>
+        <div class="brand-title">Quanthus 调度任务全局观测台</div>
+        <div class="brand-sub">只读投影 · 全局可见优先 · 权威执行面分治 · v1</div>
+      </div>
+    </div>
+
+    <div class="status-strip">
+      <span class="pill"><span class="dot dot-blue"></span><span id="sourceModeText">加载中</span></span>
+      <span class="pill">最后采集：<strong id="lastCollected" class="mono">-</strong></span>
+      <span class="pill" id="freshnessPill"><span class="dot dot-ok"></span>新鲜度：<strong id="freshnessText">-</strong></span>
+      <span class="pill pill-readonly">只读模式 · 无写路由 · 无触发能力</span>
+    </div>
+
+    <div class="global-controls">
+      <label class="toggle-wrap" title="每 30 秒重新拉取一次只读投影">
+        <input type="checkbox" id="autoRefreshToggle" checked>
+        <span>自动刷新（30s）</span>
+      </label>
+      <button type="button" class="btn" id="manualRefreshBtn">立即刷新</button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+  <section class="kpi-grid" id="kpiGrid" aria-label="全局总览指标"></section>
+
+  <section class="panel">
+    <div class="tabs-bar">
+      <div class="tabs-list" role="tablist">
+        <button class="tab-btn active" data-tab="today" role="tab">当前与今日 <span class="tab-count" id="cnt-today">0</span></button>
+        <button class="tab-btn" data-tab="timeline" role="tab">时间轴与并行 <span class="tab-count" id="cnt-timeline">0</span></button>
+        <button class="tab-btn" data-tab="failures" role="tab">失败与频繁失败 <span class="tab-count" id="cnt-failures">0</span></button>
+        <button class="tab-btn" data-tab="backfill" role="tab">重跑与补数 <span class="tab-count" id="cnt-backfill">0</span></button>
+        <button class="tab-btn" data-tab="resources" role="tab">资源与冲突 <span class="tab-count" id="cnt-resources">0</span></button>
+      </div>
+      <div style="font-size:11.5px; color:var(--text-muted); padding:8px 0;">
+        平台状态与业务状态分列 · 点击任意任务行打开证据链抽屉
+      </div>
+    </div>
+
+    <div class="panel-body" id="tabContent"></div>
+  </section>
+
+  <footer class="footer">
+    <div class="legend-row">
+      <strong style="color:var(--text-primary);">业务状态图例：</strong>
+      <span class="badge st-ok">按时完成 / 正常</span>
+      <span class="badge st-run">运行中 / 等待回执</span>
+      <span class="badge st-warn">迟到完成 / 等待重试</span>
+      <span class="badge st-err">执行失败 / 回执缺失</span>
+      <span class="badge st-purple">已阻断 / 待核实 / 需要对账</span>
+      <span class="badge st-gray">待启动 / 只读登记</span>
+    </div>
+    <div class="legend-row">
+      <strong style="color:var(--text-primary);">冲突类型颜色：</strong>
+      <span class="badge conflict-badge-overlap">计划重叠</span>
+      <span class="badge conflict-badge-resource">实际资源越限</span>
+      <span class="badge conflict-badge-lock">锁争用</span>
+    </div>
+    <div class="footer-disclaimer">
+      <span><strong>只读视图</strong>：所有控制接缝仅展示权威归属与前置条件。页面与后端没有任何触发、重试、暂停、调参或写台账能力。</span>
+      <span>关联只靠稳定身份与摘要核对，不按名称或时间猜测。来源不可读显示为待核实并保留原因。</span>
+    </div>
+  </footer>
+</main>
+
+<div class="drawer-backdrop" id="drawerBackdrop"></div>
+<aside class="drawer" id="taskDrawer" aria-label="任务详情与证据链">
+  <div class="drawer-head">
+    <div>
+      <div class="drawer-title" id="drawerTitle">任务详情</div>
+      <div class="task-sub" id="drawerSubtitle"></div>
+    </div>
+    <button type="button" class="btn btn-sm" id="closeDrawerBtn">关闭 (ESC)</button>
+  </div>
+  <div class="drawer-body" id="drawerBody"></div>
+</aside>
+
+<script src="/static/opsview-logic.js"></script>
+<script src="/static/opsview.js"></script>
+</body>
+</html>

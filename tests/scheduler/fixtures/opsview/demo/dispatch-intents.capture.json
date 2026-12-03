@@ -1,0 +1,25 @@
+{
+  "schema_version": "scheduler-ops-capture.v1",
+  "source": {
+    "source_id": "dispatch-intents-20261204T0558",
+    "source_type": "dispatch_intent_store",
+    "node": "CN02",
+    "authority": "manual_owner",
+    "collector_status": "ok",
+    "observed_at": "2026-12-04T05:58:45Z",
+    "source_revision": "fixture-demo-v1"
+  },
+  "facts": [
+    {
+      "fact_type": "dispatch_intent",
+      "intent_id": "intent-p10-late-backfill-20261202-r4",
+      "state": "RECONCILED",
+      "task_id": "p10.late_backfill",
+      "obligation_id": "p10-late-backfill:2026-12-02",
+      "idempotency_key": "p10-late-backfill-2026-12-02-f43d4a41-4d78038f",
+      "platform_run_ref": "p10-late-backfill-20261202-r4.scope",
+      "created_at": "2026-12-03T01:19:45Z",
+      "reconciled_at": "2026-12-03T03:50:30Z"
+    }
+  ]
+}

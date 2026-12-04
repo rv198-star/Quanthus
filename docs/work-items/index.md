@@ -77,6 +77,7 @@ the P6 critical path.
 | P10-DATA-SUPPLY-003 | Qualify financial, disclosure and regulatory APIs | P10-DATA-SUPPLY-002 | blocked full functional closure; [#584](https://github.com/rv198-star/Quanthus/issues/584); named bounded samples retained |
 | P10-DATA-SUPPLY-004 | Qualify media, RSS and institution discovery | P10-DATA-SUPPLY-002 | blocked full functional closure; [#585](https://github.com/rv198-star/Quanthus/issues/585); named bounded samples retained |
 | P10-DATA-SUPPLY-005 | Maintain independent astock fork and source absorption | P10-DATA-SUPPLY-000 | [#587](https://github.com/rv198-star/Quanthus/issues/587); [public subproject](../design/astock-subproject.md); ready for bounded source-library engineering; no production migration |
+| P11-SENTIMENT-SUPPLY-001 | Run an independent sentiment supply collector over global news and market context | P11 sentiment expert V3; P10 source ownership | [independent collector](p11-sentiment-supply-001.md); shadow only; production activation not requested |
 
 The bounded [P6 main integration](p6-main-integration.md) separates the required
 P10 source interfaces, P6 consumer and #538 regression into dependent PRs. Its

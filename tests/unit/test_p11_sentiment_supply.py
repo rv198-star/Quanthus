@@ -1,0 +1,70 @@
+import json
+from pathlib import Path
+
+from quanthus.p11_sentiment_supply import FetchResult, parse_fred, parse_gdelt, run
+
+
+def test_parsers_keep_source_clocks_and_hashes():
+    gdelt_body = json.dumps(
+        {
+            "articles": [
+                {
+                    "url": "https://example.test/quantum",
+                    "title": "Post-quantum migration",
+                    "seendate": "20261204103000",
+                    "domain": "example.test",
+                    "language": "English",
+                    "sourcecountry": "US",
+                }
+            ]
+        }
+    ).encode()
+    gdelt = parse_gdelt(
+        FetchResult("gdelt", 200, gdelt_body),
+        received_at="2026-12-04T11:00:00+00:00",
+        knowledge_cutoff="20261204110000",
+        query="quantum",
+    )
+    assert gdelt[0]["source_first_seen_at"] == "2026-12-04T10:30:00+00:00"
+    assert gdelt[0]["source_published_at"] is None
+    assert len(gdelt[0]["raw_response_sha"]) == 64
+
+    fred = parse_fred(
+        FetchResult("fred", 200, b"DATE,DGS10,VIXCLS\n2026-12-03,4.2,18.1\n"),
+        received_at="2026-12-04T11:00:00+00:00",
+        knowledge_cutoff="20261204110000",
+    )
+    assert {row["series"] for row in fred} == {"DGS10", "VIXCLS"}
+    assert all(row["as_of"] == "2026-12-03" for row in fred)
+
+
+def test_run_isolates_optional_yfinance_and_astock(tmp_path, monkeypatch):
+    config = json.loads(Path("config/pipelines/p11-sentiment-supply.v1.json").read_text())
+    config["gdelt"]["queries"] = ["quantum"]
+    config["market"]["symbols"] = []
+    snapshot = tmp_path / "astock.json"
+    snapshot.write_text(json.dumps({"records": [{"symbol": "AAPL", "as_of": "2026-12-03"}]}))
+    config["astock_snapshot"] = str(snapshot)
+
+    def fake_fetch(url):
+        if "gdelt" in url:
+            return FetchResult(
+                url,
+                200,
+                b'{"articles":[{"url":"https://example.test/a","title":"A","seendate":"20261204090000"}]}',
+            )
+        return FetchResult(url, 200, b"DATE,DGS10\n2026-12-03,4.2\n")
+
+    result = run(
+        config,
+        tmp_path / "out",
+        since="20261204000000",
+        until="20261204160000",
+        fetcher=fake_fetch,
+        clock=lambda: "2026-12-04T16:00:00+00:00",
+    )
+    assert result["status"] == "SHADOW_RUN_COMPLETE"
+    assert result["production_mutation"] is False
+    rows = (tmp_path / "out" / "RECORDS.jsonl").read_text().splitlines()
+    assert len(rows) == 3
+    assert {json.loads(row)["source"] for row in rows} == {"astock", "fred", "gdelt-doc"}

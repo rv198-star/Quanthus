@@ -11,6 +11,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from quanthus.sentiment.global_projection import build_global_projection
+
 MAX_CARDS = 5
 VERSIONS = ("v2.6.13", "v2.6.14", "v2.6.15")
 
@@ -140,6 +142,7 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
         raise ValueError("BRIEF_DIGEST_MISMATCH")
     brief = read(brief_path)
     cards = _merge(brief)
+    global_projection = build_global_projection(cards, result_date=receipt["result_date"])
     counts = receipt.get("counts", {})
     summary = (
         f"{receipt['result_date']} 舆情评测已封存，"
@@ -154,6 +157,7 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
         "result_date": receipt["result_date"],
         "summary": summary,
         "cards": cards,
+        "global_projection": global_projection,
         "sealed_package_sha256": digest(receipt_path),
         "sealed_at": receipt.get("sealed_at"),
         "published_at": publication["published_at"],
@@ -178,10 +182,34 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
         summary,
         "",
     ]
+    lines.extend(["五张全局卡", ""])
+    for card in global_projection["fixed_global_cards"]:
+        lines.extend(
+            [
+                f"{card['title']}：{card['status']}",
+                f"   {card['fact_summary']}",
+                f"   缺少信息：{', '.join(card['missing_items']) or '无'}",
+                "",
+            ]
+        )
+    dynamic = global_projection["dynamic_lead_card"]
+    lines.extend(["动态主导事件", ""])
+    if dynamic is None:
+        lines.extend(["暂无达到门槛的动态主导事件。", ""])
+    else:
+        lines.extend(
+            [
+                f"影响范围：{', '.join(dynamic['impact_scope']) or '未映射'}",
+                f"判断：{dynamic['direction']}",
+                f"证据时点：{', '.join(dynamic['evidence_time']) or '未知'}",
+                "",
+            ]
+        )
+    lines.extend(["事件明细附录", ""])
     for index, card in enumerate(cards, start=1):
         lines.extend(
             [
-                f"{index}. 事件：{card['event']}",
+                f"{index}. 事件编号：{card['event']}",
                 f"   影响范围：{', '.join(card['impact_scope'])}",
                 f"   方向：{json.dumps(card['direction'], ensure_ascii=False, sort_keys=True)}",
                 f"   置信度：{json.dumps(card['confidence'], ensure_ascii=False, sort_keys=True)}",

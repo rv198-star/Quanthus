@@ -3,7 +3,14 @@ import json
 import zipfile
 from pathlib import Path
 
-from quanthus.p11_sentiment_supply import FetchResult, parse_fred, parse_gdelt, run
+from quanthus.p11_sentiment_supply import (
+    FetchResult,
+    collect_tickflow,
+    parse_fred,
+    parse_gdelt,
+    parse_rss,
+    run,
+)
 
 
 def test_parsers_keep_source_clocks_and_hashes():
@@ -57,6 +64,7 @@ def test_parsers_keep_source_clocks_and_hashes():
         end_date="2026-12-03",
     )
     assert fred_new_header[0]["as_of"] == "2026-12-03"
+    assert {row["series"] for row in fred_new_header} == {"DGS10"}
 
     filtered = parse_fred(
         FetchResult(
@@ -71,11 +79,45 @@ def test_parsers_keep_source_clocks_and_hashes():
     )
     assert [row["as_of"] for row in filtered] == ["2026-12-03"]
 
+    rss = parse_rss(
+        FetchResult(
+            "rss",
+            200,
+            b"<rss><channel><item><title>AI market</title><description>body</description>"
+            b"<link>https://example.test/ai</link>"
+            b"<pubDate>Fri, 04 Dec 2026 08:17:00 +0800</pubDate>"
+            b"</item></channel></rss>",
+        ),
+        received_at="2026-12-04T11:00:00+00:00",
+        knowledge_cutoff="20261204110000",
+        source="marketwatch-rss",
+    )
+    assert rss[0]["title"] == "AI market"
+    assert rss[0]["source_published_at"].endswith("+08:00")
+
+    tickflow, statuses = collect_tickflow(
+        ["AAPL.US"],
+        endpoint="https://example.test/klines",
+        period="1d",
+        count=5,
+        received_at="2026-12-04T11:00:00+00:00",
+        knowledge_cutoff="20261204110000",
+        fetcher=lambda url: FetchResult(
+            url,
+            200,
+            b'{"data":{"timestamp":[1795708800000],"open":[1],"high":[2],"low":[0],"close":[1.5],"volume":[3],"amount":[4]}}',
+        ),
+    )
+    assert tickflow[0]["instrument_type"] == "US_equity_proxy"
+    assert statuses[0]["records"] == 1
+
 
 def test_run_isolates_optional_yfinance_and_astock(tmp_path, monkeypatch):
     config = json.loads(Path("config/pipelines/p11-sentiment-supply.v1.json").read_text())
     config["gdelt"]["queries"] = ["quantum"]
+    config["rss"]["feeds"] = []
     config["market"]["symbols"] = []
+    config["tickflow"]["symbols"] = []
     snapshot = tmp_path / "astock.json"
     snapshot.write_text(json.dumps({"records": [{"symbol": "AAPL", "as_of": "2026-12-03"}]}))
     config["astock_snapshot"] = str(snapshot)

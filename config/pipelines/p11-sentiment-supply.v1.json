@@ -16,6 +16,28 @@
       "DCOILWTICO"
     ]
   },
+  "rss": {
+    "feeds": [
+      {
+        "name": "marketwatch-rss",
+        "url": "https://www.marketwatch.com/rss/topstories"
+      }
+    ]
+  },
+  "tickflow": {
+    "endpoint": "https://free-api.tickflow.org/v1/klines",
+    "period": "1d",
+    "count": 5,
+    "symbols": [
+      "600000.SH",
+      "AAPL.US",
+      "NVDA.US",
+      "MSFT.US",
+      "VIX.US",
+      "EURUSD.FX",
+      "CL.FUT"
+    ]
+  },
   "market": {
     "provider": "yfinance",
     "symbols": [

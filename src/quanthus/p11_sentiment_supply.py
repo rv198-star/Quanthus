@@ -22,8 +22,10 @@ import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 SCHEMA = "p11-sentiment-supply.v1"
 Fetch = Callable[[str], "FetchResult"]
@@ -191,6 +193,53 @@ def parse_fred(
     return records
 
 
+def parse_rss(
+    result: FetchResult, *, received_at: str, knowledge_cutoff: str, source: str
+) -> list[dict[str, Any]]:
+    if result.status_code != 200:
+        return []
+    try:
+        root = ElementTree.fromstring(result.body)
+    except ElementTree.ParseError:
+        return []
+    records = []
+    for item in root.iter():
+        if item.tag.rsplit("}", 1)[-1] != "item":
+            continue
+        values = {
+            child.tag.rsplit("}", 1)[-1]: (child.text or "").strip()
+            for child in item
+        }
+        title = values.get("title")
+        url = values.get("link")
+        if not title or not url:
+            continue
+        published = values.get("pubDate")
+        published_at = None
+        if published:
+            try:
+                published_at = parsedate_to_datetime(published).isoformat()
+            except (TypeError, ValueError, OverflowError):
+                published_at = None
+        records.append(
+            _record(
+                title=title,
+                body=values.get("description"),
+                url=url,
+                source=source,
+                source_scope="global_news",
+                source_first_seen_at=received_at,
+                source_published_at=published_at,
+                received_at=received_at,
+                knowledge_cutoff=knowledge_cutoff,
+                raw_response_sha=sha256(result.body),
+                item_id=values.get("guid"),
+                clock_precision="second" if published_at else "unknown",
+            )
+        )
+    return records
+
+
 def _market_kind(symbol: str) -> str:
     if symbol.endswith("=F"):
         return "future"
@@ -251,6 +300,100 @@ def collect_yfinance(
                 )
             )
     return records, None
+
+
+def _tickflow_kind(symbol: str) -> str:
+    if symbol.endswith(".SH") or symbol.endswith(".SZ"):
+        return "A_share_background"
+    if symbol.endswith(".US"):
+        return "US_equity_proxy"
+    return "unsupported_proxy_attempt"
+
+
+def collect_tickflow(
+    symbols: Iterable[str],
+    *,
+    endpoint: str,
+    period: str,
+    count: int,
+    received_at: str,
+    knowledge_cutoff: str,
+    fetcher: Fetch,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    records: list[dict[str, Any]] = []
+    statuses: list[dict[str, Any]] = []
+    for symbol in symbols:
+        query = urllib.parse.urlencode({"symbol": symbol, "period": period, "count": count})
+        url = f"{endpoint}?{query}"
+        result = fetcher(url)
+        raw_sha = sha256(result.body)
+        parsed: list[dict[str, Any]] = []
+        try:
+            payload = json.loads(result.body)
+            data = payload.get("data", {})
+            timestamps = data.get("timestamp", [])
+            fields = {
+                key: data.get(key, [])
+                for key in ("open", "high", "low", "close", "volume", "amount")
+            }
+            for index, timestamp in enumerate(timestamps):
+                values = {
+                    key: values[index]
+                    for key, values in fields.items()
+                    if index < len(values)
+                }
+                as_of = datetime.fromtimestamp(
+                    int(timestamp) / 1000, tz=timezone.utc
+                ).isoformat()
+                parsed.append(
+                    _record(
+                        title=symbol,
+                        body=None,
+                        url=url,
+                        source="tickflow",
+                        source_scope="market_background",
+                        received_at=received_at,
+                        knowledge_cutoff=knowledge_cutoff,
+                        raw_response_sha=raw_sha,
+                        symbol=symbol,
+                        instrument_type=_tickflow_kind(symbol),
+                        as_of=as_of,
+                        values=values,
+                        clock_precision="day",
+                    )
+                )
+        except (TypeError, ValueError, json.JSONDecodeError, OverflowError):
+            parsed = []
+        if not parsed:
+            parsed.append(
+                _record(
+                    title=symbol,
+                    body=None,
+                    url=url,
+                    source="tickflow",
+                    source_scope="market_background",
+                    received_at=received_at,
+                    knowledge_cutoff=knowledge_cutoff,
+                    raw_response_sha=raw_sha,
+                    symbol=symbol,
+                    instrument_type=_tickflow_kind(symbol),
+                    status="UNAVAILABLE",
+                    reason=result.error or "EMPTY_RESULT",
+                )
+            )
+        records.extend(parsed)
+        statuses.append(
+            {
+                "source": "tickflow",
+                "symbol": symbol,
+                "url": url,
+                "status_code": result.status_code,
+                "records": len(parsed),
+                "raw_response_sha": raw_sha,
+                "error": result.error,
+            }
+        )
+    return records, statuses
 
 
 def _json_value(value: Any) -> Any:
@@ -319,6 +462,8 @@ def build_urls(config: dict[str, Any], *, since: str, until: str) -> list[tuple[
             }
         )
         urls.append(("fred", f"{config['fred']['endpoint']}?{params}"))
+    for feed in config.get("rss", {}).get("feeds", []):
+        urls.append((f"rss:{feed['name']}", feed["url"]))
     return urls
 
 
@@ -343,21 +488,29 @@ def run(
         raw_sha = sha256(fetch_result.body)
         if fetch_result.body:
             (raw_dir / f"{kind}-{raw_sha}.bin").write_bytes(fetch_result.body)
-        parsed = (
-            parse_gdelt(fetch_result, received_at=received_at, knowledge_cutoff=until, query=url)
-            if kind == "gdelt"
-            else parse_fred(
+        if kind == "gdelt":
+            parsed = parse_gdelt(
+                fetch_result, received_at=received_at, knowledge_cutoff=until, query=url
+            )
+        elif kind == "fred":
+            parsed = parse_fred(
                 fetch_result,
                 received_at=received_at,
                 knowledge_cutoff=until,
                 start_date=f"{since[:4]}-{since[4:6]}-{since[6:8]}",
                 end_date=f"{until[:4]}-{until[4:6]}-{until[6:8]}",
             )
-        )
+        else:
+            parsed = parse_rss(
+                fetch_result,
+                received_at=received_at,
+                knowledge_cutoff=until,
+                source=kind.split(":", 1)[1],
+            )
         records.extend(parsed)
         source_status.append(
             {
-                "source": kind,
+                "source": kind.split(":", 1)[0],
                 "url": url,
                 "status_code": fetch_result.status_code,
                 "records": len(parsed),
@@ -372,6 +525,17 @@ def run(
     source_status.append(
         {"source": "yfinance", "records": len(market_records), "error": market_error}
     )
+    tickflow_records, tickflow_status = collect_tickflow(
+        config["tickflow"]["symbols"],
+        endpoint=config["tickflow"]["endpoint"],
+        period=config["tickflow"]["period"],
+        count=config["tickflow"]["count"],
+        received_at=received_at,
+        knowledge_cutoff=until,
+        fetcher=fetcher,
+    )
+    records.extend(tickflow_records)
+    source_status.extend(tickflow_status)
     snapshot = config.get("astock_snapshot")
     if snapshot:
         before = len(records)

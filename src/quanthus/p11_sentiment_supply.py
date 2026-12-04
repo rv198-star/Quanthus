@@ -151,7 +151,7 @@ def parse_fred(
         return []
     records = []
     for row in rows:
-        date = row.get("DATE")
+        date = row.get("DATE") or row.get("observation_date")
         if not date:
             continue
         for series, value in row.items():

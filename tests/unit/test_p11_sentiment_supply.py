@@ -49,6 +49,13 @@ def test_parsers_keep_source_clocks_and_hashes():
     )
     assert fred_zip[0]["series"] == "DGS10"
 
+    fred_new_header = parse_fred(
+        FetchResult("fred", 200, b"observation_date,DGS10\n2026-12-03,4.2\n"),
+        received_at="2026-12-04T11:00:00+00:00",
+        knowledge_cutoff="20261204110000",
+    )
+    assert fred_new_header[0]["as_of"] == "2026-12-03"
+
 
 def test_run_isolates_optional_yfinance_and_astock(tmp_path, monkeypatch):
     config = json.loads(Path("config/pipelines/p11-sentiment-supply.v1.json").read_text())

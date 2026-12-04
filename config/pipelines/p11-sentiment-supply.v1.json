@@ -1,0 +1,32 @@
+{
+  "schema": "p11-sentiment-supply.v1",
+  "gdelt": {
+    "endpoint": "https://api.gdeltproject.org/api/v2/doc/doc",
+    "max_records": 50,
+    "queries": [
+      "(quantum OR \"post-quantum\" OR cryptography OR encryption)",
+      "(artificial intelligence OR AI OR technology)"
+    ]
+  },
+  "fred": {
+    "endpoint": "https://fred.stlouisfed.org/graph/fredgraph.csv",
+    "series": [
+      "DGS10",
+      "VIXCLS",
+      "DCOILWTICO"
+    ]
+  },
+  "market": {
+    "provider": "yfinance",
+    "symbols": [
+      "AAPL",
+      "NVDA",
+      "MSFT",
+      "EURUSD=X",
+      "^VIX",
+      "CL=F",
+      "^GSPC"
+    ]
+  },
+  "astock_snapshot": null
+}

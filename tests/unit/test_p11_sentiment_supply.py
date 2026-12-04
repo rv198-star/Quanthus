@@ -1,4 +1,6 @@
+import io
 import json
+import zipfile
 from pathlib import Path
 
 from quanthus.p11_sentiment_supply import FetchResult, parse_fred, parse_gdelt, run
@@ -36,6 +38,16 @@ def test_parsers_keep_source_clocks_and_hashes():
     )
     assert {row["series"] for row in fred} == {"DGS10", "VIXCLS"}
     assert all(row["as_of"] == "2026-12-03" for row in fred)
+
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, "w") as archive:
+        archive.writestr("daily.csv", "DATE,DGS10\n2026-12-03,4.2\n")
+    fred_zip = parse_fred(
+        FetchResult("fred", 200, zipped.getvalue()),
+        received_at="2026-12-04T11:00:00+00:00",
+        knowledge_cutoff="20261204110000",
+    )
+    assert fred_zip[0]["series"] == "DGS10"
 
 
 def test_run_isolates_optional_yfinance_and_astock(tmp_path, monkeypatch):

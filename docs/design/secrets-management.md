@@ -13,10 +13,10 @@
 凭证文件固定命名为 `vendor-keys.json`，存放在每个节点的：
 
 ```text
-/srv/quanthus/config/node/<node-id>/secrets/vendor-keys.json
+/srv/quanthus/config/secrets/vendor-keys.json
 ```
 
-`<node-id>` 与该节点在 `docs/design/node-deployment-layout.md` 中使用的标识一致（如 `cn01`、`cn02`、`oci-us`）。该路径不属于任何 Git 仓库检出目录，不随代码发布/回滚而移动或消失。
+该路径在每个节点上固定不变，不按节点标识再分子目录——凭证文件本身内容就是按节点物化的本地副本，不需要用路径再区分节点。该路径不属于任何 Git 仓库检出目录，不随代码发布/回滚而移动或消失。
 
 文件权限要求：
 - 所在目录权限 `700`，属主为运行采集/评测任务的服务账号。
@@ -57,7 +57,7 @@
 
 所有需要凭证的代码，通过同一个不属于任何单一业务模块的加载器获取凭证，不在各自的业务代码里各写一遍环境变量读取逻辑。加载器职责：
 
-1. 按进程所在节点确定 `<node-id>`，读取 `/srv/quanthus/config/node/<node-id>/secrets/vendor-keys.json`。
+1. 读取本节点固定路径 `/srv/quanthus/config/secrets/vendor-keys.json`。
 2. 按每个 provider 的 `env_var` 字段将 `key` 注入进程环境（`os.environ` 或等价机制），业务代码只通过环境变量名访问凭证，不直接解析该 JSON 文件。
 3. 按 `criticality` 字段决定缺失处理方式：`required` 缺失时阻塞并报警；`optional` 缺失时跳过对应来源并记录缺省状态。
 4. 启动时输出一份可用/缺省凭证清单到任务日志，不包含凭证明文。

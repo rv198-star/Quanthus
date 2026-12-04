@@ -1,0 +1,98 @@
+{
+  "schema": "cn01-daily-publish-contract.v1",
+  "contract_revision": "cn01-daily-sync-contract-20261204-v1",
+  "activation_mode": "contract_only",
+  "issue": 788,
+  "input": {
+    "root_template": "/srv/quanthus/data/daily/<market_date>/<release_id>/",
+    "node_scope": "the frozen input interface is node-agnostic; the producing node of the daily publication is outside this contract and the observed CN02 producer facts in the schedule file are upstream context, not a deployment claim",
+    "required_members": {
+      "READY": "written last after every payload artifact, manifest.json and SHA256SUMS are durable; content is one line with the manifest SHA256 as a sha256-prefixed or bare 64-hex digest",
+      "manifest.json": "JSON object carrying release_id, market_date and the artifact membership; its SHA256 is the binding digest of the publication",
+      "SHA256SUMS": "sha256sum-format lines of two-space separated <64-hex>  <relative-path>; covers every payload artifact in the release directory",
+      "receipt.json": "upstream publisher terminal receipt, the observed CN02 READY+receipt.json intake gate"
+    },
+    "pointer": "CURRENT.json at /srv/quanthus/data/daily/CURRENT.json is a read-only pointer carrying market_date, release_id and manifest_sha256; this contract never writes it",
+    "gate": "missing, unreadable, mismatched or digest-inconsistent READY, manifest.json, SHA256SUMS, receipt.json or CURRENT.json fails closed with zero consumption, zero transfer and zero notification of success"
+  },
+  "targets": {
+    "oci_us_daily_sync": {
+      "unit_id": "cn01-daily-sync/<market_date>/oci_us_daily_sync",
+      "mode": "pull_mirror",
+      "deployment_status": "separate_project_not_deployed",
+      "frozen_in_this_revision": [
+        "source manifest binding",
+        "structured verification interface fields"
+      ],
+      "not_frozen_in_this_revision": [
+        "physical target directory",
+        "mount or transport mechanics",
+        "node deployment",
+        "OCI-local paths"
+      ],
+      "source_binding": "the exact manifest.json SHA256 of the gated input release",
+      "verification_interface": {
+        "method": "sha256_recheck",
+        "method_enum": ["sha256_recheck", "byte_compare", "remote_manifest_readback"],
+        "required_fields": ["method", "manifest_sha256_match", "files_verified", "bytes_verified", "verified_at", "passed"],
+        "null_semantics": "null members or a missing verification object mean undeployed or not-run verification and must never be read as success; byte_compare alone, matching the observed hourly archive chain practice, never upgrades a receipt to manifest-level verification"
+      },
+      "receipt_contract": "one immutable target receipt per attempt under receipt_root; existing CN01-to-OCI DWD sync runbook patterns (READY last, deep verification before install, immutable same-date packages, digest mismatch fails closed) are the design reference, not authorization to deploy"
+    },
+    "s3_daily_backup": {
+      "unit_id": "cn01-daily-sync/<market_date>/s3_daily_backup",
+      "archive_root": "backups/quanthus-daily/",
+      "object_key_template": "backups/quanthus-daily/<yyyy_mm>/<market_date>/<release-artifact>",
+      "key_rule": "one object per immutable release artifact, preserving the month/date hierarchy; flat manifest-sha key layouts are forbidden",
+      "immutability": "objects are write-once; an existing key with a different SHA256 fails closed and is never overwritten",
+      "unfrozen": {
+        "bucket": null,
+        "endpoint": null,
+        "region": null,
+        "encryption": null,
+        "credential_ref": null,
+        "rule": "while any of these values is null the target is BLOCKED with reason config_unfrozen: zero upload, zero retry and zero consumable object pointer; placeholder strings are forbidden in place of null"
+      },
+      "observed_example": {
+        "evidence_class": "operator_reported_node_fact_not_repo_verified",
+        "rustfs_logical_root": "backups/quanthus-daily/",
+        "rustfs_host_path_prefix": "/data/rustfs/",
+        "object_example": "/data/rustfs/backups/quanthus-daily/2026-12/2026-12-03/2026-12-03T093003967756Z.tar.zst",
+        "object_example_note": "exact path as operator-reported, not repo verified",
+        "scope": "a historical observed path illustrating the frozen key hierarchy only; it is not a deployment target, not authorization and not a consumable pointer"
+      }
+    },
+    "gdrive_daily_backup": {
+      "unit_id": "cn01-daily-sync/<market_date>/gdrive_daily_backup",
+      "enabled": false,
+      "activation_mode": "passive_readonly",
+      "blocked_reason": "BLOCKED_EXTERNAL_CAPACITY",
+      "lease": "none_requested",
+      "retry": "none",
+      "blocking_effect": "must not block CN01 READY publication, OCI mirroring, S3 backup or the mail summary; must never be written as success",
+      "observed_existing_slot": {
+        "evidence_class": "operator_reported_node_fact_not_repo_verified",
+        "hourly_archive_chain": "cn02-archive.timer (hourly minute 25, RandomizedDelaySec=300, Persistent=true) -> cn02-archive.service -> /usr/local/libexec/quanthus-daily-archive.py uploads <date>.tar.zst into the OCI staging /srv/gdrive-staging/cn02-daily-nov/ after READY+receipt.json, with stat byte comparison, done marker and outbox cleanup",
+        "gap": "the chain has lock/idempotency/size checks but no manifest/SHA-level target receipt; it is the pre-existing passive slot this contract preserves without expanding"
+      }
+    },
+    "daily_delivery_mail": {
+      "unit_id": "cn01-daily-sync/<market_date>/daily_delivery_mail",
+      "consumes": "target receipts and the upstream terminal event only; never re-reads or re-acquires market data",
+      "classes": {
+        "required": [
+          "parent terminal summary: completed, partial, blocked or failed"
+        ],
+        "deferred": [
+          "informational repeats and recovery-followup notices"
+        ],
+        "rule": "parent completion requires the required class to reach delivered; deferred-class failure is recorded but never blocks the parent"
+      },
+      "states": {
+        "submitted_unverified": "the transport accepted a submission without verifiable delivery; it is never auto-upgraded to delivered and never blindly resent; operator reconciliation decides the next action",
+        "delivered": "verifiable delivery evidence exists",
+        "failed": "the transport rejected or exhausted its bounded retry"
+      }
+    }
+  }
+}

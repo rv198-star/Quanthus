@@ -1,0 +1,13 @@
+# Contract-only repository template. NOT installed, NOT enabled and NOT started in
+# contract revision cn01-daily-sync-contract-20261204-v1 (activation_mode=contract_only).
+# The sync parent job is upstream-terminal-event driven; wall clock is not authorization.
+# No OnCalendar is frozen in this revision: adding any calendar trigger requires a new
+# contract revision and its own deployment receipt (rendered_sha256 bound).
+# Existing production timers (cn02-p10-daily.timer, cn02-archive.timer, oci-dwd-daily-sync.timer
+# and every other node unit) are outside this file and unchanged.
+[Unit]
+Description=Contract-only placeholder timer for the CN01 daily sync registration
+ConditionPathExists=/etc/quanthus/cn01-daily-sync-enabled
+
+[Timer]
+# No active OnCalendar in contract_only revision; see header.

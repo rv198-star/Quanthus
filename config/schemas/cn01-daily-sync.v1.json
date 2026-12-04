@@ -1,0 +1,156 @@
+{
+  "schema": "cn01-daily-sync-schemas.v1",
+  "contract_revision": "cn01-daily-sync-contract-20261204-v1",
+  "note": "Minimal structural contract for the CN01 daily sync evidence files. These schemas describe shape and vocabulary; runtime instances exist only after a separate activation. JOB.json is a run-evidence and aggregation view derived from child target receipts; it is never a second business state ledger. Target-level lease, attempt ordinals and deterministic idempotency keys reuse the existing platform contract and are not re-invented here.",
+  "definitions": {
+    "job": {
+      "file": "JOB.json",
+      "path_template": "<state_root>/<market_date>/<release_id>/JOB.json",
+      "required": [
+        "schema",
+        "job_id",
+        "unit_id",
+        "market_date",
+        "release_id",
+        "source_manifest_sha256",
+        "business_obligation_ref",
+        "input_gate",
+        "targets",
+        "derived_parent_state",
+        "aggregation",
+        "not_a_ledger"
+      ],
+      "fields": {
+        "schema": "const cn01-daily-sync-job.v1",
+        "job_id": "string, deterministic cn01-daily-sync/<market_date>/<release_id>",
+        "unit_id": "string cn01-daily-sync/<market_date>",
+        "market_date": "YYYY-MM-DD",
+        "release_id": "string",
+        "source_manifest_sha256": "sha256 hex, optionally sha256:-prefixed",
+        "business_obligation_ref": "reference to the existing business obligation record; this contract never creates a new obligation ledger",
+        "input_gate": {
+          "required": ["ready", "manifest", "sha256sums", "receipt", "passed"],
+          "fields": {
+            "ready": "boolean presence/readability",
+            "manifest": "object with path and sha256",
+            "sha256sums": "object with path, entries and coverage_ok",
+            "receipt": "upstream publisher receipt.json presence",
+            "passed": "boolean; false fails closed with zero consumption"
+          }
+        },
+        "targets": "object keyed by target_id; each member carries unit_id, idempotency_key, lease_state, latest_attempt, receipt_refs and derived_state; no state is authored here, all values are projections of the child receipts",
+        "derived_parent_state": "enum pending|running|completed|partial|blocked|failed",
+        "aggregation": {
+          "required": ["derived_from_receipts", "not_a_ledger"],
+          "fields": {
+            "derived_from_receipts": "array of receipt digests used for this projection",
+            "not_a_ledger": "boolean const true"
+          }
+        },
+        "not_a_ledger": "boolean const true"
+      },
+      "immutability": "one JOB.json per (market_date, release_id) aggregation pass; revisions append new aggregation entries and never rewrite evidence"
+    },
+    "target_receipt": {
+      "path_template": "<receipt_root>/<target_id>/<market_date>/<release_id>/<attempt>.json",
+      "required": [
+        "schema",
+        "target_id",
+        "unit_id",
+        "market_date",
+        "release_id",
+        "source_manifest_sha256",
+        "attempt",
+        "idempotency_key",
+        "lease_ref",
+        "started_at",
+        "finished_at",
+        "status"
+      ],
+      "fields": {
+        "schema": "const cn01-daily-sync-target-receipt.v1",
+        "target_id": "enum oci_us_daily_sync|s3_daily_backup|gdrive_daily_backup|daily_delivery_mail",
+        "unit_id": "string per frozen child unit template",
+        "market_date": "YYYY-MM-DD",
+        "release_id": "string",
+        "source_manifest_sha256": "sha256 hex, optionally sha256:-prefixed",
+        "attempt": "positive integer ordinal",
+        "idempotency_key": "deterministic cn01-daily-sync/<market_date>/<release_id>/<target_id>, stable across retries",
+        "lease_ref": "reference to the existing lease record for this target attempt; not a new lease system",
+        "status": "enum passed|blocked|failed|skipped_disabled",
+        "blocked_reason": "enum config_unfrozen|input_gate_failure|BLOCKED_EXTERNAL_CAPACITY; required when status is blocked or skipped_disabled",
+        "failure_class": "enum transport_failure|verification_failure|lease_stale|config_unfrozen; required when status is failed",
+        "verification": {
+          "required_when": "target oci_us_daily_sync claims any verification",
+          "required_fields": ["method", "manifest_sha256_match", "files_verified", "bytes_verified", "verified_at", "passed"],
+          "fields": {
+            "method": "enum sha256_recheck|byte_compare|remote_manifest_readback",
+            "manifest_sha256_match": "boolean or null",
+            "files_verified": "non-negative integer or null",
+            "bytes_verified": "non-negative integer or null",
+            "verified_at": "RFC3339 timestamp or null",
+            "passed": "boolean or null"
+          },
+          "null_semantics": "null members or an absent verification object mean undeployed or not-run verification; byte_compare alone never upgrades a receipt to manifest-level verification and verification is never claimed as deployment"
+        },
+        "object_refs": "array of written object keys with sha256 and bytes; empty when blocked or failed; never contains a consumable pointer for a config_unfrozen target",
+        "zero_side_effect_rule": "a blocked target writes no data object, performs no retry and exposes no consumable pointer"
+      },
+      "immutability": "receipts are append-only; retry writes a new attempt ordinal"
+    },
+    "transport_receipt": {
+      "path_template": "<receipt_root>/daily_delivery_mail/<market_date>/<release_id>/transport-<attempt>.json",
+      "required": [
+        "schema",
+        "target_id",
+        "market_date",
+        "release_id",
+        "event_class",
+        "state",
+        "dedup_key",
+        "submitted_at",
+        "consumed_receipt_refs"
+      ],
+      "fields": {
+        "schema": "const cn01-daily-sync-transport-receipt.v1",
+        "target_id": "const daily_delivery_mail",
+        "event_class": "enum required|deferred",
+        "state": "enum submitted_unverified|delivered|failed",
+        "dedup_key": "deterministic <event_class>/<market_date>/<release_id>/<target_id>/<manifest_sha256>; retries never produce a second accepted send for the same key",
+        "consumed_receipt_refs": "the target receipts and terminal event this mail summarized; mail never re-acquires data",
+        "provider_ref": "opaque provider submission reference when present",
+        "failure_evidence": "error class and provider response summary when state is failed"
+      },
+      "state_rules": "submitted_unverified is never auto-upgraded to delivered and never blindly resent; only operator reconciliation or verifiable delivery evidence may advance it"
+    },
+    "deployment_receipt": {
+      "path_template": "<receipt_root>/deployment/<node>/<unit>/<rendered_sha256>.json",
+      "required": [
+        "schema",
+        "node",
+        "unit_file",
+        "rendered_sha256",
+        "contract_revision",
+        "rendered_at",
+        "installed"
+      ],
+      "fields": {
+        "schema": "const cn01-daily-sync-deployment-receipt.v1",
+        "node": "string",
+        "unit_file": "string",
+        "rendered_sha256": "sha256 of the rendered unit text",
+        "contract_revision": "must match the governing contract revision",
+        "rendered_at": "RFC3339 timestamp",
+        "installed": "boolean const false under activation_mode contract_only"
+      },
+      "empty_set_rule": "under contract_only this revision has zero deployment receipts; a nonempty set with installed true contradicts contract_only and is invalid"
+    },
+    "input_markers": {
+      "READY": "one line, sha256-prefixed or bare 64-hex manifest digest; written last",
+      "manifest.json": "JSON object with release_id, market_date and artifact membership; its sha256 is the publication binding digest",
+      "SHA256SUMS": "sha256sum-format lines covering every payload artifact of the release directory",
+      "CURRENT.json": "read-only pointer object with market_date, release_id and manifest_sha256 at /srv/quanthus/data/daily/CURRENT.json; this contract never writes it",
+      "receipt.json": "upstream publisher terminal receipt consumed by the intake gate"
+    }
+  }
+}

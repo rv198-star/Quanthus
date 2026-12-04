@@ -1,0 +1,135 @@
+{
+  "schema": "cn01-daily-sync-schedule.v1",
+  "schedule_id": "cn01-daily-sync-v1",
+  "contract_revision": "cn01-daily-sync-contract-20261204-v1",
+  "activation_mode": "contract_only",
+  "issue": 788,
+  "parent_feature": 786,
+  "version_source": {
+    "authority": "quanthus_git_repository",
+    "note": "This repository is the only versioned source of the schedule, pipeline, schema and template contract. Node unit files are rendered copies owned by their separate deployment projects; this revision installs nothing."
+  },
+  "timezone": "Asia/Shanghai",
+  "trigger": {
+    "kind": "upstream_terminal_event",
+    "input_gate_required": true,
+    "wall_clock_is_not_authorization": true,
+    "upstream_observed_2026_12_04": {
+      "evidence_class": "operator_reported_node_facts_not_repo_verified",
+      "producer_chain": "cn02-p10-daily.timer 17:30 Asia/Shanghai -> cn02-p10-container@daily.service",
+      "producer_scope": "acquisition, ODS/DWD verification, sealing and terminal event in one pipeline image",
+      "operational_mail": "sent after daily/recovery terminal state by the same pipeline image using /srv/agentdock/.config/quanthus-p10/operational-mail.env Resend configuration; no independent mail daemon; failed mail events are persisted and mail-only retry never re-runs acquisition",
+      "archive_chain": "cn02-archive.timer hourly at minute 25 with RandomizedDelaySec=300 and Persistent=true -> cn02-archive.service -> /usr/local/libexec/quanthus-daily-archive.py; requires READY + receipt.json, packs <date>.tar.zst, uploads to OCI staging /srv/gdrive-staging/cn02-daily-nov/, stat byte comparison, done marker then outbox cleanup; existing lock/idempotency/size checks exist but there is no manifest/SHA-level target receipt",
+      "excluded": "astock-evidence-sync.timer is an independent evidence chain and is outside the daily product sync"
+    }
+  },
+  "cutoff": {
+    "rule": "sealed_release_visibility_only",
+    "binding": "the parent registration freezes market_date, release_id and source manifest SHA256 at intake; no same-date replacement, re-pointing or later correction rewrites a registered job; a corrected publication is a new registration",
+    "wall_clock_deadline": null,
+    "wall_clock_deadline_status": "not_frozen_in_this_revision",
+    "stale_fence": "an expired lease fences its attempt as stale and exactly one successor attempt may continue under the same idempotency key"
+  },
+  "resource_group": {
+    "id": "scheduler_sync_control",
+    "class": "control_plane_light",
+    "concurrency": 1,
+    "per_target_hints": {
+      "oci_us_daily_sync": "network_egress",
+      "s3_daily_backup": "network_egress",
+      "gdrive_daily_backup": "disabled_no_resources",
+      "daily_delivery_mail": "mail_api"
+    }
+  },
+  "retry": {
+    "oci_us_daily_sync": {
+      "retryable_classes": ["transport_failure", "verification_failure"],
+      "non_retryable_classes": ["config_unfrozen", "input_gate_failure", "lease_stale"],
+      "max_attempts": 3,
+      "backoff_seconds": [300, 900]
+    },
+    "s3_daily_backup": {
+      "retryable_classes": ["transport_failure", "verification_failure"],
+      "non_retryable_classes": ["config_unfrozen", "input_gate_failure", "lease_stale"],
+      "max_attempts": 3,
+      "backoff_seconds": [300, 900]
+    },
+    "gdrive_daily_backup": {
+      "retryable_classes": [],
+      "max_attempts": 0,
+      "note": "no lease, no retry and no execution while blocked"
+    },
+    "daily_delivery_mail": {
+      "retryable_classes": ["transport_failure"],
+      "non_retryable_classes": ["input_gate_failure"],
+      "max_attempts": 3,
+      "backoff_seconds": [60, 300],
+      "mail_only_retry": "reuses the persisted terminal event and target receipts; never re-runs acquisition or any sync/backup target"
+    }
+  },
+  "lease": {
+    "contract_fields_only": true,
+    "no_real_lease_written_in_this_revision": true,
+    "lease_seconds": 900,
+    "renew_seconds": 300,
+    "owner": "scheduler_owner",
+    "scope": "one lease per (market_date, release_id, target_id); expired leases fence their attempt stale without rewriting its evidence"
+  },
+  "state_root": {
+    "path_template": "/srv/quanthus/state/cn01-daily-sync/",
+    "status": "contract_value_not_deployed",
+    "contents": "lease, attempt and registration evidence only; JOB.json files are read-only aggregated evidence and never a second business ledger"
+  },
+  "receipt_root": {
+    "path_template": "/srv/quanthus/receipts/cn01-daily-sync/",
+    "status": "contract_value_not_deployed",
+    "layout": "<target_id>/<market_date>/<release_id>/<attempt>.json"
+  },
+  "notification_policy": {
+    "channel": "resend_operational_mail",
+    "config_ref": "/srv/agentdock/.config/quanthus-p10/operational-mail.env",
+    "config_ref_evidence_class": "operator_reported_node_fact_not_repo_verified",
+    "has_independent_daemon": false,
+    "dedup_key_template": "<event_class>/<market_date>/<release_id>/<target_id>/<manifest_sha256>",
+    "dedup_rule": "retries for the same key never produce a second accepted send",
+    "mail_only_retry": "a mail-only retry consumes persisted terminal events and target receipts; it never re-runs acquisition or backup targets",
+    "failure_evidence": "failed mail sends persist a transport receipt under receipt_root; the failure evidence and systemd journal of the producing unit remain authoritative"
+  },
+  "job": {
+    "parent": {
+      "unit_id_template": "cn01-daily-sync/<market_date>",
+      "binding": ["market_date", "release_id", "source_manifest_sha256", "business_obligation_ref"]
+    },
+    "targets": ["oci_us_daily_sync", "s3_daily_backup", "gdrive_daily_backup", "daily_delivery_mail"],
+    "child_unit_id_templates": {
+      "oci_us_daily_sync": "cn01-daily-sync/<market_date>/oci_us_daily_sync",
+      "s3_daily_backup": "cn01-daily-sync/<market_date>/s3_daily_backup",
+      "gdrive_daily_backup": "cn01-daily-sync/<market_date>/gdrive_daily_backup",
+      "daily_delivery_mail": "cn01-daily-sync/<market_date>/daily_delivery_mail"
+    },
+    "idempotency_key_template": "cn01-daily-sync/<market_date>/<release_id>/<target_id>",
+    "idempotency_rule": "the key is deterministic and stable across retries of one business obligation; retry increments the attempt ordinal under the same key and never creates a second obligation",
+    "derivation": "the parent state is derived read-only from the child target receipts; JOB.json is a run-evidence and aggregation view, never a second business state ledger",
+    "parent_states": {
+      "pending": "registered, input gate not yet passed",
+      "running": "input gate passed and at least one target not terminal",
+      "completed": "every active target terminal, no failed target, and required mail class delivered",
+      "partial": "at least one active target passed and at least one target blocked or failed",
+      "blocked": "input gate failed or every active target blocked",
+      "failed": "at least one target failed"
+    },
+    "completion_requires_required_mail": true,
+    "disabled_target_rule": "a disabled target is never terminal, never passed and never blocks CN01 READY publication, OCI mirroring or S3 backup; it is reported as its own slot only"
+  },
+  "excluded": {
+    "astock_evidence_sync_timer": "independent evidence chain, outside the daily product sync registration"
+  },
+  "activation_boundaries": {
+    "no_production_timer_changes": true,
+    "no_current_pointer_changes": true,
+    "no_node_changes": true,
+    "no_production_sync_entrypoint_changes": true,
+    "no_real_lease_written": true,
+    "no_job_started": true
+  }
+}

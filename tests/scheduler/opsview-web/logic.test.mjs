@@ -43,8 +43,15 @@ test("chinese labels stay readable for every projected state", () => {
   for (const outcome of new Set(fixture.obligations.map((o) => o.business_outcome))) {
     assert.notEqual(logic.outcomeLabel(outcome), outcome, "missing label for " + outcome);
   }
+  assert.equal(logic.categoryLabel("A"), "每日正式生产");
+  assert.equal(logic.categoryLabel("B"), "失败补全与迟到补数");
+  assert.equal(logic.categoryLabel("C"), "常驻守护服务");
+  assert.equal(logic.categoryLabel("D"), "人工验收与钻测");
+  assert.equal(logic.categoryLabel("E"), "低频构建登记");
+  assert.equal(logic.categoryLabel("F"), "研究/预计算");
+  assert.equal(logic.categoryLabel("G"), "节点辅助与外部项目");
   for (const task of fixture.tasks) {
-    assert.match(logic.categoryLabel(task.category), /[A-G] /);
+    assert.doesNotMatch(logic.categoryLabel(task.category), /^[A-G][ \/]/, "letter leaked for category " + task.category);
   }
 });
 
@@ -105,4 +112,27 @@ test("asia shanghai rendering of utc instants", () => {
   assert.equal(logic.formatLocal("2026-12-03T21:55:01Z"), "2026-12-04 05:55");
   assert.equal(logic.formatLocal(null), "-");
   assert.equal(logic.formatLocal("garbage"), "garbage");
+});
+
+
+test("user-facing sources contain no letter-prefixed category labels", () => {
+  // R2 revision: categories render as chinese task nature names everywhere.
+  const sources = [
+    "../../../web/opsview/opsview-logic.js",
+    "../../../web/opsview/opsview.js",
+    "../../../web/opsview/index.html"
+  ].map((rel) => [rel, readFileSync(new URL(rel, import.meta.url), "utf8")]);
+  for (const [rel, text] of sources) {
+    assert.doesNotMatch(text, /[A-G] 硬截止生产/, rel);
+    assert.doesNotMatch(text, /[A-G] 恢复/, rel);
+    assert.doesNotMatch(text, /[A-G] 常驻/, rel);
+    assert.doesNotMatch(text, /[A-G] 手工钻测/, rel);
+    assert.doesNotMatch(text, /[A-G] 低频构建/, rel);
+    assert.doesNotMatch(text, /[A-G] 研究/, rel);
+    assert.doesNotMatch(text, /[A-G] 节点辅助/, rel);
+  }
+  // every category in the fixture maps to a chinese label without any ascii letter prefix
+  for (const letter of ["A", "B", "C", "D", "E", "F", "G"]) {
+    assert.doesNotMatch(logic.categoryLabel(letter), /^[A-Z]/, "label must not start with a letter: " + letter);
+  }
 });

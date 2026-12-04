@@ -1055,14 +1055,16 @@
 (function (root) {
   "use strict";
 
+  // Human-facing task nature names. Letters stay stable ids inside the
+  // projection and registry; the page never shows them (v1 R2 revision).
   var CATEGORY_LABELS = {
-    A: "A 硬截止生产",
-    B: "B 恢复/补数",
-    C: "C 常驻服务",
-    D: "D 手工钻测",
-    E: "E Base 低频构建",
-    F: "F 研究/预计算",
-    G: "G 节点辅助/外部"
+    A: "每日正式生产",
+    B: "失败补全与迟到补数",
+    C: "常驻守护服务",
+    D: "人工验收与钻测",
+    E: "低频构建登记",
+    F: "研究/预计算",
+    G: "节点辅助与外部项目"
   };
 
   var OUTCOME_LABELS = {

@@ -1,0 +1,59 @@
+{
+  "schema_version": "scheduler-ops-capture.v1",
+  "source": {
+    "source_id": "receipts-20261204T0558",
+    "source_type": "receipt_tree",
+    "node": "CN02",
+    "authority": "manual_owner",
+    "collector_status": "ok",
+    "observed_at": "2026-12-04T05:58:30Z",
+    "source_revision": "fixture-demo-v1"
+  },
+  "facts": [
+    {
+      "fact_type": "receipt",
+      "receipt_id": "rcpt-p10-daily-20261203",
+      "task_id": "p10.daily",
+      "obligation_id": "p10-daily:2026-12-03",
+      "idempotency_key": "p10-daily-2026-12-03-daily-core",
+      "attempt_id": "p10-daily-20261203-1730",
+      "kind": "business",
+      "business_outcome": "COMPLETE_ON_TIME",
+      "output_identity": "p10.dwd.daily_core:2026-12-03",
+      "output_sha256": "aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff00112233",
+      "issued_at": "2026-12-03T10:56:00Z",
+      "receipt_sha256": "ff00ee11dd22cc33bb44aa5599668877aa66554433221100ffeeddccbbaa9988",
+      "note": "P10 daily 业务 complete（inventory 记录 18:54:42+08 正常终态）"
+    },
+    {
+      "fact_type": "receipt",
+      "receipt_id": "r4-final-receipt",
+      "task_id": "p10.late_backfill",
+      "obligation_id": "p10-late-backfill:2026-12-02",
+      "idempotency_key": "p10-late-backfill-2026-12-02-f43d4a41-4d78038f",
+      "attempt_id": "p10-late-backfill-20261202-r4",
+      "kind": "business",
+      "business_outcome": "COMPLETE_LATE",
+      "output_identity": "p10.dwd.late_backfill:2026-12-02",
+      "input_manifest_sha256": "c01369e7f43d4a41000000000000000000000000000000000000000000000000",
+      "output_sha256": "1234abcd5678ef901234abcd5678ef901234abcd5678ef901234abcd5678ef90",
+      "issued_at": "2026-12-03T03:50:00Z",
+      "receipt_sha256": "99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbbaa",
+      "note": "r4-final-receipt.json：原始 4446 条 + R4 补齐 779 条"
+    },
+    {
+      "fact_type": "receipt",
+      "receipt_id": "rcpt-p11-rolling-20261204-0555",
+      "task_id": "p11.759.rolling",
+      "obligation_id": "p11-759-control:2026-12-04:05:55",
+      "idempotency_key": "p11-759-control-2026-12-04-0555",
+      "attempt_id": "p11-759-rolling-20261204-0555",
+      "kind": "business",
+      "business_outcome": "COMPLETE_ON_TIME",
+      "output_identity": "p11.759.control:2026-12-04",
+      "output_sha256": "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+      "issued_at": "2026-12-03T21:58:00Z",
+      "note": "rolling 业务回执；control 到 22:00"
+    }
+  ]
+}

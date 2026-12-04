@@ -1,0 +1,14 @@
+{
+  "schema_version": "scheduler-ops-capture.v1",
+  "source": {
+    "source_id": "prefect-api-20261204T0558",
+    "source_type": "prefect_api",
+    "node": "CN02",
+    "authority": "prefect",
+    "collector_status": "unavailable",
+    "collector_detail": "Prefect 尚未部署，B 类接入未过 M2；本源仅为白名单接线预留",
+    "observed_at": "2026-12-04T05:58:55Z",
+    "source_revision": "fixture-demo-v1"
+  },
+  "facts": []
+}

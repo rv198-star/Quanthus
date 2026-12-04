@@ -1,0 +1,49 @@
+{
+  "schema_version": "scheduler-ops-capture.v1",
+  "source": {
+    "source_id": "alerts-20261204T0558",
+    "source_type": "alert_inbox",
+    "node": "CN02",
+    "authority": "manual_owner",
+    "collector_status": "ok",
+    "observed_at": "2026-12-04T05:58:40Z",
+    "source_revision": "fixture-demo-v1"
+  },
+  "facts": [
+    {
+      "fact_type": "alert",
+      "alert_id": "alert-p10-recovery-failed-20261203",
+      "rule_id": "platform-exit-nonzero",
+      "task_id": "p10.recovery",
+      "obligation_id": "p10-recovery:2026-12-03",
+      "attempt_id": "p10-recovery-20261203-2115",
+      "severity": "error",
+      "summary": "cn02-p10-container@recovery.service 退出码 1，业务回执缺失，清理未确认",
+      "sent_at": "2026-12-03T13:42:00Z",
+      "channel": "ops-mail"
+    },
+    {
+      "fact_type": "alert",
+      "alert_id": "alert-p12-input-blocked-20261203",
+      "rule_id": "input-blocked-spin",
+      "task_id": "p12.daily",
+      "obligation_id": "p12-daily:2026-12-03",
+      "attempt_id": "p12-daily-20261203-2300",
+      "severity": "warning",
+      "summary": "P12 日更 INPUT_BLOCKED 空转：业务输入未就绪，不视为重任务失败",
+      "sent_at": "2026-12-03T15:03:00Z",
+      "channel": "ops-mail"
+    },
+    {
+      "fact_type": "alert",
+      "alert_id": "alert-cn02-memory-pressure-20261204",
+      "rule_id": "mem-available-low",
+      "task_id": null,
+      "attempt_id": null,
+      "severity": "warning",
+      "summary": "CN02 MemAvailable 约 14-15 GiB，接近历史水位下沿（fixture 演示值）",
+      "sent_at": "2026-12-04T05:30:00Z",
+      "channel": "ops-mail"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": "scheduler-ops-capture.v1",
+  "source": {
+    "source_id": "kernel-pg-20261204T0558",
+    "source_type": "kernel_pg",
+    "node": "CN02",
+    "authority": "platform_kernel_pg",
+    "collector_status": "error",
+    "collector_detail": "未核实到 ADR 0012 replay/event 的真实生产 Job/Run 实例；PostgreSQL 只读账号未配置",
+    "observed_at": "2026-12-04T05:58:50Z",
+    "source_revision": "fixture-demo-v1"
+  },
+  "facts": []
+}

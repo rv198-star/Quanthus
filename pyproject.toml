@@ -79,6 +79,8 @@ quanthus-ods-snapshot = "quanthus.providers.ods_snapshot:main"
 quanthus-calendar-refresh = "quanthus.providers.trading_calendar:main"
 quanthus-p5-cpu-probe = "quanthus.stage_learning.p5_compute_probe:main"
 quanthus-p10-supplement = "quanthus.p10_supplement:main"
+quanthus-scheduler = "quanthus.scheduler.core:main"
+quanthus-scheduler-opsview = "quanthus.scheduler.opsview.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

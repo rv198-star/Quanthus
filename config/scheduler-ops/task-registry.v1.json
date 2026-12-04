@@ -1,0 +1,1002 @@
+{
+  "schema_version": "scheduler-ops-registry.v1",
+  "registry_revision": "2026-12-04.v1",
+  "issued_at": "2026-12-04T06:00:00Z",
+  "freshness_policies": {
+    "default": {
+      "fresh_sec": 60,
+      "stale_sec": 180,
+      "receipt_grace_sec": 1800
+    },
+    "low_frequency": {
+      "fresh_sec": 14400,
+      "stale_sec": 86400,
+      "receipt_grace_sec": 7200
+    }
+  },
+  "tasks": [
+    {
+      "task_id": "p10.daily",
+      "task_kind": "p10.daily",
+      "display_name": "P10 日采集",
+      "category": "A",
+      "identity_shape": "business_obligation",
+      "node": "CN02",
+      "output_identity": "p10.dwd.daily_core",
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "worker_authority": "cn02-p10-container@daily.service",
+        "trigger_source": "cn02-p10-daily.timer",
+        "business_receipt_owner": "P10 数据线 Owner（现行席 01a2364f-cd56-71d3-8b47-6c5d343479b0）"
+      },
+      "entrypoint": "cn02-p10-daily.timer",
+      "resource_class": "cn02-container",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [
+        "cn02-evening-window"
+      ],
+      "mutex_groups": [
+        "p10-dwd-write"
+      ],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": [
+          {
+            "kind": "protected",
+            "start": "2026-12-03T17:30:00+08:00",
+            "end": "2026-12-03T22:30:00+08:00",
+            "note": "CN02 晚间保护窗（既有业务合同）"
+          },
+          {
+            "kind": "scheduled",
+            "start": "2026-12-03T17:30:00+08:00",
+            "end": "2026-12-03T18:30:00+08:00",
+            "note": "cn02-p10-daily.timer 17:30 触发槽位"
+          }
+        ]
+      },
+      "obligations": [
+        {
+          "obligation_id": "p10-daily:2026-12-03",
+          "business_date": "2026-12-03",
+          "output_identity": "p10.dwd.daily_core:2026-12-03",
+          "schedule_slot": "17:30",
+          "completion_deadline_at": "2026-12-03T22:30:00+08:00",
+          "idempotency_key": "p10-daily-2026-12-03-daily-core",
+          "input_manifest_sha256": null,
+          "note": "inventory 记录 2026-12-03 18:54:42+08 正常终态、业务 complete"
+        }
+      ],
+      "control": [
+        {
+          "action_id": "systemd-trigger",
+          "label": "原生 timer 触发（systemd）",
+          "authority": "systemd_cron",
+          "surface": "cn02-p10-daily.timer / cn02-p10-container@daily.service",
+          "prerequisites": [
+            "P10 数据线 Owner 批准",
+            "生产 timer 变更走既有批准边界"
+          ],
+          "note": "只读登记；本视图不触发"
+        }
+      ],
+      "unverified_fields": [
+        "memory_max_bytes",
+        "cpu_quota_percent",
+        "disk_floor_bytes"
+      ],
+      "note": "A 类硬截止生产，原生触发权不变"
+    },
+    {
+      "task_id": "p10.recovery",
+      "task_kind": "p10.recovery",
+      "display_name": "P10 recovery 复采",
+      "category": "B",
+      "identity_shape": "business_obligation",
+      "node": "CN02",
+      "output_identity": "p10.dwd.recovery",
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "worker_authority": "cn02-p10-container@recovery.service",
+        "trigger_source": "cn02-p10-recovery.timer",
+        "business_receipt_owner": "P10 数据线 Owner（现行席 01a2364f-cd56-71d3-8b47-6c5d343479b0）"
+      },
+      "entrypoint": "cn02-p10-recovery.timer",
+      "resource_class": "cn02-container",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [
+        "cn02-evening-window"
+      ],
+      "mutex_groups": [
+        "p10-dwd-write"
+      ],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": [
+          {
+            "kind": "scheduled",
+            "start": "2026-12-03T21:15:00+08:00",
+            "end": "2026-12-03T22:30:00+08:00",
+            "note": "cn02-p10-recovery.timer 21:15 触发槽位"
+          }
+        ]
+      },
+      "obligations": [
+        {
+          "obligation_id": "p10-recovery:2026-12-03",
+          "business_date": "2026-12-03",
+          "output_identity": "p10.dwd.recovery:2026-12-03",
+          "schedule_slot": "21:15",
+          "completion_deadline_at": "2026-12-03T22:30:00+08:00",
+          "idempotency_key": "p10-recovery-2026-12-03",
+          "is_backfill": true,
+          "is_rerun": true,
+          "note": "inventory 快照：最近 service failed；B 类等待资源 lease 和输入闭包"
+        }
+      ],
+      "control": [
+        {
+          "action_id": "systemd-trigger",
+          "label": "原生 timer 触发（systemd）",
+          "authority": "systemd_cron",
+          "surface": "cn02-p10-recovery.timer / cn02-p10-container@recovery.service",
+          "prerequisites": [
+            "run sheet 固定 authority",
+            "资源 lease",
+            "输入闭包齐备"
+          ],
+          "note": "B 类候选：Prefect 接入需过 M2 验收，当前未授权"
+        }
+      ],
+      "unverified_fields": [
+        "memory_max_bytes",
+        "cpu_quota_percent",
+        "input_closure"
+      ],
+      "note": "B 类恢复；dispatch_intent 先查后建尚未落成"
+    },
+    {
+      "task_id": "p10.late_backfill",
+      "task_kind": "p10.late_backfill",
+      "display_name": "P10 late_backfill 迟到补数",
+      "category": "B",
+      "identity_shape": "business_obligation",
+      "node": "CN02",
+      "output_identity": "p10.dwd.late_backfill",
+      "authority": {
+        "execution_authority": "manual_owner",
+        "queue_authority": "manual_owner",
+        "worker_authority": "run-sheet scope",
+        "trigger_source": "P10 Owner run sheet",
+        "business_receipt_owner": "P10 数据线 Owner（现行席 01a2364f-cd56-71d3-8b47-6c5d343479b0）"
+      },
+      "entrypoint": "run-sheet manual scope",
+      "resource_class": "cn02-container",
+      "resource_contract": {
+        "memory_max_bytes": 4294967296,
+        "cpu_quota_percent": 200,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [
+        "cn02-evening-window"
+      ],
+      "mutex_groups": [
+        "p10-dwd-write"
+      ],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [
+        {
+          "obligation_id": "p10-late-backfill:2026-12-02",
+          "business_date": "2026-12-02",
+          "output_identity": "p10.dwd.late_backfill:2026-12-02",
+          "completion_deadline_at": "2026-12-03T22:30:00+08:00",
+          "idempotency_key": "p10-late-backfill-2026-12-02-f43d4a41-4d78038f",
+          "is_backfill": true,
+          "is_rerun": true,
+          "business_admission_epoch": 4,
+          "input_manifest_sha256": "c01369e7f43d4a41000000000000000000000000000000000000000000000000",
+          "note": "候选文档实例：R4 补齐 779 条，业务 COMPLETE_LATE"
+        }
+      ],
+      "control": [
+        {
+          "action_id": "owner-run-sheet",
+          "label": "Owner run sheet 手工入口",
+          "authority": "manual_owner",
+          "surface": "一次性 scope + 独立 lease",
+          "prerequisites": [
+            "P10 Owner 签发 run sheet",
+            "输入闭包固定",
+            "资源日历快照"
+          ],
+          "note": "B 类；当前 scope failure 与 Docker 孤儿属于事故证据"
+        }
+      ],
+      "unverified_fields": [
+        "disk_floor_bytes"
+      ],
+      "note": "候选文档固定实例；本次不签新 lease"
+    },
+    {
+      "task_id": "p10.delivery",
+      "task_kind": "p10.delivery",
+      "display_name": "P10 delivery/backups",
+      "category": "A",
+      "identity_shape": "business_obligation",
+      "node": "CN02",
+      "output_identity": "p10.delivery",
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "worker_authority": "cn02-p10-delivery.service",
+        "trigger_source": "cn02-p10-delivery.timer",
+        "business_receipt_owner": "P10 数据线 Owner（现行席 01a2364f-cd56-71d3-8b47-6c5d343479b0）"
+      },
+      "entrypoint": "cn02-p10-delivery.timer",
+      "resource_class": "cn02-service",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [
+        {
+          "obligation_id": "p10-delivery:2026-12-03",
+          "business_date": "2026-12-03",
+          "output_identity": "p10.delivery:2026-12-03",
+          "completion_deadline_at": null,
+          "idempotency_key": "p10-delivery-2026-12-03",
+          "note": "delivery 成功不等于数据成功，分开登记"
+        }
+      ],
+      "control": [],
+      "unverified_fields": [
+        "container_lifecycle",
+        "resource_quota"
+      ],
+      "note": "独立 delivery 入口，业务状态待回执"
+    },
+    {
+      "task_id": "p10.forward_news",
+      "task_kind": "p10.forward_news",
+      "display_name": "P10 forward news 常驻采集",
+      "category": "C",
+      "identity_shape": "service_continuity",
+      "node": "CN02",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "worker_authority": "quanthus-p10-forward-news-trial-c2f96fc2.service",
+        "trigger_source": "systemd service 保活",
+        "business_receipt_owner": "P10 数据线 Owner（现行席 01a2364f-cd56-71d3-8b47-6c5d343479b0）"
+      },
+      "entrypoint": "quanthus-p10-forward-news-trial-c2f96fc2.service",
+      "resource_class": "cn02-service",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [],
+      "unverified_fields": [
+        "cgroup_quota",
+        "memory_max_bytes"
+      ],
+      "note": "C 类常驻：只登记心跳、窗口包和异常，不接管触发"
+    },
+    {
+      "task_id": "p12.daily",
+      "task_kind": "p12.daily",
+      "display_name": "P12 日更",
+      "category": "A",
+      "identity_shape": "business_obligation",
+      "node": "CN02",
+      "output_identity": "p12.daily_product",
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "worker_authority": "quanthus-p12-daily.service",
+        "trigger_source": "quanthus-p12-daily.timer",
+        "business_receipt_owner": "P12 Owner"
+      },
+      "entrypoint": "quanthus-p12-daily.timer",
+      "resource_class": "cn02-service",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [
+        "cn02-evening-window"
+      ],
+      "mutex_groups": [
+        "p12-product-write"
+      ],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": [
+          {
+            "kind": "scheduled",
+            "start": "2026-12-03T20:00:00+08:00",
+            "end": "2026-12-03T23:30:00+08:00",
+            "note": "20:00/21:00/22:00/22:35/22:45/23:00 六个时点"
+          }
+        ]
+      },
+      "obligations": [
+        {
+          "obligation_id": "p12-daily:2026-12-03",
+          "business_date": "2026-12-03",
+          "output_identity": "p12.daily_product:2026-12-03",
+          "schedule_slot": "20:00",
+          "completion_deadline_at": "2026-12-03T23:30:00+08:00",
+          "idempotency_key": "p12-daily-2026-12-03",
+          "note": "inventory：历史常因 INPUT_BLOCKED 空转；轻量空转与重任务分开计量"
+        }
+      ],
+      "control": [
+        {
+          "action_id": "systemd-trigger",
+          "label": "原生 timer 触发（systemd）",
+          "authority": "systemd_cron",
+          "surface": "quanthus-p12-daily.timer",
+          "prerequisites": [
+            "P12 Owner 批准",
+            "业务准入和 cutoff 由业务 Owner 确认"
+          ],
+          "note": "只读登记"
+        }
+      ],
+      "unverified_fields": [
+        "memory_max_bytes",
+        "cpu_quota_percent"
+      ],
+      "note": "A 类硬截止生产"
+    },
+    {
+      "task_id": "p12.isolated",
+      "task_kind": "p12.isolated",
+      "display_name": "P12 isolated 常驻服务",
+      "category": "C",
+      "identity_shape": "service_continuity",
+      "node": "CN02",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "worker_authority": "quanthus-p12-isolated.service",
+        "trigger_source": "systemd service 保活",
+        "business_receipt_owner": "P12 Owner"
+      },
+      "entrypoint": "quanthus-p12-isolated.service",
+      "resource_class": "cn02-service",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [],
+      "unverified_fields": [
+        "cgroup_quota"
+      ],
+      "note": "C 类常驻服务，保留原生生命周期"
+    },
+    {
+      "task_id": "p12.acceptance",
+      "task_kind": "p12.acceptance",
+      "display_name": "P12 acceptance 常驻服务",
+      "category": "C",
+      "identity_shape": "service_continuity",
+      "node": "CN02",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "worker_authority": "quanthus-p12-acceptance.service",
+        "trigger_source": "systemd service 保活",
+        "business_receipt_owner": "P12 Owner"
+      },
+      "entrypoint": "quanthus-p12-acceptance.service",
+      "resource_class": "cn02-service",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [],
+      "unverified_fields": [
+        "cgroup_quota"
+      ],
+      "note": "C 类常驻服务"
+    },
+    {
+      "task_id": "p12.train_runner",
+      "task_kind": "p12.train_runner",
+      "display_name": "P12 train runner",
+      "category": "C",
+      "identity_shape": "service_continuity",
+      "node": "CN02",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "worker_authority": "fp-train-runner.scope",
+        "trigger_source": "systemd scope 保活",
+        "business_receipt_owner": "P12 Owner"
+      },
+      "entrypoint": "fp-train-runner.scope",
+      "resource_class": "cn02-scope",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [],
+      "unverified_fields": [
+        "quota"
+      ],
+      "note": "C/D 边界，约 10 MB RSS；停止需 P12 事实确认"
+    },
+    {
+      "task_id": "p12.pause_watcher",
+      "task_kind": "p12.pause_watcher",
+      "display_name": "P12 pause watcher 守护",
+      "category": "C",
+      "identity_shape": "service_continuity",
+      "node": "CN02",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "worker_authority": "fp-pause-watcher.scope",
+        "trigger_source": "systemd scope 保活",
+        "business_receipt_owner": "P12 Owner"
+      },
+      "entrypoint": "fp-pause-watcher.scope",
+      "resource_class": "cn02-scope",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [],
+      "unverified_fields": [
+        "quota"
+      ],
+      "note": "轻量守护约 12 MB RSS，不纳入重任务预算"
+    },
+    {
+      "task_id": "p11.759.rolling",
+      "task_kind": "p11.759.rolling",
+      "display_name": "P11 #759 rolling 产出",
+      "category": "A",
+      "identity_shape": "business_obligation",
+      "node": "CN02",
+      "output_identity": "p11.759.control",
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "cron",
+        "worker_authority": "agentdock rolling entrypoint",
+        "trigger_source": "agentdock crontab */5",
+        "business_receipt_owner": "P11 Owner"
+      },
+      "entrypoint": "agentdock crontab (*/5 08:00-09:59 次日 control 边界)",
+      "resource_class": "cn02-cron",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [
+        "cn02-morning-window"
+      ],
+      "mutex_groups": [
+        "p11-759-launcher"
+      ],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": [
+          {
+            "kind": "protected",
+            "start": "2026-12-04T05:30:00+08:00",
+            "end": "2026-12-04T09:30:00+08:00",
+            "note": "CN02 早间保护窗（既有业务合同）"
+          }
+        ]
+      },
+      "obligations": [
+        {
+          "obligation_id": "p11-759-control:2026-12-04:05:55",
+          "business_date": "2026-12-04",
+          "output_identity": "p11.759.control:2026-12-04",
+          "schedule_slot": "05:55",
+          "completion_deadline_at": "2026-12-04T08:00:00+08:00",
+          "idempotency_key": "p11-759-control-2026-12-04-0555",
+          "note": "候选文档实例：rolling 成功，control 推进到 22:00，.launcher.lock 已释放"
+        }
+      ],
+      "control": [
+        {
+          "action_id": "cron-trigger",
+          "label": "agentdock cron 原生触发",
+          "authority": "systemd_cron",
+          "surface": "agentdock crontab",
+          "prerequisites": [
+            "P11 Owner 生产批准",
+            "候选版本验收"
+          ],
+          "note": "只读登记"
+        }
+      ],
+      "unverified_fields": [
+        "process_state",
+        "resource_quota"
+      ],
+      "note": "A/C 混合；封存回执登记到 A 槽位"
+    },
+    {
+      "task_id": "p11.759.seal",
+      "task_kind": "p11.759.seal",
+      "display_name": "P11 #759 seal 封存",
+      "category": "A",
+      "identity_shape": "business_obligation",
+      "node": "CN02",
+      "output_identity": "p11.759.sealed",
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "cron",
+        "worker_authority": "agentdock seal entrypoint",
+        "trigger_source": "agentdock crontab 09:29",
+        "business_receipt_owner": "P11 Owner"
+      },
+      "entrypoint": "agentdock crontab (29 9 * * *)",
+      "resource_class": "cn02-cron",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [
+        "cn02-morning-window"
+      ],
+      "mutex_groups": [
+        "p11-759-launcher"
+      ],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [
+        {
+          "obligation_id": "p11-759-seal:2026-12-04",
+          "business_date": "2026-12-04",
+          "output_identity": "p11.759.sealed:2026-12-04",
+          "schedule_slot": "09:29",
+          "completion_deadline_at": null,
+          "idempotency_key": "p11-759-seal-2026-12-04",
+          "note": "正式封存成功必须由 SEALED/PUBLICATION 业务回执确认；09:29 cron 每日触发，到期未触发属正常等待"
+        }
+      ],
+      "control": [
+        {
+          "action_id": "cron-trigger",
+          "label": "agentdock cron 原生触发",
+          "authority": "systemd_cron",
+          "surface": "agentdock crontab",
+          "prerequisites": [
+            "P11 Owner 批准"
+          ],
+          "note": "只读登记"
+        }
+      ],
+      "unverified_fields": [
+        "resource_quota"
+      ],
+      "note": "A 类硬截止"
+    },
+    {
+      "task_id": "p6.replay",
+      "task_kind": "p6.replay",
+      "display_name": "P6 replay 背景项",
+      "category": "G",
+      "identity_shape": "service_continuity",
+      "node": "CN02",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "docker scope",
+        "worker_authority": "cn02-p6-replay-1",
+        "trigger_source": "既有容器运行面",
+        "business_receipt_owner": "P6 Owner"
+      },
+      "entrypoint": "quanthus-p6-cn02-replay (docker scope)",
+      "resource_class": "cn02-container",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [],
+      "unverified_fields": [
+        "docker_quota",
+        "business_state"
+      ],
+      "note": "G/C 背景项：不能被误停、不当作 P12 或 Prefect 任务；Docker API 对当前 SSH 用户不可读"
+    },
+    {
+      "task_id": "research.541",
+      "task_kind": "research.541",
+      "display_name": "#541 研究/预计算",
+      "category": "F",
+      "identity_shape": "attempt_only",
+      "node": "CN02",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "manual_owner",
+        "queue_authority": "manual_owner",
+        "worker_authority": "待输入闭包齐备后定",
+        "trigger_source": "研究 Owner 批准",
+        "business_receipt_owner": "P11 研究 Owner"
+      },
+      "entrypoint": "Owner 手工入口（未启用）",
+      "resource_class": "none",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [],
+      "unverified_fields": [
+        "input_closure"
+      ],
+      "note": "BLOCKED_INPUT：八件同版输入缺失，不占用执行资源"
+    },
+    {
+      "task_id": "kernel.replay",
+      "task_kind": "kernel.replay",
+      "display_name": "Platform Kernel replay Job（ADR 0012）",
+      "category": "G",
+      "identity_shape": "attempt_only",
+      "node": "CN02",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "platform_kernel_pg",
+        "queue_authority": "PostgreSQL Job/Run",
+        "worker_authority": "Replay Worker（claim generation）",
+        "trigger_source": "Platform Kernel admission",
+        "business_receipt_owner": "Platform Kernel 业务 Owner"
+      },
+      "entrypoint": "PostgreSQL jobs 表",
+      "resource_class": "kernel-pg",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [
+        {
+          "action_id": "kernel-admission",
+          "label": "Platform Kernel admission 入口",
+          "authority": "platform_kernel_pg",
+          "surface": "PostgreSQL Job/Run",
+          "prerequisites": [
+            "ADR 0012 合同",
+            "业务 Owner 批准"
+          ],
+          "note": "Prefect 排除；未经 ADR 版本化迁移不得转交"
+        }
+      ],
+      "unverified_fields": [
+        "production_instances"
+      ],
+      "note": "未核实到 ADR 0012 真实生产 Job/Run 实例；CN02 P6 replay 不自动归入 ADR 0012"
+    },
+    {
+      "task_id": "base26.f4_release_set",
+      "task_kind": "base26.f4_release_set",
+      "display_name": "Base 2.6 F4/release-set 构建",
+      "category": "E",
+      "identity_shape": "window_only",
+      "node": "OCI-US",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "oci_manual",
+        "queue_authority": "oci_manual",
+        "worker_authority": "OCI-US 本地阶段运行面（BUILD.lock 单写）",
+        "trigger_source": "Base Owner 批准的手工入口",
+        "business_receipt_owner": "Base 2.6 Owner"
+      },
+      "entrypoint": "Owner 批准的 SSH/session 手工入口",
+      "resource_class": "oci-build",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": 17179869184
+      },
+      "conflict_groups": [],
+      "mutex_groups": [
+        "base26-build-lock"
+      ],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": [
+          {
+            "kind": "owner_approved",
+            "start": "2026-12-03T04:00:00+08:00",
+            "end": "2026-12-04T12:00:00+08:00",
+            "note": "候选稿登记 dwd-1d 打包上传进程；阶段窗口待 Base Owner 回传"
+          }
+        ]
+      },
+      "obligations": [],
+      "control": [
+        {
+          "action_id": "base-owner-start",
+          "label": "Base Owner 手工发射",
+          "authority": "oci_manual",
+          "surface": "OCI-US 本地阶段运行面",
+          "prerequisites": [
+            "Base Owner START receipt",
+            "BUILD.lock 单写",
+            "16 GiB free-floor"
+          ],
+          "note": "外层只读登记，不自动启动、停止或重试"
+        }
+      ],
+      "unverified_fields": [
+        "build_lock_state",
+        "waterline",
+        "stage_receipts"
+      ],
+      "freshness_policy_id": "low_frequency",
+      "note": "E 类低频登记；OCI-US 直接 SSH 别名本轮不可解析"
+    },
+    {
+      "task_id": "base26.ods_archive_seal",
+      "task_kind": "base26.ods_archive_seal",
+      "display_name": "Base 2.6 ODS archive/audit/seal",
+      "category": "E",
+      "identity_shape": "window_only",
+      "node": "OCI-US",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "oci_manual",
+        "queue_authority": "oci_manual",
+        "worker_authority": "OCI-US 本地阶段运行面",
+        "trigger_source": "Base Owner 批准的阶段入口",
+        "business_receipt_owner": "Base 2.6 Owner"
+      },
+      "entrypoint": "F4 → release-set → archive → audit/seal 阶段入口",
+      "resource_class": "oci-build",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": 17179869184
+      },
+      "conflict_groups": [],
+      "mutex_groups": [
+        "base26-build-lock"
+      ],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [
+        {
+          "action_id": "base-owner-start",
+          "label": "Base Owner 阶段发射",
+          "authority": "oci_manual",
+          "surface": "OCI-US 本地阶段运行面",
+          "prerequisites": [
+            "GDrive 外部依赖恢复",
+            "阶段 END receipt",
+            "Owner seal"
+          ],
+          "note": "GDrive archive/final seal BLOCKED/HOLD（候选快照）"
+        }
+      ],
+      "unverified_fields": [
+        "gdrive_dependency",
+        "stage_receipts"
+      ],
+      "freshness_policy_id": "low_frequency",
+      "note": "E 类；archive/final seal 继续 BLOCKED/HOLD"
+    },
+    {
+      "task_id": "base26.rclone",
+      "task_kind": "base26.rclone",
+      "display_name": "Base 2.6 rclone 同步服务",
+      "category": "G",
+      "identity_shape": "service_continuity",
+      "node": "OCI-US",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "worker_authority": "rclone-base26.service",
+        "trigger_source": "systemd service 保活",
+        "business_receipt_owner": "Base/节点基础服务 Owner"
+      },
+      "entrypoint": "rclone-base26.service",
+      "resource_class": "oci-service",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [],
+      "unverified_fields": [
+        "network_waterline"
+      ],
+      "freshness_policy_id": "low_frequency",
+      "note": "G 类基础服务，不当作构建调度器"
+    },
+    {
+      "task_id": "xianyu.scheduler",
+      "task_kind": "xianyu.scheduler",
+      "display_name": "xianyu scheduler（外部项目）",
+      "category": "G",
+      "identity_shape": "service_continuity",
+      "node": "CN02",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "external_project",
+        "queue_authority": "external_project",
+        "worker_authority": "xianyu-scheduler docker scope",
+        "trigger_source": "外部项目自管",
+        "business_receipt_owner": "Xianyu 项目 Owner"
+      },
+      "entrypoint": "xianyu-scheduler (docker scope, 端口 8091)",
+      "resource_class": "cn02-container",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [],
+      "unverified_fields": [
+        "docker_quota"
+      ],
+      "note": "G 类明确排除：不接管、不停用"
+    },
+    {
+      "task_id": "p12.smoke_drill",
+      "task_kind": "p12.smoke_drill",
+      "display_name": "P12 smoke 钻测",
+      "category": "D",
+      "identity_shape": "attempt_only",
+      "node": "CN02",
+      "output_identity": null,
+      "authority": {
+        "execution_authority": "manual_owner",
+        "queue_authority": "manual_owner",
+        "worker_authority": "独立 scope + 单次 go-clock",
+        "trigger_source": "P12 Owner 指令",
+        "business_receipt_owner": "P12 Owner"
+      },
+      "entrypoint": "Owner 手工 go-clock（独立 root）",
+      "resource_class": "cn02-scope",
+      "resource_contract": {
+        "memory_max_bytes": null,
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null
+      },
+      "conflict_groups": [],
+      "mutex_groups": [],
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "obligations": [],
+      "control": [
+        {
+          "action_id": "owner-go-clock",
+          "label": "Owner go-clock 手工发射",
+          "authority": "manual_owner",
+          "surface": "独立 scope/独立 root",
+          "prerequisites": [
+            "P12 Owner 指令",
+            "go-clock 事实登记",
+            "清场时间登记"
+          ],
+          "note": "D 类永不进入生产队列或 Prefect"
+        }
+      ],
+      "unverified_fields": [
+        "resource_quota"
+      ],
+      "note": "D 类钻测；fixture 演示其 lease 与早间保护窗重叠的冲突判定"
+    }
+  ]
+}

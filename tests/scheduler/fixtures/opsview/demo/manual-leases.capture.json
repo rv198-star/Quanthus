@@ -1,0 +1,85 @@
+{
+  "schema_version": "scheduler-ops-capture.v1",
+  "source": {
+    "source_id": "manual-leases-20261204T0558",
+    "source_type": "manual_lease",
+    "node": "CN02",
+    "authority": "manual_owner",
+    "collector_status": "ok",
+    "observed_at": "2026-12-04T05:58:20Z",
+    "source_revision": "fixture-demo-v1"
+  },
+  "facts": [
+    {
+      "fact_type": "attempt",
+      "attempt_id": "p10-late-backfill-20261202-r3",
+      "task_id": "p10.late_backfill",
+      "obligation_id": "p10-late-backfill:2026-12-02",
+      "idempotency_key": "p10-late-backfill-2026-12-02-f43d4a41-4d78038f",
+      "platform_run_ref": "p10-late-backfill-20261202-r3.scope",
+      "authority": "manual_owner",
+      "platform_status": "FAILED",
+      "started_at": "2026-12-02T13:10:00Z",
+      "ended_at": "2026-12-02T14:02:31Z",
+      "node": "CN02",
+      "host_detail": "run-sheet scope r3",
+      "exit_code": 1,
+      "failure_class": "platform_exit",
+      "cleanup_confirmed": false,
+      "input_manifest_sha256": "c01369e7f43d4a41000000000000000000000000000000000000000000000000",
+      "business_admission_epoch": 3,
+      "note": "scope failure；Docker 孤儿清理未确认（候选文档事故证据）"
+    },
+    {
+      "fact_type": "attempt",
+      "attempt_id": "p10-late-backfill-20261202-r4",
+      "task_id": "p10.late_backfill",
+      "obligation_id": "p10-late-backfill:2026-12-02",
+      "idempotency_key": "p10-late-backfill-2026-12-02-f43d4a41-4d78038f",
+      "platform_run_ref": "p10-late-backfill-20261202-r4.scope",
+      "dispatch_intent_id": "intent-p10-late-backfill-20261202-r4",
+      "authority": "manual_owner",
+      "platform_status": "SUCCEEDED",
+      "started_at": "2026-12-03T01:20:00Z",
+      "ended_at": "2026-12-03T03:48:12Z",
+      "node": "CN02",
+      "host_detail": "run-sheet scope r4",
+      "exit_code": 0,
+      "cleanup_confirmed": true,
+      "input_manifest_sha256": "c01369e7f43d4a41000000000000000000000000000000000000000000000000",
+      "business_admission_epoch": 4,
+      "note": "R4 补齐 779 条；scope inactive、container=0、chain.lock released"
+    },
+    {
+      "fact_type": "attempt",
+      "attempt_id": "p11-759-rolling-20261204-0555",
+      "task_id": "p11.759.rolling",
+      "obligation_id": "p11-759-control:2026-12-04:05:55",
+      "idempotency_key": "p11-759-control-2026-12-04-0555",
+      "platform_run_ref": "rolling.sh:20261204-0555",
+      "authority": "systemd_cron",
+      "platform_status": "SUCCEEDED",
+      "started_at": "2026-12-03T21:55:01Z",
+      "ended_at": "2026-12-03T21:57:38Z",
+      "node": "CN02",
+      "host_detail": "agentdock cron rolling.sh",
+      "exit_code": 0,
+      "cleanup_confirmed": true,
+      "note": "control 推进到 22:00；.launcher.lock 已释放（候选文档 22:23 切换回执）"
+    },
+    {
+      "fact_type": "window",
+      "window_id": "lease-p12-smoke-20261204",
+      "kind": "lease",
+      "task_id": "p12.smoke_drill",
+      "node": "CN02",
+      "resource_class": "cn02-scope",
+      "window_start": "2026-12-04T00:00:00Z",
+      "window_end": "2026-12-04T00:30:00Z",
+      "owner": "P12 Owner",
+      "resource_contract": {
+        "memory_max_bytes": 1073741824
+      }
+    }
+  ]
+}

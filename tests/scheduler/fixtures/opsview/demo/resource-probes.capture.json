@@ -1,0 +1,52 @@
+{
+  "schema_version": "scheduler-ops-capture.v1",
+  "source": {
+    "source_id": "resource-probes-20261204T0558",
+    "source_type": "resource_probe",
+    "node": "CN02",
+    "authority": "systemd_cron",
+    "collector_status": "ok",
+    "observed_at": "2026-12-04T05:58:35Z",
+    "source_revision": "fixture-demo-v1"
+  },
+  "facts": [
+    {
+      "fact_type": "resource_obs",
+      "snapshot_id": "cn02-probe-20261204T0558",
+      "node": "CN02",
+      "observed_at": "2026-12-04T05:58:35Z",
+      "cpu_utilization": 0.42,
+      "mem_available_bytes": 15032385536,
+      "mem_total_bytes": 34359738368,
+      "disk_free_bytes": 19327352832,
+      "io_utilization": 0.18,
+      "active_cgroups": [
+        "/system.slice/quanthus-p10-forward-news-trial-c2f96fc2.service",
+        "/system.slice/quanthus-p12-isolated.service",
+        "/system.slice/quanthus-p12-acceptance.service"
+      ],
+      "active_attempt_ids": [
+        "p10-forward-news-loop-c2f96fc2",
+        "p12-isolated-svc",
+        "p12-acceptance-svc"
+      ]
+    },
+    {
+      "fact_type": "resource_obs",
+      "snapshot_id": "oci-probe-20261203T1720",
+      "node": "OCI-US",
+      "observed_at": "2026-12-03T17:20:34Z",
+      "cpu_utilization": 0.31,
+      "mem_available_bytes": 23622320128,
+      "mem_total_bytes": 34359738368,
+      "disk_free_bytes": 41875931136,
+      "io_utilization": 0.09,
+      "active_cgroups": [
+        "user.slice/dwd-1d-pack"
+      ],
+      "active_attempt_ids": [
+        "base26-dwd-1d-pack-20261203"
+      ]
+    }
+  ]
+}

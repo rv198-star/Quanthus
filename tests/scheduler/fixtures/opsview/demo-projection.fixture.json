@@ -1,0 +1,2282 @@
+{
+  "attempts": [
+    {
+      "alerts": [],
+      "attempt_id": "base26-dwd-1d-pack-20261203",
+      "authority": "oci_manual",
+      "business_admission_epoch": null,
+      "cgroup_path": null,
+      "cleanup_confirmed": null,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": null,
+      "ended_at": null,
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-03T17:20:34Z",
+        "source_id": "oci-base26-20261204T0558"
+      },
+      "exit_code": null,
+      "failure_class": null,
+      "host_detail": "user session scope",
+      "idempotency_key": null,
+      "input_manifest_sha256": null,
+      "locks": [
+        {
+          "acquired_at": "2026-12-02T20:00:00Z",
+          "holder": "base26-dwd-1d-pack-upload",
+          "lock_id": "BUILD.lock",
+          "lock_kind": "file",
+          "released_at": null,
+          "state": "held"
+        }
+      ],
+      "node": "OCI-US",
+      "note": "dwd-1d 打包上传进程（候选稿记录）；阶段 receipt 待 Base Owner 回传",
+      "obligation_id": null,
+      "platform_attempt_generation": null,
+      "platform_run_ref": "oci-user-session:dwd-1d-pack",
+      "platform_status": "RUNNING",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-12-02T20:00:00Z",
+      "task_id": "base26.f4_release_set"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "fp-pause-watcher-scope",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": null,
+      "cleanup_confirmed": null,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": null,
+      "ended_at": null,
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558"
+      },
+      "exit_code": null,
+      "failure_class": null,
+      "host_detail": "fp-pause-watcher.scope",
+      "idempotency_key": null,
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "CN02",
+      "note": "约 12 MB RSS（inventory 快照）",
+      "obligation_id": null,
+      "platform_attempt_generation": null,
+      "platform_run_ref": null,
+      "platform_status": "RUNNING",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-12-03T02:00:00Z",
+      "task_id": "p12.pause_watcher"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "fp-train-runner-scope",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": null,
+      "cleanup_confirmed": null,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": null,
+      "ended_at": null,
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558"
+      },
+      "exit_code": null,
+      "failure_class": null,
+      "host_detail": "fp-train-runner.scope",
+      "idempotency_key": null,
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "CN02",
+      "note": "约 10 MB RSS（inventory 快照），无待发射段",
+      "obligation_id": null,
+      "platform_attempt_generation": null,
+      "platform_run_ref": null,
+      "platform_status": "RUNNING",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-12-03T02:00:00Z",
+      "task_id": "p12.train_runner"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "p10-daily-20261203-1730",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": "/system.slice/system-cn02-p10-container.slice/cn02-p10-container@daily.service",
+      "cleanup_confirmed": true,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": 5077.0,
+      "ended_at": "2026-12-03T10:54:42Z",
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558"
+      },
+      "exit_code": 0,
+      "failure_class": null,
+      "host_detail": "cn02-p10-container@daily.service",
+      "idempotency_key": "p10-daily-2026-12-03-daily-core",
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "CN02",
+      "note": "MemoryMax=8G CPUQuota=300%（fixture 示意值）",
+      "obligation_id": "p10-daily:2026-12-03",
+      "platform_attempt_generation": null,
+      "platform_run_ref": "cn02-p10-container@daily.service:9f2c1a",
+      "platform_status": "SUCCEEDED",
+      "receipts": [
+        {
+          "business_outcome": "COMPLETE_ON_TIME",
+          "input_manifest_sha256": null,
+          "issued_at": "2026-12-03T10:56:00Z",
+          "kind": "business",
+          "note": "P10 daily 业务 complete（inventory 记录 18:54:42+08 正常终态）",
+          "output_identity": "p10.dwd.daily_core:2026-12-03",
+          "output_sha256": "aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff00112233",
+          "receipt_id": "rcpt-p10-daily-20261203",
+          "receipt_sha256": "ff00ee11dd22cc33bb44aa5599668877aa66554433221100ffeeddccbbaa9988"
+        }
+      ],
+      "resource_snapshots": [],
+      "started_at": "2026-12-03T09:30:05Z",
+      "task_id": "p10.daily"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "p10-forward-news-loop-c2f96fc2",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": "/system.slice/quanthus-p10-forward-news-trial-c2f96fc2.service",
+      "cleanup_confirmed": null,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": null,
+      "ended_at": null,
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558"
+      },
+      "exit_code": null,
+      "failure_class": null,
+      "host_detail": "quanthus-p10-forward-news-trial-c2f96fc2.service",
+      "idempotency_key": null,
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "CN02",
+      "note": "常驻 loop",
+      "obligation_id": null,
+      "platform_attempt_generation": null,
+      "platform_run_ref": null,
+      "platform_status": "RUNNING",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-12-02T22:10:00Z",
+      "task_id": "p10.forward_news"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "p10-late-backfill-20261202-r3",
+      "authority": "manual_owner",
+      "business_admission_epoch": 3,
+      "cgroup_path": null,
+      "cleanup_confirmed": false,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": 3151.0,
+      "ended_at": "2026-12-02T14:02:31Z",
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:20Z",
+        "source_id": "manual-leases-20261204T0558"
+      },
+      "exit_code": 1,
+      "failure_class": "platform_exit",
+      "host_detail": "run-sheet scope r3",
+      "idempotency_key": "p10-late-backfill-2026-12-02-f43d4a41-4d78038f",
+      "input_manifest_sha256": "c01369e7f43d4a41000000000000000000000000000000000000000000000000",
+      "locks": [],
+      "node": "CN02",
+      "note": "scope failure；Docker 孤儿清理未确认（候选文档事故证据）",
+      "obligation_id": "p10-late-backfill:2026-12-02",
+      "platform_attempt_generation": null,
+      "platform_run_ref": "p10-late-backfill-20261202-r3.scope",
+      "platform_status": "FAILED",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-12-02T13:10:00Z",
+      "task_id": "p10.late_backfill"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "p10-late-backfill-20261202-r4",
+      "authority": "manual_owner",
+      "business_admission_epoch": 4,
+      "cgroup_path": null,
+      "cleanup_confirmed": true,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": "intent-p10-late-backfill-20261202-r4",
+      "duration_sec": 8892.0,
+      "ended_at": "2026-12-03T03:48:12Z",
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:20Z",
+        "source_id": "manual-leases-20261204T0558"
+      },
+      "exit_code": 0,
+      "failure_class": null,
+      "host_detail": "run-sheet scope r4",
+      "idempotency_key": "p10-late-backfill-2026-12-02-f43d4a41-4d78038f",
+      "input_manifest_sha256": "c01369e7f43d4a41000000000000000000000000000000000000000000000000",
+      "locks": [
+        {
+          "acquired_at": "2026-12-03T01:20:00Z",
+          "holder": "p10-late-backfill-20261202-r4",
+          "lock_id": "p10-late-backfill.chain.lock",
+          "lock_kind": "file",
+          "released_at": "2026-12-03T03:48:30Z",
+          "state": "released"
+        }
+      ],
+      "node": "CN02",
+      "note": "R4 补齐 779 条；scope inactive、container=0、chain.lock released",
+      "obligation_id": "p10-late-backfill:2026-12-02",
+      "platform_attempt_generation": null,
+      "platform_run_ref": "p10-late-backfill-20261202-r4.scope",
+      "platform_status": "SUCCEEDED",
+      "receipts": [
+        {
+          "business_outcome": "COMPLETE_LATE",
+          "input_manifest_sha256": "c01369e7f43d4a41000000000000000000000000000000000000000000000000",
+          "issued_at": "2026-12-03T03:50:00Z",
+          "kind": "business",
+          "note": "r4-final-receipt.json：原始 4446 条 + R4 补齐 779 条",
+          "output_identity": "p10.dwd.late_backfill:2026-12-02",
+          "output_sha256": "1234abcd5678ef901234abcd5678ef901234abcd5678ef901234abcd5678ef90",
+          "receipt_id": "r4-final-receipt",
+          "receipt_sha256": "99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbbaa"
+        }
+      ],
+      "resource_snapshots": [],
+      "started_at": "2026-12-03T01:20:00Z",
+      "task_id": "p10.late_backfill"
+    },
+    {
+      "alerts": [
+        {
+          "alert_id": "alert-p10-recovery-failed-20261203",
+          "rule_id": "platform-exit-nonzero",
+          "sent_at": "2026-12-03T13:42:00Z",
+          "severity": "error",
+          "summary": "cn02-p10-container@recovery.service 退出码 1，业务回执缺失，清理未确认"
+        }
+      ],
+      "attempt_id": "p10-recovery-20261203-2115",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": "/system.slice/system-cn02-p10-container.slice/cn02-p10-container@recovery.service",
+      "cleanup_confirmed": false,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": 1577.0,
+      "ended_at": "2026-12-03T13:41:20Z",
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558"
+      },
+      "exit_code": 1,
+      "failure_class": "platform_exit",
+      "host_detail": "cn02-p10-container@recovery.service",
+      "idempotency_key": "p10-recovery-2026-12-03",
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "CN02",
+      "note": "inventory 快照：最近 service failed；清理未确认",
+      "obligation_id": "p10-recovery:2026-12-03",
+      "platform_attempt_generation": null,
+      "platform_run_ref": "cn02-p10-container@recovery.service:77aa04",
+      "platform_status": "FAILED",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-12-03T13:15:03Z",
+      "task_id": "p10.recovery"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "p11-759-rolling-20261204-0555",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": null,
+      "cleanup_confirmed": true,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": 157.0,
+      "ended_at": "2026-12-03T21:57:38Z",
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:20Z",
+        "source_id": "manual-leases-20261204T0558"
+      },
+      "exit_code": 0,
+      "failure_class": null,
+      "host_detail": "agentdock cron rolling.sh",
+      "idempotency_key": "p11-759-control-2026-12-04-0555",
+      "input_manifest_sha256": null,
+      "locks": [
+        {
+          "acquired_at": "2026-12-03T21:55:01Z",
+          "holder": "rolling.sh:20261204-0555",
+          "lock_id": "p11-759.launcher.lock",
+          "lock_kind": "file",
+          "released_at": "2026-12-03T21:57:40Z",
+          "state": "released"
+        }
+      ],
+      "node": "CN02",
+      "note": "control 推进到 22:00；.launcher.lock 已释放（候选文档 22:23 切换回执）",
+      "obligation_id": "p11-759-control:2026-12-04:05:55",
+      "platform_attempt_generation": null,
+      "platform_run_ref": "rolling.sh:20261204-0555",
+      "platform_status": "SUCCEEDED",
+      "receipts": [
+        {
+          "business_outcome": "COMPLETE_ON_TIME",
+          "input_manifest_sha256": null,
+          "issued_at": "2026-12-03T21:58:00Z",
+          "kind": "business",
+          "note": "rolling 业务回执；control 到 22:00",
+          "output_identity": "p11.759.control:2026-12-04",
+          "output_sha256": "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+          "receipt_id": "rcpt-p11-rolling-20261204-0555",
+          "receipt_sha256": null
+        }
+      ],
+      "resource_snapshots": [],
+      "started_at": "2026-12-03T21:55:01Z",
+      "task_id": "p11.759.rolling"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "p12-acceptance-svc",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": null,
+      "cleanup_confirmed": null,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": null,
+      "ended_at": null,
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558"
+      },
+      "exit_code": null,
+      "failure_class": null,
+      "host_detail": "quanthus-p12-acceptance.service",
+      "idempotency_key": null,
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "CN02",
+      "note": null,
+      "obligation_id": null,
+      "platform_attempt_generation": null,
+      "platform_run_ref": null,
+      "platform_status": "RUNNING",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-12-01T12:00:00Z",
+      "task_id": "p12.acceptance"
+    },
+    {
+      "alerts": [
+        {
+          "alert_id": "alert-p12-input-blocked-20261203",
+          "rule_id": "input-blocked-spin",
+          "sent_at": "2026-12-03T15:03:00Z",
+          "severity": "warning",
+          "summary": "P12 日更 INPUT_BLOCKED 空转：业务输入未就绪，不视为重任务失败"
+        }
+      ],
+      "attempt_id": "p12-daily-20261203-2300",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": null,
+      "cleanup_confirmed": true,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": 162.0,
+      "ended_at": "2026-12-03T15:02:44Z",
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558"
+      },
+      "exit_code": 1,
+      "failure_class": "BLOCKED_INPUT",
+      "host_detail": "quanthus-p12-daily.service",
+      "idempotency_key": "p12-daily-2026-12-03",
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "CN02",
+      "note": "INPUT_BLOCKED 轻量空转：业务输入未就绪，与重任务分开计量",
+      "obligation_id": "p12-daily:2026-12-03",
+      "platform_attempt_generation": null,
+      "platform_run_ref": "quanthus-p12-daily.service:31bd90",
+      "platform_status": "FAILED",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-12-03T15:00:02Z",
+      "task_id": "p12.daily"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "p12-isolated-svc",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": null,
+      "cleanup_confirmed": null,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": null,
+      "ended_at": null,
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558"
+      },
+      "exit_code": null,
+      "failure_class": null,
+      "host_detail": "quanthus-p12-isolated.service",
+      "idempotency_key": null,
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "CN02",
+      "note": null,
+      "obligation_id": null,
+      "platform_attempt_generation": null,
+      "platform_run_ref": null,
+      "platform_status": "RUNNING",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-12-01T12:00:00Z",
+      "task_id": "p12.isolated"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "p6-replay-scope",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": null,
+      "cleanup_confirmed": null,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": null,
+      "ended_at": null,
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558"
+      },
+      "exit_code": null,
+      "failure_class": null,
+      "host_detail": "quanthus-p6-cn02-replay docker scope",
+      "idempotency_key": null,
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "CN02",
+      "note": "经 systemd scope 观察为 active；Docker API 不可读，容器内业务状态 UNVERIFIED",
+      "obligation_id": null,
+      "platform_attempt_generation": null,
+      "platform_run_ref": null,
+      "platform_status": "RUNNING",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-11-30T08:00:00Z",
+      "task_id": "p6.replay"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "rclone-base26-svc",
+      "authority": "systemd_cron",
+      "business_admission_epoch": null,
+      "cgroup_path": null,
+      "cleanup_confirmed": null,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": null,
+      "ended_at": null,
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-03T17:20:34Z",
+        "source_id": "oci-base26-20261204T0558"
+      },
+      "exit_code": null,
+      "failure_class": null,
+      "host_detail": "rclone-base26.service",
+      "idempotency_key": null,
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "OCI-US",
+      "note": null,
+      "obligation_id": null,
+      "platform_attempt_generation": null,
+      "platform_run_ref": null,
+      "platform_status": "RUNNING",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-11-20T00:00:00Z",
+      "task_id": "base26.rclone"
+    },
+    {
+      "alerts": [],
+      "attempt_id": "xianyu-scheduler-scope",
+      "authority": "external_project",
+      "business_admission_epoch": null,
+      "cgroup_path": null,
+      "cleanup_confirmed": null,
+      "closure_match": true,
+      "code_revision": null,
+      "config_revision": null,
+      "dispatch_intent_id": null,
+      "duration_sec": null,
+      "ended_at": null,
+      "evidence": {
+        "collector_status": "ok",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558"
+      },
+      "exit_code": null,
+      "failure_class": null,
+      "host_detail": "xianyu-scheduler docker scope (端口 8091)",
+      "idempotency_key": null,
+      "input_manifest_sha256": null,
+      "locks": [],
+      "node": "CN02",
+      "note": "外部项目，明确排除",
+      "obligation_id": null,
+      "platform_attempt_generation": null,
+      "platform_run_ref": null,
+      "platform_status": "RUNNING",
+      "receipts": [],
+      "resource_snapshots": [],
+      "started_at": "2026-11-15T08:00:00Z",
+      "task_id": "xianyu.scheduler"
+    }
+  ],
+  "conflicts": [
+    {
+      "conflict_id": "window:e13986745d96e26f",
+      "conflict_type": "window_overlap",
+      "detail": "planned windows overlap on CN02",
+      "evidence": [
+        "p11.759.rolling:protected",
+        "lease-p12-smoke-20261204"
+      ],
+      "node": "CN02",
+      "tasks": [
+        "p11.759.rolling",
+        "p12.smoke_drill"
+      ],
+      "window_end": "2026-12-04T00:30:00Z",
+      "window_start": "2026-12-04T00:00:00Z"
+    }
+  ],
+  "freshness": {
+    "sources": [
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/alerts.capture.json",
+        "collector_detail": null,
+        "collector_status": "ok",
+        "freshness": "STALE",
+        "freshness_lag_sec": 80.0,
+        "freshness_policy_id": "default",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "CN02",
+        "observed_at": "2026-12-04T05:58:40Z",
+        "source_id": "alerts-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "alert_inbox"
+      },
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/cn02-crontab.capture.json",
+        "collector_detail": null,
+        "collector_status": "ok",
+        "freshness": "STALE",
+        "freshness_lag_sec": 110.0,
+        "freshness_policy_id": "default",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "CN02",
+        "observed_at": "2026-12-04T05:58:10Z",
+        "source_id": "cn02-crontab-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "crontab"
+      },
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/cn02-systemd.capture.json",
+        "collector_detail": null,
+        "collector_status": "ok",
+        "freshness": "STALE",
+        "freshness_lag_sec": 120.0,
+        "freshness_policy_id": "default",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "CN02",
+        "observed_at": "2026-12-04T05:58:00Z",
+        "source_id": "cn02-systemd-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "systemd_timers"
+      },
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/dispatch-intents.capture.json",
+        "collector_detail": null,
+        "collector_status": "ok",
+        "freshness": "STALE",
+        "freshness_lag_sec": 75.0,
+        "freshness_policy_id": "default",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "CN02",
+        "observed_at": "2026-12-04T05:58:45Z",
+        "source_id": "dispatch-intents-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "dispatch_intent_store"
+      },
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/kernel-pg.capture.json",
+        "collector_detail": "未核实到 ADR 0012 replay/event 的真实生产 Job/Run 实例；PostgreSQL 只读账号未配置",
+        "collector_status": "error",
+        "freshness": "UNVERIFIED",
+        "freshness_lag_sec": 70.0,
+        "freshness_policy_id": "default",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "CN02",
+        "observed_at": "2026-12-04T05:58:50Z",
+        "source_id": "kernel-pg-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "kernel_pg"
+      },
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/locks.capture.json",
+        "collector_detail": null,
+        "collector_status": "ok",
+        "freshness": "STALE",
+        "freshness_lag_sec": 95.0,
+        "freshness_policy_id": "default",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "CN02",
+        "observed_at": "2026-12-04T05:58:25Z",
+        "source_id": "locks-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "manual_lease"
+      },
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/manual-leases.capture.json",
+        "collector_detail": null,
+        "collector_status": "ok",
+        "freshness": "STALE",
+        "freshness_lag_sec": 100.0,
+        "freshness_policy_id": "default",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "CN02",
+        "observed_at": "2026-12-04T05:58:20Z",
+        "source_id": "manual-leases-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "manual_lease"
+      },
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/oci-base26.capture.json",
+        "collector_detail": "直接 SSH 别名本轮不可解析；沿用 Base Owner 回传快照，快照时间即为观测时间",
+        "collector_status": "ok",
+        "freshness": "STALE",
+        "freshness_lag_sec": 45566.0,
+        "freshness_policy_id": "low_frequency",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "OCI-US",
+        "observed_at": "2026-12-03T17:20:34Z",
+        "source_id": "oci-base26-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "manual_lease"
+      },
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/prefect-api.capture.json",
+        "collector_detail": "Prefect 尚未部署，B 类接入未过 M2；本源仅为白名单接线预留",
+        "collector_status": "unavailable",
+        "freshness": "UNVERIFIED",
+        "freshness_lag_sec": 65.0,
+        "freshness_policy_id": "default",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "CN02",
+        "observed_at": "2026-12-04T05:58:55Z",
+        "source_id": "prefect-api-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "prefect_api"
+      },
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/receipts.capture.json",
+        "collector_detail": null,
+        "collector_status": "ok",
+        "freshness": "STALE",
+        "freshness_lag_sec": 90.0,
+        "freshness_policy_id": "default",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "CN02",
+        "observed_at": "2026-12-04T05:58:30Z",
+        "source_id": "receipts-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "receipt_tree"
+      },
+      {
+        "capture_path": "tests/scheduler/fixtures/opsview/demo/resource-probes.capture.json",
+        "collector_detail": null,
+        "collector_status": "ok",
+        "freshness": "STALE",
+        "freshness_lag_sec": 85.0,
+        "freshness_policy_id": "default",
+        "ingested_at": "2026-12-04T06:00:00Z",
+        "node": "CN02",
+        "observed_at": "2026-12-04T05:58:35Z",
+        "source_id": "resource-probes-20261204T0558",
+        "source_revision": "fixture-demo-v1",
+        "source_type": "resource_probe"
+      }
+    ],
+    "worst": "UNVERIFIED"
+  },
+  "generated_at": "2026-12-04T06:00:00Z",
+  "nodes": [
+    {
+      "held_locks": [],
+      "latest_snapshot": {
+        "active_attempt_ids": [
+          "p10-forward-news-loop-c2f96fc2",
+          "p12-isolated-svc",
+          "p12-acceptance-svc"
+        ],
+        "cpu_utilization": 0.42,
+        "disk_free_bytes": 19327352832.0,
+        "io_utilization": 0.18,
+        "mem_available_bytes": 15032385536.0,
+        "mem_total_bytes": 34359738368.0,
+        "observed_at": "2026-12-04T05:58:35Z",
+        "snapshot_id": "cn02-probe-20261204T0558"
+      },
+      "node": "CN02",
+      "task_ids": [
+        "p10.daily",
+        "p10.recovery",
+        "p10.late_backfill",
+        "p10.delivery",
+        "p10.forward_news",
+        "p12.daily",
+        "p12.isolated",
+        "p12.acceptance",
+        "p12.train_runner",
+        "p12.pause_watcher",
+        "p11.759.rolling",
+        "p11.759.seal",
+        "p6.replay",
+        "research.541",
+        "kernel.replay",
+        "xianyu.scheduler",
+        "p12.smoke_drill"
+      ]
+    },
+    {
+      "held_locks": [
+        {
+          "acquired_at": "2026-12-02T20:00:00Z",
+          "holder": "base26-dwd-1d-pack-upload",
+          "lock_id": "BUILD.lock",
+          "task_id": "base26.f4_release_set"
+        }
+      ],
+      "latest_snapshot": {
+        "active_attempt_ids": [
+          "base26-dwd-1d-pack-20261203"
+        ],
+        "cpu_utilization": 0.31,
+        "disk_free_bytes": 41875931136.0,
+        "io_utilization": 0.09,
+        "mem_available_bytes": 23622320128.0,
+        "mem_total_bytes": 34359738368.0,
+        "observed_at": "2026-12-03T17:20:34Z",
+        "snapshot_id": "oci-probe-20261203T1720"
+      },
+      "node": "OCI-US",
+      "task_ids": [
+        "base26.f4_release_set",
+        "base26.ods_archive_seal",
+        "base26.rclone"
+      ]
+    }
+  ],
+  "obligations": [
+    {
+      "attempt_ids": [
+        "p10-daily-20261203-1730"
+      ],
+      "business_admission_epoch": null,
+      "business_date": "2026-12-03",
+      "business_outcome": "COMPLETE_ON_TIME",
+      "completion_deadline_at": "2026-12-03T22:30:00+08:00",
+      "hard_cutoff_at": null,
+      "idempotency_key": "p10-daily-2026-12-03-daily-core",
+      "is_backfill": false,
+      "is_rerun": false,
+      "mismatch_fields": [],
+      "mismatched_receipts": [],
+      "obligation_id": "p10-daily:2026-12-03",
+      "output_identity": "p10.dwd.daily_core:2026-12-03",
+      "platform_status": "SUCCEEDED",
+      "reason_code": null,
+      "receipt": {
+        "business_outcome": "COMPLETE_ON_TIME",
+        "input_manifest_sha256": null,
+        "issued_at": "2026-12-03T10:56:00Z",
+        "kind": "business",
+        "note": "P10 daily 业务 complete（inventory 记录 18:54:42+08 正常终态）",
+        "output_identity": "p10.dwd.daily_core:2026-12-03",
+        "output_sha256": "aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff00112233",
+        "receipt_id": "rcpt-p10-daily-20261203",
+        "receipt_sha256": "ff00ee11dd22cc33bb44aa5599668877aa66554433221100ffeeddccbbaa9988"
+      },
+      "receipt_status": "PRESENT",
+      "schedule_slot": "17:30",
+      "task_id": "p10.daily"
+    },
+    {
+      "attempt_ids": [
+        "p10-recovery-20261203-2115"
+      ],
+      "business_admission_epoch": null,
+      "business_date": "2026-12-03",
+      "business_outcome": "RETRY_WAIT",
+      "completion_deadline_at": "2026-12-03T22:30:00+08:00",
+      "hard_cutoff_at": null,
+      "idempotency_key": "p10-recovery-2026-12-03",
+      "is_backfill": true,
+      "is_rerun": true,
+      "mismatch_fields": [],
+      "mismatched_receipts": [],
+      "obligation_id": "p10-recovery:2026-12-03",
+      "output_identity": "p10.dwd.recovery:2026-12-03",
+      "platform_status": "FAILED",
+      "reason_code": "ATTEMPT_FAILED",
+      "receipt": null,
+      "receipt_status": "MISSING",
+      "schedule_slot": "21:15",
+      "task_id": "p10.recovery"
+    },
+    {
+      "attempt_ids": [
+        "p10-late-backfill-20261202-r3",
+        "p10-late-backfill-20261202-r4"
+      ],
+      "business_admission_epoch": 4,
+      "business_date": "2026-12-02",
+      "business_outcome": "COMPLETE_LATE",
+      "completion_deadline_at": "2026-12-03T22:30:00+08:00",
+      "hard_cutoff_at": null,
+      "idempotency_key": "p10-late-backfill-2026-12-02-f43d4a41-4d78038f",
+      "is_backfill": true,
+      "is_rerun": true,
+      "mismatch_fields": [],
+      "mismatched_receipts": [],
+      "obligation_id": "p10-late-backfill:2026-12-02",
+      "output_identity": "p10.dwd.late_backfill:2026-12-02",
+      "platform_status": "SUCCEEDED",
+      "reason_code": null,
+      "receipt": {
+        "business_outcome": "COMPLETE_LATE",
+        "input_manifest_sha256": "c01369e7f43d4a41000000000000000000000000000000000000000000000000",
+        "issued_at": "2026-12-03T03:50:00Z",
+        "kind": "business",
+        "note": "r4-final-receipt.json：原始 4446 条 + R4 补齐 779 条",
+        "output_identity": "p10.dwd.late_backfill:2026-12-02",
+        "output_sha256": "1234abcd5678ef901234abcd5678ef901234abcd5678ef901234abcd5678ef90",
+        "receipt_id": "r4-final-receipt",
+        "receipt_sha256": "99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbbaa"
+      },
+      "receipt_status": "PRESENT",
+      "schedule_slot": null,
+      "task_id": "p10.late_backfill"
+    },
+    {
+      "attempt_ids": [],
+      "business_admission_epoch": null,
+      "business_date": "2026-12-03",
+      "business_outcome": "PENDING",
+      "completion_deadline_at": null,
+      "hard_cutoff_at": null,
+      "idempotency_key": "p10-delivery-2026-12-03",
+      "is_backfill": false,
+      "is_rerun": false,
+      "mismatch_fields": [],
+      "mismatched_receipts": [],
+      "obligation_id": "p10-delivery:2026-12-03",
+      "output_identity": "p10.delivery:2026-12-03",
+      "platform_status": "NONE",
+      "reason_code": null,
+      "receipt": null,
+      "receipt_status": "PENDING",
+      "schedule_slot": null,
+      "task_id": "p10.delivery"
+    },
+    {
+      "attempt_ids": [
+        "p12-daily-20261203-2300"
+      ],
+      "business_admission_epoch": null,
+      "business_date": "2026-12-03",
+      "business_outcome": "RETRY_WAIT",
+      "completion_deadline_at": "2026-12-03T23:30:00+08:00",
+      "hard_cutoff_at": null,
+      "idempotency_key": "p12-daily-2026-12-03",
+      "is_backfill": false,
+      "is_rerun": false,
+      "mismatch_fields": [],
+      "mismatched_receipts": [],
+      "obligation_id": "p12-daily:2026-12-03",
+      "output_identity": "p12.daily_product:2026-12-03",
+      "platform_status": "FAILED",
+      "reason_code": "ATTEMPT_FAILED",
+      "receipt": null,
+      "receipt_status": "MISSING",
+      "schedule_slot": "20:00",
+      "task_id": "p12.daily"
+    },
+    {
+      "attempt_ids": [
+        "p11-759-rolling-20261204-0555"
+      ],
+      "business_admission_epoch": null,
+      "business_date": "2026-12-04",
+      "business_outcome": "COMPLETE_ON_TIME",
+      "completion_deadline_at": "2026-12-04T08:00:00+08:00",
+      "hard_cutoff_at": null,
+      "idempotency_key": "p11-759-control-2026-12-04-0555",
+      "is_backfill": false,
+      "is_rerun": false,
+      "mismatch_fields": [],
+      "mismatched_receipts": [],
+      "obligation_id": "p11-759-control:2026-12-04:05:55",
+      "output_identity": "p11.759.control:2026-12-04",
+      "platform_status": "SUCCEEDED",
+      "reason_code": null,
+      "receipt": {
+        "business_outcome": "COMPLETE_ON_TIME",
+        "input_manifest_sha256": null,
+        "issued_at": "2026-12-03T21:58:00Z",
+        "kind": "business",
+        "note": "rolling 业务回执；control 到 22:00",
+        "output_identity": "p11.759.control:2026-12-04",
+        "output_sha256": "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabca",
+        "receipt_id": "rcpt-p11-rolling-20261204-0555",
+        "receipt_sha256": null
+      },
+      "receipt_status": "PRESENT",
+      "schedule_slot": "05:55",
+      "task_id": "p11.759.rolling"
+    },
+    {
+      "attempt_ids": [],
+      "business_admission_epoch": null,
+      "business_date": "2026-12-04",
+      "business_outcome": "PENDING",
+      "completion_deadline_at": null,
+      "hard_cutoff_at": null,
+      "idempotency_key": "p11-759-seal-2026-12-04",
+      "is_backfill": false,
+      "is_rerun": false,
+      "mismatch_fields": [],
+      "mismatched_receipts": [],
+      "obligation_id": "p11-759-seal:2026-12-04",
+      "output_identity": "p11.759.sealed:2026-12-04",
+      "platform_status": "NONE",
+      "reason_code": null,
+      "receipt": null,
+      "receipt_status": "PENDING",
+      "schedule_slot": "09:29",
+      "task_id": "p11.759.seal"
+    }
+  ],
+  "projection_digest": "fc2af17ae53bb6ae783d6a26cc28a62dd538c9a29117f1f82871cb4991b21947",
+  "projection_label": "演示投影（fixture，非实时采集）",
+  "projection_mode": "fixture",
+  "registry_revision": "2026-12-04.v1",
+  "schedule": {
+    "cron_entries": [
+      {
+        "command": "/srv/agentdock/quanthus-ops/p11-759-daily-eval/production/bin/rolling.sh",
+        "cron_id": "CN02:cron:1",
+        "node": "CN02",
+        "schedule": "*/5 8-23 * * *",
+        "user": "agentdock"
+      },
+      {
+        "command": "/srv/agentdock/quanthus-ops/p11-759-daily-eval/production/bin/rolling.sh",
+        "cron_id": "CN02:cron:2",
+        "node": "CN02",
+        "schedule": "*/5 0-9 * * *",
+        "user": "agentdock"
+      },
+      {
+        "command": "/srv/agentdock/quanthus-ops/p11-759-daily-eval/production/bin/seal.sh",
+        "cron_id": "CN02:cron:3",
+        "node": "CN02",
+        "schedule": "29 9 * * *",
+        "user": "agentdock"
+      },
+      {
+        "command": "/srv/agentdock/bin/agentdock-maintenance-loop",
+        "cron_id": "CN02:cron:4",
+        "node": "CN02",
+        "schedule": "* * * * *",
+        "user": "agentdock"
+      }
+    ],
+    "timers": [
+      {
+        "calendar_expr": "*-*-* 17:30:00",
+        "last_fire_at": "2026-12-03T09:30:00Z",
+        "next_fire_at": "2026-12-04T09:30:00Z",
+        "node": "CN02",
+        "service_unit": "cn02-p10-container@daily.service",
+        "state": "active",
+        "timer_id": "CN02:cn02-p10-daily.timer",
+        "unit": "cn02-p10-daily.timer"
+      },
+      {
+        "calendar_expr": "*-*-* 21:15:00",
+        "last_fire_at": "2026-12-03T13:15:00Z",
+        "next_fire_at": "2026-12-04T13:15:00Z",
+        "node": "CN02",
+        "service_unit": "cn02-p10-container@recovery.service",
+        "state": "active",
+        "timer_id": "CN02:cn02-p10-recovery.timer",
+        "unit": "cn02-p10-recovery.timer"
+      },
+      {
+        "calendar_expr": "*-*-* 23:00:00",
+        "last_fire_at": "2026-12-03T15:00:00Z",
+        "next_fire_at": "2026-12-04T15:00:00Z",
+        "node": "CN02",
+        "service_unit": "cn02-p10-delivery.service",
+        "state": "active",
+        "timer_id": "CN02:cn02-p10-delivery.timer",
+        "unit": "cn02-p10-delivery.timer"
+      },
+      {
+        "calendar_expr": "*-*-* 20,21,22,23:00:00",
+        "last_fire_at": "2026-12-03T15:00:00Z",
+        "next_fire_at": "2026-12-04T12:00:00Z",
+        "node": "CN02",
+        "service_unit": "quanthus-p12-daily.service",
+        "state": "active",
+        "timer_id": "CN02:quanthus-p12-daily.timer",
+        "unit": "quanthus-p12-daily.timer"
+      }
+    ],
+    "windows": [
+      {
+        "end": "2026-12-03T22:30:00+08:00",
+        "kind": "protected",
+        "node": "CN02",
+        "note": "CN02 晚间保护窗（既有业务合同）",
+        "origin": "registry",
+        "start": "2026-12-03T17:30:00+08:00",
+        "task_id": "p10.daily"
+      },
+      {
+        "end": "2026-12-03T18:30:00+08:00",
+        "kind": "scheduled",
+        "node": "CN02",
+        "note": "cn02-p10-daily.timer 17:30 触发槽位",
+        "origin": "registry",
+        "start": "2026-12-03T17:30:00+08:00",
+        "task_id": "p10.daily"
+      },
+      {
+        "end": "2026-12-03T22:30:00+08:00",
+        "kind": "scheduled",
+        "node": "CN02",
+        "note": "cn02-p10-recovery.timer 21:15 触发槽位",
+        "origin": "registry",
+        "start": "2026-12-03T21:15:00+08:00",
+        "task_id": "p10.recovery"
+      },
+      {
+        "end": "2026-12-03T23:30:00+08:00",
+        "kind": "scheduled",
+        "node": "CN02",
+        "note": "20:00/21:00/22:00/22:35/22:45/23:00 六个时点",
+        "origin": "registry",
+        "start": "2026-12-03T20:00:00+08:00",
+        "task_id": "p12.daily"
+      },
+      {
+        "end": "2026-12-04T09:30:00+08:00",
+        "kind": "protected",
+        "node": "CN02",
+        "note": "CN02 早间保护窗（既有业务合同）",
+        "origin": "registry",
+        "start": "2026-12-04T05:30:00+08:00",
+        "task_id": "p11.759.rolling"
+      },
+      {
+        "end": "2026-12-04T12:00:00+08:00",
+        "kind": "owner_approved",
+        "node": "OCI-US",
+        "note": "候选稿登记 dwd-1d 打包上传进程；阶段窗口待 Base Owner 回传",
+        "origin": "registry",
+        "start": "2026-12-03T04:00:00+08:00",
+        "task_id": "base26.f4_release_set"
+      },
+      {
+        "end": "2026-12-04T00:30:00Z",
+        "kind": "lease",
+        "node": "CN02",
+        "origin": "lease",
+        "owner": "P12 Owner",
+        "start": "2026-12-04T00:00:00Z",
+        "task_id": "p12.smoke_drill"
+      },
+      {
+        "end": "2026-12-04T04:00:00Z",
+        "kind": "owner_approved",
+        "node": "OCI-US",
+        "origin": "lease",
+        "owner": "Base 2.6 Owner",
+        "start": "2026-12-02T20:00:00Z",
+        "task_id": "base26.f4_release_set"
+      }
+    ]
+  },
+  "schema_version": "scheduler-ops-projection.v1",
+  "tasks": [
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P10 数据线 Owner（现行席 01a2364f-cd56-71d3-8b47-6c5d343479b0）",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "trigger_source": "cn02-p10-daily.timer",
+        "worker_authority": "cn02-p10-container@daily.service"
+      },
+      "category": "A",
+      "conflict_groups": [
+        "cn02-evening-window"
+      ],
+      "control": [
+        {
+          "action_id": "systemd-trigger",
+          "authority": "systemd_cron",
+          "label": "原生 timer 触发（systemd）",
+          "note": "只读登记；本视图不触发",
+          "prerequisites": [
+            "P10 数据线 Owner 批准",
+            "生产 timer 变更走既有批准边界"
+          ],
+          "surface": "cn02-p10-daily.timer / cn02-p10-container@daily.service",
+          "write_enabled": false
+        }
+      ],
+      "dispatch_intents": [],
+      "display_name": "P10 日采集",
+      "entrypoint": "cn02-p10-daily.timer",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": [
+          {
+            "end": "2026-12-03T22:30:00+08:00",
+            "kind": "protected",
+            "note": "CN02 晚间保护窗（既有业务合同）",
+            "start": "2026-12-03T17:30:00+08:00"
+          },
+          {
+            "end": "2026-12-03T18:30:00+08:00",
+            "kind": "scheduled",
+            "note": "cn02-p10-daily.timer 17:30 触发槽位",
+            "start": "2026-12-03T17:30:00+08:00"
+          }
+        ]
+      },
+      "identity_shape": "business_obligation",
+      "mutex_groups": [
+        "p10-dwd-write"
+      ],
+      "next_fire_at": "2026-12-04T09:30:00Z",
+      "node": "CN02",
+      "note": "A 类硬截止生产，原生触发权不变",
+      "obligation_count": 1,
+      "obligations": [
+        "p10-daily:2026-12-03"
+      ],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-container",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "COMPLETE_ON_TIME",
+      "state_basis": "obligation outcome",
+      "task_id": "p10.daily",
+      "task_kind": "p10.daily",
+      "unverified_fields": [
+        "memory_max_bytes",
+        "cpu_quota_percent",
+        "disk_floor_bytes"
+      ]
+    },
+    {
+      "alert_count": 1,
+      "authority": {
+        "business_receipt_owner": "P10 数据线 Owner（现行席 01a2364f-cd56-71d3-8b47-6c5d343479b0）",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "trigger_source": "cn02-p10-recovery.timer",
+        "worker_authority": "cn02-p10-container@recovery.service"
+      },
+      "category": "B",
+      "conflict_groups": [
+        "cn02-evening-window"
+      ],
+      "control": [
+        {
+          "action_id": "systemd-trigger",
+          "authority": "systemd_cron",
+          "label": "原生 timer 触发（systemd）",
+          "note": "B 类候选：Prefect 接入需过 M2 验收，当前未授权",
+          "prerequisites": [
+            "run sheet 固定 authority",
+            "资源 lease",
+            "输入闭包齐备"
+          ],
+          "surface": "cn02-p10-recovery.timer / cn02-p10-container@recovery.service",
+          "write_enabled": false
+        }
+      ],
+      "dispatch_intents": [],
+      "display_name": "P10 recovery 复采",
+      "entrypoint": "cn02-p10-recovery.timer",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": [
+          {
+            "end": "2026-12-03T22:30:00+08:00",
+            "kind": "scheduled",
+            "note": "cn02-p10-recovery.timer 21:15 触发槽位",
+            "start": "2026-12-03T21:15:00+08:00"
+          }
+        ]
+      },
+      "identity_shape": "business_obligation",
+      "mutex_groups": [
+        "p10-dwd-write"
+      ],
+      "next_fire_at": "2026-12-04T13:15:00Z",
+      "node": "CN02",
+      "note": "B 类恢复；dispatch_intent 先查后建尚未落成",
+      "obligation_count": 1,
+      "obligations": [
+        "p10-recovery:2026-12-03"
+      ],
+      "open_obligations": [
+        "p10-recovery:2026-12-03"
+      ],
+      "recent_failure_count": 1,
+      "resource_class": "cn02-container",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "RETRY_WAIT",
+      "state_basis": "obligation outcome",
+      "task_id": "p10.recovery",
+      "task_kind": "p10.recovery",
+      "unverified_fields": [
+        "memory_max_bytes",
+        "cpu_quota_percent",
+        "input_closure"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P10 数据线 Owner（现行席 01a2364f-cd56-71d3-8b47-6c5d343479b0）",
+        "execution_authority": "manual_owner",
+        "queue_authority": "manual_owner",
+        "trigger_source": "P10 Owner run sheet",
+        "worker_authority": "run-sheet scope"
+      },
+      "category": "B",
+      "conflict_groups": [
+        "cn02-evening-window"
+      ],
+      "control": [
+        {
+          "action_id": "owner-run-sheet",
+          "authority": "manual_owner",
+          "label": "Owner run sheet 手工入口",
+          "note": "B 类；当前 scope failure 与 Docker 孤儿属于事故证据",
+          "prerequisites": [
+            "P10 Owner 签发 run sheet",
+            "输入闭包固定",
+            "资源日历快照"
+          ],
+          "surface": "一次性 scope + 独立 lease",
+          "write_enabled": false
+        }
+      ],
+      "dispatch_intents": [
+        {
+          "intent_id": "intent-p10-late-backfill-20261202-r4",
+          "platform_run_ref": "p10-late-backfill-20261202-r4.scope",
+          "state": "RECONCILED"
+        }
+      ],
+      "display_name": "P10 late_backfill 迟到补数",
+      "entrypoint": "run-sheet manual scope",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "business_obligation",
+      "mutex_groups": [
+        "p10-dwd-write"
+      ],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "候选文档固定实例；本次不签新 lease",
+      "obligation_count": 1,
+      "obligations": [
+        "p10-late-backfill:2026-12-02"
+      ],
+      "open_obligations": [],
+      "recent_failure_count": 1,
+      "resource_class": "cn02-container",
+      "resource_contract": {
+        "cpu_quota_percent": 200.0,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": 4294967296.0
+      },
+      "state": "COMPLETE_LATE",
+      "state_basis": "obligation outcome",
+      "task_id": "p10.late_backfill",
+      "task_kind": "p10.late_backfill",
+      "unverified_fields": [
+        "disk_floor_bytes"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P10 数据线 Owner（现行席 01a2364f-cd56-71d3-8b47-6c5d343479b0）",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "trigger_source": "cn02-p10-delivery.timer",
+        "worker_authority": "cn02-p10-delivery.service"
+      },
+      "category": "A",
+      "conflict_groups": [],
+      "control": [],
+      "dispatch_intents": [],
+      "display_name": "P10 delivery/backups",
+      "entrypoint": "cn02-p10-delivery.timer",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "business_obligation",
+      "mutex_groups": [],
+      "next_fire_at": "2026-12-04T15:00:00Z",
+      "node": "CN02",
+      "note": "独立 delivery 入口，业务状态待回执",
+      "obligation_count": 1,
+      "obligations": [
+        "p10-delivery:2026-12-03"
+      ],
+      "open_obligations": [
+        "p10-delivery:2026-12-03"
+      ],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-service",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "PENDING",
+      "state_basis": "obligation outcome",
+      "task_id": "p10.delivery",
+      "task_kind": "p10.delivery",
+      "unverified_fields": [
+        "container_lifecycle",
+        "resource_quota"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P10 数据线 Owner（现行席 01a2364f-cd56-71d3-8b47-6c5d343479b0）",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "trigger_source": "systemd service 保活",
+        "worker_authority": "quanthus-p10-forward-news-trial-c2f96fc2.service"
+      },
+      "category": "C",
+      "conflict_groups": [],
+      "control": [],
+      "dispatch_intents": [],
+      "display_name": "P10 forward news 常驻采集",
+      "entrypoint": "quanthus-p10-forward-news-trial-c2f96fc2.service",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "service_continuity",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "C 类常驻：只登记心跳、窗口包和异常，不接管触发",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-service",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "RUNNING",
+      "state_basis": "active attempt observed",
+      "task_id": "p10.forward_news",
+      "task_kind": "p10.forward_news",
+      "unverified_fields": [
+        "cgroup_quota",
+        "memory_max_bytes"
+      ]
+    },
+    {
+      "alert_count": 1,
+      "authority": {
+        "business_receipt_owner": "P12 Owner",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "trigger_source": "quanthus-p12-daily.timer",
+        "worker_authority": "quanthus-p12-daily.service"
+      },
+      "category": "A",
+      "conflict_groups": [
+        "cn02-evening-window"
+      ],
+      "control": [
+        {
+          "action_id": "systemd-trigger",
+          "authority": "systemd_cron",
+          "label": "原生 timer 触发（systemd）",
+          "note": "只读登记",
+          "prerequisites": [
+            "P12 Owner 批准",
+            "业务准入和 cutoff 由业务 Owner 确认"
+          ],
+          "surface": "quanthus-p12-daily.timer",
+          "write_enabled": false
+        }
+      ],
+      "dispatch_intents": [],
+      "display_name": "P12 日更",
+      "entrypoint": "quanthus-p12-daily.timer",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": [
+          {
+            "end": "2026-12-03T23:30:00+08:00",
+            "kind": "scheduled",
+            "note": "20:00/21:00/22:00/22:35/22:45/23:00 六个时点",
+            "start": "2026-12-03T20:00:00+08:00"
+          }
+        ]
+      },
+      "identity_shape": "business_obligation",
+      "mutex_groups": [
+        "p12-product-write"
+      ],
+      "next_fire_at": "2026-12-04T12:00:00Z",
+      "node": "CN02",
+      "note": "A 类硬截止生产",
+      "obligation_count": 1,
+      "obligations": [
+        "p12-daily:2026-12-03"
+      ],
+      "open_obligations": [
+        "p12-daily:2026-12-03"
+      ],
+      "recent_failure_count": 1,
+      "resource_class": "cn02-service",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "RETRY_WAIT",
+      "state_basis": "obligation outcome",
+      "task_id": "p12.daily",
+      "task_kind": "p12.daily",
+      "unverified_fields": [
+        "memory_max_bytes",
+        "cpu_quota_percent"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P12 Owner",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "trigger_source": "systemd service 保活",
+        "worker_authority": "quanthus-p12-isolated.service"
+      },
+      "category": "C",
+      "conflict_groups": [],
+      "control": [],
+      "dispatch_intents": [],
+      "display_name": "P12 isolated 常驻服务",
+      "entrypoint": "quanthus-p12-isolated.service",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "service_continuity",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "C 类常驻服务，保留原生生命周期",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-service",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "RUNNING",
+      "state_basis": "active attempt observed",
+      "task_id": "p12.isolated",
+      "task_kind": "p12.isolated",
+      "unverified_fields": [
+        "cgroup_quota"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P12 Owner",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "trigger_source": "systemd service 保活",
+        "worker_authority": "quanthus-p12-acceptance.service"
+      },
+      "category": "C",
+      "conflict_groups": [],
+      "control": [],
+      "dispatch_intents": [],
+      "display_name": "P12 acceptance 常驻服务",
+      "entrypoint": "quanthus-p12-acceptance.service",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "service_continuity",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "C 类常驻服务",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-service",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "RUNNING",
+      "state_basis": "active attempt observed",
+      "task_id": "p12.acceptance",
+      "task_kind": "p12.acceptance",
+      "unverified_fields": [
+        "cgroup_quota"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P12 Owner",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "trigger_source": "systemd scope 保活",
+        "worker_authority": "fp-train-runner.scope"
+      },
+      "category": "C",
+      "conflict_groups": [],
+      "control": [],
+      "dispatch_intents": [],
+      "display_name": "P12 train runner",
+      "entrypoint": "fp-train-runner.scope",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "service_continuity",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "C/D 边界，约 10 MB RSS；停止需 P12 事实确认",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-scope",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "RUNNING",
+      "state_basis": "active attempt observed",
+      "task_id": "p12.train_runner",
+      "task_kind": "p12.train_runner",
+      "unverified_fields": [
+        "quota"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P12 Owner",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "trigger_source": "systemd scope 保活",
+        "worker_authority": "fp-pause-watcher.scope"
+      },
+      "category": "C",
+      "conflict_groups": [],
+      "control": [],
+      "dispatch_intents": [],
+      "display_name": "P12 pause watcher 守护",
+      "entrypoint": "fp-pause-watcher.scope",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "service_continuity",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "轻量守护约 12 MB RSS，不纳入重任务预算",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-scope",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "RUNNING",
+      "state_basis": "active attempt observed",
+      "task_id": "p12.pause_watcher",
+      "task_kind": "p12.pause_watcher",
+      "unverified_fields": [
+        "quota"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P11 Owner",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "cron",
+        "trigger_source": "agentdock crontab */5",
+        "worker_authority": "agentdock rolling entrypoint"
+      },
+      "category": "A",
+      "conflict_groups": [
+        "cn02-morning-window"
+      ],
+      "control": [
+        {
+          "action_id": "cron-trigger",
+          "authority": "systemd_cron",
+          "label": "agentdock cron 原生触发",
+          "note": "只读登记",
+          "prerequisites": [
+            "P11 Owner 生产批准",
+            "候选版本验收"
+          ],
+          "surface": "agentdock crontab",
+          "write_enabled": false
+        }
+      ],
+      "dispatch_intents": [],
+      "display_name": "P11 #759 rolling 产出",
+      "entrypoint": "agentdock crontab (*/5 08:00-09:59 次日 control 边界)",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": [
+          {
+            "end": "2026-12-04T09:30:00+08:00",
+            "kind": "protected",
+            "note": "CN02 早间保护窗（既有业务合同）",
+            "start": "2026-12-04T05:30:00+08:00"
+          }
+        ]
+      },
+      "identity_shape": "business_obligation",
+      "mutex_groups": [
+        "p11-759-launcher"
+      ],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "A/C 混合；封存回执登记到 A 槽位",
+      "obligation_count": 1,
+      "obligations": [
+        "p11-759-control:2026-12-04:05:55"
+      ],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-cron",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "COMPLETE_ON_TIME",
+      "state_basis": "obligation outcome",
+      "task_id": "p11.759.rolling",
+      "task_kind": "p11.759.rolling",
+      "unverified_fields": [
+        "process_state",
+        "resource_quota"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P11 Owner",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "cron",
+        "trigger_source": "agentdock crontab 09:29",
+        "worker_authority": "agentdock seal entrypoint"
+      },
+      "category": "A",
+      "conflict_groups": [
+        "cn02-morning-window"
+      ],
+      "control": [
+        {
+          "action_id": "cron-trigger",
+          "authority": "systemd_cron",
+          "label": "agentdock cron 原生触发",
+          "note": "只读登记",
+          "prerequisites": [
+            "P11 Owner 批准"
+          ],
+          "surface": "agentdock crontab",
+          "write_enabled": false
+        }
+      ],
+      "dispatch_intents": [],
+      "display_name": "P11 #759 seal 封存",
+      "entrypoint": "agentdock crontab (29 9 * * *)",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "business_obligation",
+      "mutex_groups": [
+        "p11-759-launcher"
+      ],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "A 类硬截止",
+      "obligation_count": 1,
+      "obligations": [
+        "p11-759-seal:2026-12-04"
+      ],
+      "open_obligations": [
+        "p11-759-seal:2026-12-04"
+      ],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-cron",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "PENDING",
+      "state_basis": "obligation outcome",
+      "task_id": "p11.759.seal",
+      "task_kind": "p11.759.seal",
+      "unverified_fields": [
+        "resource_quota"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P6 Owner",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "docker scope",
+        "trigger_source": "既有容器运行面",
+        "worker_authority": "cn02-p6-replay-1"
+      },
+      "category": "G",
+      "conflict_groups": [],
+      "control": [],
+      "dispatch_intents": [],
+      "display_name": "P6 replay 背景项",
+      "entrypoint": "quanthus-p6-cn02-replay (docker scope)",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "service_continuity",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "G/C 背景项：不能被误停、不当作 P12 或 Prefect 任务；Docker API 对当前 SSH 用户不可读",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-container",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "RUNNING",
+      "state_basis": "active attempt observed",
+      "task_id": "p6.replay",
+      "task_kind": "p6.replay",
+      "unverified_fields": [
+        "docker_quota",
+        "business_state"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P11 研究 Owner",
+        "execution_authority": "manual_owner",
+        "queue_authority": "manual_owner",
+        "trigger_source": "研究 Owner 批准",
+        "worker_authority": "待输入闭包齐备后定"
+      },
+      "category": "F",
+      "conflict_groups": [],
+      "control": [],
+      "dispatch_intents": [],
+      "display_name": "#541 研究/预计算",
+      "entrypoint": "Owner 手工入口（未启用）",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "attempt_only",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "BLOCKED_INPUT：八件同版输入缺失，不占用执行资源",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "none",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "UNVERIFIED",
+      "state_basis": "no attempt facts captured",
+      "task_id": "research.541",
+      "task_kind": "research.541",
+      "unverified_fields": [
+        "input_closure"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "Platform Kernel 业务 Owner",
+        "execution_authority": "platform_kernel_pg",
+        "queue_authority": "PostgreSQL Job/Run",
+        "trigger_source": "Platform Kernel admission",
+        "worker_authority": "Replay Worker（claim generation）"
+      },
+      "category": "G",
+      "conflict_groups": [],
+      "control": [
+        {
+          "action_id": "kernel-admission",
+          "authority": "platform_kernel_pg",
+          "label": "Platform Kernel admission 入口",
+          "note": "Prefect 排除；未经 ADR 版本化迁移不得转交",
+          "prerequisites": [
+            "ADR 0012 合同",
+            "业务 Owner 批准"
+          ],
+          "surface": "PostgreSQL Job/Run",
+          "write_enabled": false
+        }
+      ],
+      "dispatch_intents": [],
+      "display_name": "Platform Kernel replay Job（ADR 0012）",
+      "entrypoint": "PostgreSQL jobs 表",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "attempt_only",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "未核实到 ADR 0012 真实生产 Job/Run 实例；CN02 P6 replay 不自动归入 ADR 0012",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "kernel-pg",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "UNVERIFIED",
+      "state_basis": "no attempt facts captured",
+      "task_id": "kernel.replay",
+      "task_kind": "kernel.replay",
+      "unverified_fields": [
+        "production_instances"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "Base 2.6 Owner",
+        "execution_authority": "oci_manual",
+        "queue_authority": "oci_manual",
+        "trigger_source": "Base Owner 批准的手工入口",
+        "worker_authority": "OCI-US 本地阶段运行面（BUILD.lock 单写）"
+      },
+      "category": "E",
+      "conflict_groups": [],
+      "control": [
+        {
+          "action_id": "base-owner-start",
+          "authority": "oci_manual",
+          "label": "Base Owner 手工发射",
+          "note": "外层只读登记，不自动启动、停止或重试",
+          "prerequisites": [
+            "Base Owner START receipt",
+            "BUILD.lock 单写",
+            "16 GiB free-floor"
+          ],
+          "surface": "OCI-US 本地阶段运行面",
+          "write_enabled": false
+        }
+      ],
+      "dispatch_intents": [],
+      "display_name": "Base 2.6 F4/release-set 构建",
+      "entrypoint": "Owner 批准的 SSH/session 手工入口",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": [
+          {
+            "end": "2026-12-04T12:00:00+08:00",
+            "kind": "owner_approved",
+            "note": "候选稿登记 dwd-1d 打包上传进程；阶段窗口待 Base Owner 回传",
+            "start": "2026-12-03T04:00:00+08:00"
+          }
+        ]
+      },
+      "identity_shape": "window_only",
+      "mutex_groups": [
+        "base26-build-lock"
+      ],
+      "next_fire_at": null,
+      "node": "OCI-US",
+      "note": "E 类低频登记；OCI-US 直接 SSH 别名本轮不可解析",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "oci-build",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": 17179869184.0,
+        "memory_max_bytes": null
+      },
+      "state": "RUNNING",
+      "state_basis": "active attempt observed",
+      "task_id": "base26.f4_release_set",
+      "task_kind": "base26.f4_release_set",
+      "unverified_fields": [
+        "build_lock_state",
+        "waterline",
+        "stage_receipts"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "Base 2.6 Owner",
+        "execution_authority": "oci_manual",
+        "queue_authority": "oci_manual",
+        "trigger_source": "Base Owner 批准的阶段入口",
+        "worker_authority": "OCI-US 本地阶段运行面"
+      },
+      "category": "E",
+      "conflict_groups": [],
+      "control": [
+        {
+          "action_id": "base-owner-start",
+          "authority": "oci_manual",
+          "label": "Base Owner 阶段发射",
+          "note": "GDrive archive/final seal BLOCKED/HOLD（候选快照）",
+          "prerequisites": [
+            "GDrive 外部依赖恢复",
+            "阶段 END receipt",
+            "Owner seal"
+          ],
+          "surface": "OCI-US 本地阶段运行面",
+          "write_enabled": false
+        }
+      ],
+      "dispatch_intents": [],
+      "display_name": "Base 2.6 ODS archive/audit/seal",
+      "entrypoint": "F4 → release-set → archive → audit/seal 阶段入口",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "window_only",
+      "mutex_groups": [
+        "base26-build-lock"
+      ],
+      "next_fire_at": null,
+      "node": "OCI-US",
+      "note": "E 类；archive/final seal 继续 BLOCKED/HOLD",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "oci-build",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": 17179869184.0,
+        "memory_max_bytes": null
+      },
+      "state": "UNVERIFIED",
+      "state_basis": "no attempt facts captured",
+      "task_id": "base26.ods_archive_seal",
+      "task_kind": "base26.ods_archive_seal",
+      "unverified_fields": [
+        "gdrive_dependency",
+        "stage_receipts"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "Base/节点基础服务 Owner",
+        "execution_authority": "systemd_cron",
+        "queue_authority": "systemd",
+        "trigger_source": "systemd service 保活",
+        "worker_authority": "rclone-base26.service"
+      },
+      "category": "G",
+      "conflict_groups": [],
+      "control": [],
+      "dispatch_intents": [],
+      "display_name": "Base 2.6 rclone 同步服务",
+      "entrypoint": "rclone-base26.service",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "service_continuity",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "OCI-US",
+      "note": "G 类基础服务，不当作构建调度器",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "oci-service",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "RUNNING",
+      "state_basis": "active attempt observed",
+      "task_id": "base26.rclone",
+      "task_kind": "base26.rclone",
+      "unverified_fields": [
+        "network_waterline"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "Xianyu 项目 Owner",
+        "execution_authority": "external_project",
+        "queue_authority": "external_project",
+        "trigger_source": "外部项目自管",
+        "worker_authority": "xianyu-scheduler docker scope"
+      },
+      "category": "G",
+      "conflict_groups": [],
+      "control": [],
+      "dispatch_intents": [],
+      "display_name": "xianyu scheduler（外部项目）",
+      "entrypoint": "xianyu-scheduler (docker scope, 端口 8091)",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "service_continuity",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "G 类明确排除：不接管、不停用",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-container",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "RUNNING",
+      "state_basis": "active attempt observed",
+      "task_id": "xianyu.scheduler",
+      "task_kind": "xianyu.scheduler",
+      "unverified_fields": [
+        "docker_quota"
+      ]
+    },
+    {
+      "alert_count": 0,
+      "authority": {
+        "business_receipt_owner": "P12 Owner",
+        "execution_authority": "manual_owner",
+        "queue_authority": "manual_owner",
+        "trigger_source": "P12 Owner 指令",
+        "worker_authority": "独立 scope + 单次 go-clock"
+      },
+      "category": "D",
+      "conflict_groups": [],
+      "control": [
+        {
+          "action_id": "owner-go-clock",
+          "authority": "manual_owner",
+          "label": "Owner go-clock 手工发射",
+          "note": "D 类永不进入生产队列或 Prefect",
+          "prerequisites": [
+            "P12 Owner 指令",
+            "go-clock 事实登记",
+            "清场时间登记"
+          ],
+          "surface": "独立 scope/独立 root",
+          "write_enabled": false
+        }
+      ],
+      "dispatch_intents": [],
+      "display_name": "P12 smoke 钻测",
+      "entrypoint": "Owner 手工 go-clock（独立 root）",
+      "expectations": {
+        "timezone": "Asia/Shanghai",
+        "windows": []
+      },
+      "identity_shape": "attempt_only",
+      "mutex_groups": [],
+      "next_fire_at": null,
+      "node": "CN02",
+      "note": "D 类钻测；fixture 演示其 lease 与早间保护窗重叠的冲突判定",
+      "obligation_count": 0,
+      "obligations": [],
+      "open_obligations": [],
+      "recent_failure_count": 0,
+      "resource_class": "cn02-scope",
+      "resource_contract": {
+        "cpu_quota_percent": null,
+        "disk_floor_bytes": null,
+        "memory_max_bytes": null
+      },
+      "state": "UNVERIFIED",
+      "state_basis": "no attempt facts captured",
+      "task_id": "p12.smoke_drill",
+      "task_kind": "p12.smoke_drill",
+      "unverified_fields": [
+        "resource_quota"
+      ]
+    }
+  ],
+  "unlinked": []
+}

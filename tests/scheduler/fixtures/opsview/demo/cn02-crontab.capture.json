@@ -1,0 +1,46 @@
+{
+  "schema_version": "scheduler-ops-capture.v1",
+  "source": {
+    "source_id": "cn02-crontab-20261204T0558",
+    "source_type": "crontab",
+    "node": "CN02",
+    "authority": "systemd_cron",
+    "collector_status": "ok",
+    "observed_at": "2026-12-04T05:58:10Z",
+    "source_revision": "fixture-demo-v1"
+  },
+  "facts": [
+    {
+      "fact_type": "cron_entry",
+      "cron_id": "CN02:cron:1",
+      "node": "CN02",
+      "schedule": "*/5 8-23 * * *",
+      "command": "/srv/agentdock/quanthus-ops/p11-759-daily-eval/production/bin/rolling.sh",
+      "user": "agentdock"
+    },
+    {
+      "fact_type": "cron_entry",
+      "cron_id": "CN02:cron:2",
+      "node": "CN02",
+      "schedule": "*/5 0-9 * * *",
+      "command": "/srv/agentdock/quanthus-ops/p11-759-daily-eval/production/bin/rolling.sh",
+      "user": "agentdock"
+    },
+    {
+      "fact_type": "cron_entry",
+      "cron_id": "CN02:cron:3",
+      "node": "CN02",
+      "schedule": "29 9 * * *",
+      "command": "/srv/agentdock/quanthus-ops/p11-759-daily-eval/production/bin/seal.sh",
+      "user": "agentdock"
+    },
+    {
+      "fact_type": "cron_entry",
+      "cron_id": "CN02:cron:4",
+      "node": "CN02",
+      "schedule": "* * * * *",
+      "command": "/srv/agentdock/bin/agentdock-maintenance-loop",
+      "user": "agentdock"
+    }
+  ]
+}

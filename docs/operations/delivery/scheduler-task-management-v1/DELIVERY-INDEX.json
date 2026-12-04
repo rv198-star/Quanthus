@@ -1,0 +1,252 @@
+{
+  "schema_version": "scheduler-ops-delivery-index.v1",
+  "revision": "R2",
+  "revision_note": "任务性质分类中文名称化（字母仅为内部稳定标识）；含误启动只读探测的如实登记",
+  "issue": 786,
+  "title": "调度任务管理第一版：全局可见性、统一任务投影与受控操作入口",
+  "delivered_at": "2026-12-04T08:05:00Z",
+  "revised_at": "2026-12-04T08:45:00Z",
+  "deliverer": "独立实现席（本 worktree）",
+  "branch": "codex/issue-786-scheduler-task-management-v1",
+  "head_commit": "0764bd87b8089149475ba18982da076d826645f1",
+  "tree": "dce882ede84b152d3cb606cbb57ad1736a137f25",
+  "base": {
+    "commit": "21f12d2bf9e9aea2b59fe7fb423b282375194879",
+    "note": "codex/scheduler-core-20261203 顶点 + Owner 候选文档修订（88a91c5c 原样采纳）"
+  },
+  "report": "docs/operations/delivery/scheduler-task-management-v1/DELIVERY-REPORT.md",
+  "interfaces": [
+    "GET /ops/v1/tasks",
+    "GET /ops/v1/obligations",
+    "GET /ops/v1/attempts/{attempt_id}",
+    "GET /ops/v1/resources-and-locks",
+    "GET /ops/v1/projection",
+    "GET /ops/v1/sources"
+  ],
+  "page_entries": {
+    "served": "web/opsview/index.html via read-only server (loopback only)",
+    "standalone": "docs/operations/prototypes/quanthus-scheduler-opsview-demo-standalone.html"
+  },
+  "projection_schemas": {
+    "registry": "scheduler-ops-registry.v1",
+    "capture": "scheduler-ops-capture.v1",
+    "projection": "scheduler-ops-projection.v1"
+  },
+  "acceptance_gates": {
+    "G1": "write methods rejected on all routes; no trigger routes; loopback-only; control seam display-only",
+    "G2": "prefect forbidden for A/C/D/E/F/G; conflicting kind bindings fail-closed; authority-mismatched attempts cannot close obligations",
+    "G3": "stable-identity lineage with dual epochs; receipt PENDING/PRESENT/MISSING/INVALID observation",
+    "G4": "per-source freshness policy; collector failure forces UNVERIFIED",
+    "G5": "five chinese views with chinese task-nature names; three independent conflict classes; evidence drawer"
+  },
+  "boundary": {
+    "nodes_contacted": "R1 交付期间未连接；R2 修订期间未连接。两指令之间曾应人类 Owner 口头要求做过一次性只读探测，已按调度 Owner 指令即刻停止，详见报告 R2 节",
+    "production_modified": false,
+    "core_py_changed": false,
+    "deployment": "none (implementation seat stops here; owner audits and decides)"
+  },
+  "files": [
+    {
+      "path": "config/scheduler-ops/task-registry.v1.json",
+      "sha256": "cadb73c42089883a09b9f900f3a28e20cd89b711e66da12dbaabe7a3dc8539d5",
+      "bytes": 32447
+    },
+    {
+      "path": "docs/operations/prototypes/quanthus-scheduler-control-plane.html",
+      "sha256": "c58bf4cc1383e1b148c9ae6720a719ea14a04f4d3ce0db64d92df9f6e1c0bd55",
+      "bytes": 89640
+    },
+    {
+      "path": "docs/operations/prototypes/quanthus-scheduler-opsview-demo-standalone.html",
+      "sha256": "fa26745e51552cff60dbbe03b8892c79711a2402b50cd1a2cc3946b79985d1f8",
+      "bytes": 165166
+    },
+    {
+      "path": "docs/operations/quanthus-scheduler-control-plane.md",
+      "sha256": "d8b6f175eaf3b13242a4058c19221b61907ec229a987537e20b8d44a2fedaa3a",
+      "bytes": 18540
+    },
+    {
+      "path": "docs/operations/quanthus-scheduler-inventory-20261203.md",
+      "sha256": "1521263ba4374eb3cc038a27f8c8d86b11b8fe5c3f9bdfdf756bdbfe6fdd58ec",
+      "bytes": 11475
+    },
+    {
+      "path": "docs/operations/quanthus-scheduler-migration-plan-20261203.md",
+      "sha256": "841f304a551e254517289316a639033ee105c8571986e5632b01f1d0b25857b5",
+      "bytes": 19982
+    },
+    {
+      "path": "docs/operations/quanthus-scheduler-opsview-v1-implementation.md",
+      "sha256": "fa0238e52abd88f114ba95e230f7a3cdd46727844c477989425e37e2512331c4",
+      "bytes": 8030
+    },
+    {
+      "path": "docs/operations/quanthus-scheduler-task-management-candidate-20261203.md",
+      "sha256": "1b69597d7bc6aa860d3d8fc5ac417d4fb18ce5f60515a65654777b784f10a8f8",
+      "bytes": 37362
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "197a43fe580ffec7b8444222ec3335adf28a80388113a1b025737629f07ee382",
+      "bytes": 3119
+    },
+    {
+      "path": "scripts/build_opsview_standalone.py",
+      "sha256": "1875b1d3d836bf8a02712788794262daca3c72a355628dcaa6209a3bf4270ded",
+      "bytes": 2142
+    },
+    {
+      "path": "src/quanthus/scheduler/opsview/__init__.py",
+      "sha256": "f0e90a35f5460aaf5f1ec7b4ff2e5bcf7b1b7f4f43b903e03adee9858fb3c2f1",
+      "bytes": 64
+    },
+    {
+      "path": "src/quanthus/scheduler/opsview/__main__.py",
+      "sha256": "a8218c75c7bf855a5d6fc414c92b84a036f59ca297dba0ded0952db5ae32e7e5",
+      "bytes": 105
+    },
+    {
+      "path": "src/quanthus/scheduler/opsview/adapters.py",
+      "sha256": "c8aefb15648d0b54552be7d49f8e7375dff9f57ff33f5b27737648350306a9ad",
+      "bytes": 25718
+    },
+    {
+      "path": "src/quanthus/scheduler/opsview/assemble.py",
+      "sha256": "cd1b4c643f8bca905476c6b07667a86da55a085840e4c26943e8fa6e78ab2d6f",
+      "bytes": 44725
+    },
+    {
+      "path": "src/quanthus/scheduler/opsview/capture.py",
+      "sha256": "4c045131b322da81ab481e057c480636e64e8382ffd2a5d72f9ef9d127161fc3",
+      "bytes": 21133
+    },
+    {
+      "path": "src/quanthus/scheduler/opsview/cli.py",
+      "sha256": "bd99d502ef02ee78ed455abd3366b15c180a67cf4ba96e5b24773ebbcbeb1dbf",
+      "bytes": 5724
+    },
+    {
+      "path": "src/quanthus/scheduler/opsview/registry.py",
+      "sha256": "dcd624467eb8bac684fc8300ec667dda6c21c3a930f5b0016c0e145811f72381",
+      "bytes": 16714
+    },
+    {
+      "path": "src/quanthus/scheduler/opsview/server.py",
+      "sha256": "5dca8346d0d173c5ce220d92730c7a40c65dd37c2f570009cb17f91f41f69893",
+      "bytes": 9273
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo-projection.fixture.json",
+      "sha256": "f14c2a5476d558253aa9da626eac778ed269eb9aebfb30604be779eb0cafa0b2",
+      "bytes": 75182
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/alerts.capture.json",
+      "sha256": "2c924f53bfc7891b237d1a24243316bae239b5968b24e3fc8edbcf7253dd9c4d",
+      "bytes": 1648
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/cn02-crontab.capture.json",
+      "sha256": "4d53be97fa9bca878412a6f84dde0f069bc4e5a812f27bac3a3397bb440e561c",
+      "bytes": 1311
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/cn02-systemd.capture.json",
+      "sha256": "f5a4862e0fa949e2bfbae1058fb9ea7ac83a4cda95817265b4a3d5600c37883a",
+      "bytes": 7038
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/dispatch-intents.capture.json",
+      "sha256": "1ff678af674de1f11a5223b9807b8b39f8ecf14495910930d2aca3c120d2e7fc",
+      "bytes": 811
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/kernel-pg.capture.json",
+      "sha256": "9de8a55f648f6a62802bfb84d2fd706ae31979e8cd2254057a798c50f7b0ddd6",
+      "bytes": 465
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/locks.capture.json",
+      "sha256": "4a57814ab99a67d597a28fa476bd3bdda46bf25a4360a81614ea3c00e185a6d8",
+      "bytes": 1457
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/manual-leases.capture.json",
+      "sha256": "501f5b74ee4c6921834eadd9e2680192d65c6c848f8144ee92821334d84098af",
+      "bytes": 3206
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/oci-base26.capture.json",
+      "sha256": "bed4fdaaaaf6af58a05b4c74cc76301ae4e6a5731e1866ba1a11d9a89a9219a6",
+      "bytes": 1875
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/prefect-api.capture.json",
+      "sha256": "cead4e83f6a9ed7a8c4ad6d28a2ab91ec42f222f6511a340823a3b18c6d07ba5",
+      "bytes": 443
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/receipts.capture.json",
+      "sha256": "6d47b36aca166fb469bdf8807aeebfb168b0b23f49bcebe2aca34f8b98482c97",
+      "bytes": 2509
+    },
+    {
+      "path": "tests/scheduler/fixtures/opsview/demo/resource-probes.capture.json",
+      "sha256": "da08563e0d1cd1fd5dbaeb4af2a58235f6d32b8265ec6893451d2e94315b7eda",
+      "bytes": 1529
+    },
+    {
+      "path": "tests/scheduler/opsview-web/logic.test.mjs",
+      "sha256": "1a49c9c1a5a5738cb5ff23a3337645da5df214327f54cb8ed563682a518ad5e3",
+      "bytes": 6792
+    },
+    {
+      "path": "tests/scheduler/test_opsview_adapters.py",
+      "sha256": "07b14326c26d3c23c18539c65b17b42dcd163eee896a5aabb36d64a831088212",
+      "bytes": 8169
+    },
+    {
+      "path": "tests/scheduler/test_opsview_api.py",
+      "sha256": "48ab9585799e6fec7a61b6da602ff59bc3734014d5fb0c42a673cd39708db5dc",
+      "bytes": 9117
+    },
+    {
+      "path": "tests/scheduler/test_opsview_assemble.py",
+      "sha256": "e451eff9a73ca5622c8ed147979cc194f7f3b8f672f942750f4dcffaaed3f71f",
+      "bytes": 20282
+    },
+    {
+      "path": "tests/scheduler/test_opsview_schema.py",
+      "sha256": "e87345f6e96c7c12eceea835adcb95b6ec829f8419c7a843c67393c76b0032e2",
+      "bytes": 9947
+    },
+    {
+      "path": "web/opsview/index.html",
+      "sha256": "75a5a34cea42cb5ccea33e542bbde172b380bccb7fa22ae0cc9009769ec6fee6",
+      "bytes": 4469
+    },
+    {
+      "path": "web/opsview/opsview-logic.js",
+      "sha256": "795424d038266b898b19940ae63997ea6fc6c3be0a867afbf35a3074ace96ba2",
+      "bytes": 15204
+    },
+    {
+      "path": "web/opsview/opsview.css",
+      "sha256": "96d20eafede7899e752c5eef776b4a240df9ee7445fcb215c4f294c19d249170",
+      "bytes": 24185
+    },
+    {
+      "path": "web/opsview/opsview.js",
+      "sha256": "084e3e5f0e849896ba74999289b6741fa8c0bdd1d8e297a443b3d926b76522b7",
+      "bytes": 34567
+    },
+    {
+      "path": "web/opsview/package.json",
+      "sha256": "6d43457f5c0332e412c7373c9103d084b7364125b37acd5572f46ce7e61e9efe",
+      "bytes": 44
+    }
+  ],
+  "r1_commit": "e03659888c668e42b6e4f81c355fe1f7ffcabed0",
+  "index_contract": "non-self-referential: files[] covers only deliverable content files; artifacts under docs/operations/delivery/ (including this index and the report) are never indexed, so the index hash is stable and independently reproducible."
+}

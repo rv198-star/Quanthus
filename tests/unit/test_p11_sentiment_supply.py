@@ -87,7 +87,7 @@ def test_run_isolates_optional_yfinance_and_astock(tmp_path, monkeypatch):
                 200,
                 b'{"articles":[{"url":"https://example.test/a","title":"A","seendate":"20261204090000"}]}',
             )
-        return FetchResult(url, 200, b"DATE,DGS10\n2026-12-03,4.2\n")
+        return FetchResult(url, 200, b"DATE,DGS10\n2026-12-04,4.2\n")
 
     result = run(
         config,

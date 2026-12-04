@@ -17,6 +17,7 @@ import json
 import re
 import urllib.parse
 import urllib.request
+import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -140,12 +141,17 @@ def parse_fred(
     if result.status_code != 200:
         return []
     try:
-        rows = csv.DictReader(io.StringIO(result.body.decode("utf-8")))
-    except UnicodeDecodeError:
+        body = result.body
+        if body.startswith(b"PK"):
+            with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                csv_name = next(name for name in archive.namelist() if name.endswith(".csv"))
+                body = archive.read(csv_name)
+        rows = csv.DictReader(io.StringIO(body.decode("utf-8")))
+    except (UnicodeDecodeError, KeyError, StopIteration, zipfile.BadZipFile):
         return []
     records = []
     for row in rows:
-        date = row.get("DATE")
+        date = row.get("DATE") or row.get("observation_date")
         if not date:
             continue
         for series, value in row.items():

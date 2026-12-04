@@ -136,7 +136,12 @@ def parse_gdelt(
 
 
 def parse_fred(
-    result: FetchResult, *, received_at: str, knowledge_cutoff: str
+    result: FetchResult,
+    *,
+    received_at: str,
+    knowledge_cutoff: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> list[dict[str, Any]]:
     if result.status_code != 200:
         return []
@@ -153,6 +158,10 @@ def parse_fred(
     for row in rows:
         date = row.get("DATE") or row.get("observation_date")
         if not date:
+            continue
+        if start_date and date < start_date:
+            continue
+        if end_date and date > end_date:
             continue
         for series, value in row.items():
             if series == "DATE" or value in (None, "") or value == ".":
@@ -330,7 +339,13 @@ def run(
         parsed = (
             parse_gdelt(fetch_result, received_at=received_at, knowledge_cutoff=until, query=url)
             if kind == "gdelt"
-            else parse_fred(fetch_result, received_at=received_at, knowledge_cutoff=until)
+            else parse_fred(
+                fetch_result,
+                received_at=received_at,
+                knowledge_cutoff=until,
+                start_date=f"{since[:4]}-{since[4:6]}-{since[6:8]}",
+                end_date=f"{until[:4]}-{until[4:6]}-{until[6:8]}",
+            )
         )
         records.extend(parsed)
         source_status.append(

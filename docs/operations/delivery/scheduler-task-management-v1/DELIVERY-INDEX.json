@@ -8,8 +8,8 @@
   "revised_at": "2026-12-04T08:45:00Z",
   "deliverer": "独立实现席（本 worktree）",
   "branch": "codex/issue-786-scheduler-task-management-v1",
-  "head_commit": "4593c56889131cfd9d06f65b8e344506d2edabed",
-  "tree": "71e5507f44eaebbc771299f6fbfac685eb022e0a",
+  "head_commit": "0764bd87b8089149475ba18982da076d826645f1",
+  "tree": "dce882ede84b152d3cb606cbb57ad1736a137f25",
   "base": {
     "commit": "21f12d2bf9e9aea2b59fe7fb423b282375194879",
     "note": "codex/scheduler-core-20261203 顶点 + Owner 候选文档修订（88a91c5c 原样采纳）"
@@ -50,16 +50,6 @@
       "path": "config/scheduler-ops/task-registry.v1.json",
       "sha256": "cadb73c42089883a09b9f900f3a28e20cd89b711e66da12dbaabe7a3dc8539d5",
       "bytes": 32447
-    },
-    {
-      "path": "docs/operations/delivery/scheduler-task-management-v1/DELIVERY-INDEX.json",
-      "sha256": "0492f34fe127ca255d0b60e8c5ea587929fe6f0f5d1ca5b47a644d9b3a2c494a",
-      "bytes": 10156
-    },
-    {
-      "path": "docs/operations/delivery/scheduler-task-management-v1/DELIVERY-REPORT.md",
-      "sha256": "5224ac89095855e3488773ebb55f9f0f4beae77e295cec21349b103fb3dcc6e6",
-      "bytes": 13058
     },
     {
       "path": "docs/operations/prototypes/quanthus-scheduler-control-plane.html",
@@ -257,5 +247,6 @@
       "bytes": 44
     }
   ],
-  "r1_commit": "e03659888c668e42b6e4f81c355fe1f7ffcabed0"
+  "r1_commit": "e03659888c668e42b6e4f81c355fe1f7ffcabed0",
+  "index_contract": "non-self-referential: files[] covers only deliverable content files; artifacts under docs/operations/delivery/ (including this index and the report) are never indexed, so the index hash is stable and independently reproducible."
 }

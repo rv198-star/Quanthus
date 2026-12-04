@@ -7,12 +7,14 @@
 | 项 | 值 |
 | --- | --- |
 | 分支 | `codex/issue-786-scheduler-task-management-v1` |
-| HEAD commit | `4593c56889131cfd9d06f65b8e344506d2edabed`（R2 中文性质标签修订；R1 实现为 `e0365988`） |
-| tree | `71e5507f44eaebbc771299f6fbfac685eb022e0a`（R2） |
+| HEAD commit | `0764bd87b8089149475ba18982da076d826645f1`（交付封存；R2 实现 `4593c568`，R1 实现 `e0365988`） |
+| tree | `dce882ede84b152d3cb606cbb57ad1736a137f25`（HEAD `0764bd87`） |
 | 实现基线 | `21f12d2b`（codex/scheduler-core-20261203 顶点）+ Owner 候选文档修订（commit `88a91c5c` 原样采纳） |
 | 交付索引 | `docs/operations/delivery/scheduler-task-management-v1/DELIVERY-INDEX.json` |
+| 索引 SHA256 | `7fdea3f391098cdde3d18d997d8e9eee8ca2715717f75079e762b406b56b1a46` |
+| 索引契约 | 非自引用：files[] 只收录 40 个内容交付文件；交付目录自身（索引与报告）永不入索引，校验可独立复算。审计方式：检出 `0764bd87` 后逐文件 sha256 对照索引；封存 commit 只携带索引与报告，可从 git log 读回 |
 
-变更文件 40 个（相对 `21f12d2b`）：opsview 包 8 个模块、registry 配置 1 个、
+变更内容文件 40 个（相对 `21f12d2b`，不含交付目录自身）：opsview 包 8 个模块、registry 配置 1 个、
 web 页面 5 个、测试 5 个 Python + 1 个 node + 12 个 fixture 文件、独立页面构建脚本 1 个、
 实现文档 2 个、原型/候选文档采纳 5 个、pyproject 注册 1 行。
 

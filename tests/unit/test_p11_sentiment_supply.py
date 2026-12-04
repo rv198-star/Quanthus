@@ -57,6 +57,7 @@ def test_parsers_keep_source_clocks_and_hashes():
         end_date="2026-12-03",
     )
     assert fred_new_header[0]["as_of"] == "2026-12-03"
+    assert {row["series"] for row in fred_new_header} == {"DGS10"}
 
     filtered = parse_fred(
         FetchResult(
@@ -87,7 +88,8 @@ def test_run_isolates_optional_yfinance_and_astock(tmp_path, monkeypatch):
                 200,
                 b'{"articles":[{"url":"https://example.test/a","title":"A","seendate":"20261204090000"}]}',
             )
-        return FetchResult(url, 200, b"DATE,DGS10\n2026-12-04,4.2\n")
+        series = url.split("id=")[1].split("&", 1)[0]
+        return FetchResult(url, 200, f"DATE,{series}\n2026-12-04,4.2\n".encode())
 
     result = run(
         config,
@@ -100,5 +102,5 @@ def test_run_isolates_optional_yfinance_and_astock(tmp_path, monkeypatch):
     assert result["status"] == "SHADOW_RUN_COMPLETE"
     assert result["production_mutation"] is False
     rows = (tmp_path / "out" / "RECORDS.jsonl").read_text().splitlines()
-    assert len(rows) == 3
+    assert len(rows) == 5
     assert {json.loads(row)["source"] for row in rows} == {"astock", "fred", "gdelt-doc"}

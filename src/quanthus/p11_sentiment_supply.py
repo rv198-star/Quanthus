@@ -15,6 +15,7 @@ import importlib
 import io
 import json
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -64,6 +65,11 @@ def http_fetch(url: str, timeout: float = 20.0, max_bytes: int = 1_048_576) -> F
                 body,
                 response.headers.get_content_type(),
             )
+    except urllib.error.HTTPError as exc:
+        body = exc.read(max_bytes + 1)
+        if len(body) > max_bytes:
+            body = b""
+        return FetchResult(url, int(exc.code), body, error=f"HTTPError:{exc}")
     except Exception as exc:  # network errors are source-local failures
         return FetchResult(url, 0, b"", error=f"{type(exc).__name__}:{exc}")
 
@@ -164,7 +170,7 @@ def parse_fred(
         if end_date and date > end_date:
             continue
         for series, value in row.items():
-            if series == "DATE" or value in (None, "") or value == ".":
+            if series in {"DATE", "observation_date"} or value in (None, "") or value == ".":
                 continue
             records.append(
                 _record(
@@ -304,14 +310,15 @@ def build_urls(config: dict[str, Any], *, since: str, until: str) -> list[tuple[
             }
         )
         urls.append(("gdelt", f"{config['gdelt']['endpoint']}?{params}"))
-    params = urllib.parse.urlencode(
-        {
-            "id": ",".join(config["fred"]["series"]),
-            "cosd": f"{since[:4]}-{since[4:6]}-{since[6:8]}",
-            "coed": f"{until[:4]}-{until[4:6]}-{until[6:8]}",
-        }
-    )
-    urls.append(("fred", f"{config['fred']['endpoint']}?{params}"))
+    for series in config["fred"]["series"]:
+        params = urllib.parse.urlencode(
+            {
+                "id": series,
+                "cosd": f"{since[:4]}-{since[4:6]}-{since[6:8]}",
+                "coed": f"{until[:4]}-{until[4:6]}-{until[6:8]}",
+            }
+        )
+        urls.append(("fred", f"{config['fred']['endpoint']}?{params}"))
     return urls
 
 

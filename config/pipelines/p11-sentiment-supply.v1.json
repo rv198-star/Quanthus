@@ -4,7 +4,7 @@
     "endpoint": "https://api.gdeltproject.org/api/v2/doc/doc",
     "max_records": 50,
     "queries": [
-      "(quantum OR post-quantum OR cryptography OR encryption)",
+      "(quantum OR "post-quantum" OR cryptography OR encryption)",
       "(artificial intelligence OR AI OR technology)"
     ]
   },

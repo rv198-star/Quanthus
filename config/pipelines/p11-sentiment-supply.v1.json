@@ -20,7 +20,7 @@
     "feeds": [
       {
         "name": "marketwatch-rss",
-        "url": "https://www.marketwatch.com/rss/topstories"
+        "url": "https://feeds.marketwatch.com/marketwatch/topstories/"
       }
     ]
   },

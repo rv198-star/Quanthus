@@ -7,8 +7,8 @@
 | 项 | 值 |
 | --- | --- |
 | 分支 | `codex/issue-786-scheduler-task-management-v1` |
-| HEAD commit | `e03659888c668e42b6e4f81c355fe1f7ffcabed0` |
-| tree | `775042ae276e368549f9ccc3820734a184cd6024` |
+| HEAD commit | `4593c56889131cfd9d06f65b8e344506d2edabed`（R2 中文性质标签修订；R1 实现为 `e0365988`） |
+| tree | `71e5507f44eaebbc771299f6fbfac685eb022e0a`（R2） |
 | 实现基线 | `21f12d2b`（codex/scheduler-core-20261203 顶点）+ Owner 候选文档修订（commit `88a91c5c` 原样采纳） |
 | 交付索引 | `docs/operations/delivery/scheduler-task-management-v1/DELIVERY-INDEX.json` |
 
@@ -91,7 +91,7 @@ receipt/resource/lock/alert`。关联只靠稳定身份：obligation_id 或幂�
 | G2 单一权威 | Prefect × 6 禁类参数化拒绝；同 kind 冲突绑定拒绝；authority 不匹配 attempt 不能闭合义务（金样）；Prefect 未登记 run 标 prefect_unregistered |
 | G3 三层血缘 | 完整闭包匹配 → COMPLETE_ON_TIME/PRESENT；宽限内 AWAITING_RECEIPT、逾期 RECEIPT_MISSING；manifest/output 摘要不一致 → INVALID+RECONCILIATION_REQUIRED；孤儿证据 UNLINKED 不误拼；R3/R4 同义务两次尝试只计一行；双代际分列 |
 | G4 新鲜度 | FRESH/STALE/UNVERIFIED 时间门 + error/unavailable 强制 UNVERIFIED（近距离也不例外）+ stale 至少 STALE；低频策略独立；`/ops/v1/sources` 暴露 kernel-pg/prefect-api 为 UNVERIFIED |
-| G5 全局排障 | 五视图中文渲染端到端走查（本次以 in-app 浏览器实测：任务表 20 行、时间轴 15 条、失败 2 项、补数 2 项、冲突 1 项，控制台 0 错误）；三类冲突各自由独立事实计算；低负载重叠不误报 |
+| G5 全局排障 | 五视图中文渲染端到端走查（本次以 in-app 浏览器实测：任务表 20 行、时间轴 15 条、失败 2 项、补数 2 项、冲突 1 项，控制台 0 错误）；任务性质一律中文名称，字母仅为内部稳定标识；三类冲突各自由独立事实计算；低负载重叠不误报 |
 
 ## 测试命令与结果
 
@@ -102,7 +102,7 @@ receipt/resource/lock/alert`。关联只靠稳定身份：obligation_id 或幂�
 | `PYTHONPATH=src python3 -m pytest tests/scheduler -q`（.venv py3.10） | 108 passed（含既有 test_core.py 32 项回归） |
 | `ruff check src/quanthus/scheduler/opsview/ tests/scheduler/test_opsview_*.py scripts/build_opsview_standalone.py` | All checks passed |
 | `mypy src/quanthus/scheduler/opsview/` | no issues found in 8 source files |
-| `node --test tests/scheduler/opsview-web/logic.test.mjs` | pass 9 / fail 0 |
+| `node --test tests/scheduler/opsview-web/logic.test.mjs` | pass 10 / fail 0 |
 | `python3 -m compileall src/quanthus/scheduler/opsview tests/scheduler` | ok |
 | `scripts/maintenance_checks.py --base <base> --head <head> --run` | selected=[] 本任务路径无适用规则（observing） |
 | `scripts/exploration_governance.py check` | EXPLORATION_RECORDS_CHECKED |
@@ -143,6 +143,30 @@ receipt/resource/lock/alert`。关联只靠稳定身份：obligation_id 或幂�
 5. 水位红线目前只接 disk_floor（registry 登记值）；mem/CPU/IO 阈值待 Owner 确认合同后接入，
    避免用 fixture 演示值冒充生产阈值。
 6. 页面 auto-refresh 30 秒仅对 API 模式生效；独立离线页不自动刷新（内嵌数据固定）。
+
+## R2 修订记录（2026-12-04，验收回复后）
+
+1. 任务性质分类在页面与文档中全部改用中文名称：每日正式生产 / 失败补全与迟到补数 /
+   常驻守护服务 / 人工验收与钻测 / 低频构建登记 / 研究预计算 / 节点辅助与外部项目。
+   字母（A–G）仅保留为 registry 与 API 内部的稳定标识，不作为展示文本。
+   覆盖位置：分类筛选按钮、任务行徽标、证据链抽屉副标题、图例与实现文档。
+2. 新增页面契约测试 `user-facing sources contain no letter-prefixed category labels`：
+   扫描三个页面源文件，断言无字母前缀分类文本，且七个分类标签均不以字母开头；
+   node 测试 9 → 10 个，全部通过。
+3. 离线独立页已用新标签重建（sha 见索引）。
+
+### 误启动只读探测的说明（如实登记）
+
+12-04 交付后、R2 修订指令到达前，用户（人类 Owner 席位）口头要求摸底当前任务活跃情况，
+实现席据此对 CN02/OCI-US 做了一次性只读 SSH 查询（systemctl/crontab/free/df/ls/回执文件读取），
+未写、未停、未启动任何东西。调度 Owner 随后明确指令停止，探测立即终止，未再发起任何连接，
+未组装实时 capture，预览服务保持指向交付版 fixture 未变。
+
+探测产物仅存于本机 `/tmp/opsview-live/`（探针脚本与文本输出，未入交付、未入 git、未上传）。
+影响面：仅为对生产节点的若干次只读命令执行，未改变任何节点状态；fixtures 与交付物
+未受探测数据污染（演示投影未用探测数据重建）。探测观察到的状态变化（Base 2.6 R3 构建收口、
+recovery 转 exit 0、fp-train-runner inactive 等）未写入任何交付文件，仅在本报告中作为
+事件背景登记，不作为视图数据。
 
 ## 交付物 SHA256
 

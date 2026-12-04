@@ -1,12 +1,15 @@
 {
   "schema_version": "scheduler-ops-delivery-index.v1",
+  "revision": "R2",
+  "revision_note": "任务性质分类中文名称化（字母仅为内部稳定标识）；含误启动只读探测的如实登记",
   "issue": 786,
   "title": "调度任务管理第一版：全局可见性、统一任务投影与受控操作入口",
   "delivered_at": "2026-12-04T08:05:00Z",
+  "revised_at": "2026-12-04T08:45:00Z",
   "deliverer": "独立实现席（本 worktree）",
   "branch": "codex/issue-786-scheduler-task-management-v1",
-  "head_commit": "e03659888c668e42b6e4f81c355fe1f7ffcabed0",
-  "tree": "775042ae276e368549f9ccc3820734a184cd6024",
+  "head_commit": "4593c56889131cfd9d06f65b8e344506d2edabed",
+  "tree": "71e5507f44eaebbc771299f6fbfac685eb022e0a",
   "base": {
     "commit": "21f12d2bf9e9aea2b59fe7fb423b282375194879",
     "note": "codex/scheduler-core-20261203 顶点 + Owner 候选文档修订（88a91c5c 原样采纳）"
@@ -34,10 +37,10 @@
     "G2": "prefect forbidden for A/C/D/E/F/G; conflicting kind bindings fail-closed; authority-mismatched attempts cannot close obligations",
     "G3": "stable-identity lineage with dual epochs; receipt PENDING/PRESENT/MISSING/INVALID observation",
     "G4": "per-source freshness policy; collector failure forces UNVERIFIED",
-    "G5": "five chinese views + KPI; three independent conflict classes; evidence drawer"
+    "G5": "five chinese views with chinese task-nature names; three independent conflict classes; evidence drawer"
   },
   "boundary": {
-    "nodes_contacted": false,
+    "nodes_contacted": "R1 交付期间未连接；R2 修订期间未连接。两指令之间曾应人类 Owner 口头要求做过一次性只读探测，已按调度 Owner 指令即刻停止，详见报告 R2 节",
     "production_modified": false,
     "core_py_changed": false,
     "deployment": "none (implementation seat stops here; owner audits and decides)"
@@ -49,9 +52,14 @@
       "bytes": 32447
     },
     {
+      "path": "docs/operations/delivery/scheduler-task-management-v1/DELIVERY-INDEX.json",
+      "sha256": "0492f34fe127ca255d0b60e8c5ea587929fe6f0f5d1ca5b47a644d9b3a2c494a",
+      "bytes": 10156
+    },
+    {
       "path": "docs/operations/delivery/scheduler-task-management-v1/DELIVERY-REPORT.md",
-      "sha256": "b2631832153446eb6309ff0a141ff4f1ccf5fe44e06357bbcf0cedf983045b38",
-      "bytes": 11070
+      "sha256": "5224ac89095855e3488773ebb55f9f0f4beae77e295cec21349b103fb3dcc6e6",
+      "bytes": 13058
     },
     {
       "path": "docs/operations/prototypes/quanthus-scheduler-control-plane.html",
@@ -60,8 +68,8 @@
     },
     {
       "path": "docs/operations/prototypes/quanthus-scheduler-opsview-demo-standalone.html",
-      "sha256": "ff4bdd4a23886deae2cb42300b4e7e26931c359fb4fdf3b6c207d3f0d98f7bf7",
-      "bytes": 164993
+      "sha256": "fa26745e51552cff60dbbe03b8892c79711a2402b50cd1a2cc3946b79985d1f8",
+      "bytes": 165166
     },
     {
       "path": "docs/operations/quanthus-scheduler-control-plane.md",
@@ -80,8 +88,8 @@
     },
     {
       "path": "docs/operations/quanthus-scheduler-opsview-v1-implementation.md",
-      "sha256": "5cc3b31b73022c3ab8c0d39299da5bcc03ab00e76a7dd6e5081c83c6d7392a9d",
-      "bytes": 7727
+      "sha256": "fa0238e52abd88f114ba95e230f7a3cdd46727844c477989425e37e2512331c4",
+      "bytes": 8030
     },
     {
       "path": "docs/operations/quanthus-scheduler-task-management-candidate-20261203.md",
@@ -200,8 +208,8 @@
     },
     {
       "path": "tests/scheduler/opsview-web/logic.test.mjs",
-      "sha256": "2f524ea9e82a31a85cb689f398891cce9585a8226dcb7770102ec377d1b89af5",
-      "bytes": 5180
+      "sha256": "1a49c9c1a5a5738cb5ff23a3337645da5df214327f54cb8ed563682a518ad5e3",
+      "bytes": 6792
     },
     {
       "path": "tests/scheduler/test_opsview_adapters.py",
@@ -230,8 +238,8 @@
     },
     {
       "path": "web/opsview/opsview-logic.js",
-      "sha256": "62091ed417adc1533d05ba8569e8db6162d949e6a9b61c829e7a15d0aa36242e",
-      "bytes": 15031
+      "sha256": "795424d038266b898b19940ae63997ea6fc6c3be0a867afbf35a3074ace96ba2",
+      "bytes": 15204
     },
     {
       "path": "web/opsview/opsview.css",
@@ -248,5 +256,6 @@
       "sha256": "6d43457f5c0332e412c7373c9103d084b7364125b37acd5572f46ce7e61e9efe",
       "bytes": 44
     }
-  ]
+  ],
+  "r1_commit": "e03659888c668e42b6e4f81c355fe1f7ffcabed0"
 }

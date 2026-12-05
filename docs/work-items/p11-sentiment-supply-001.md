@@ -92,6 +92,13 @@ Pulse 的可用定义是：一次运行能够输出结构稳定、来源可追�
 - 本次 Finnhub、Alpha Vantage 连通性测试在隔离沙盒环境下进行，只读、间隔 8 秒以上，未写入任何生产路径。CN02 第一阶段完整隔离影子回放已于 2026-12-05 完成验收（r5）：Finnhub news?category=general 100 条、quote（SPY）1 条，Alpha Vantage CURRENCY_EXCHANGE_RATE/FX_DAILY/WTI 三接口均 200；结果根 /srv/agentdock/quanthus-ops/p10-sentiment-supply-owner/daily-eval/diagnostic/p11-vendor-shadow-finnhub-alpha-20261205-r5，RESULT.json SHA256 ecb5cc7830d35e1a135312556805ba8db363d846dd486fa7d26cbcf8ac7c5818；凭证已写入受管 vendor-keys.json 并推送 Gitea（commit 9bbce36af6f8f4d0a0111e8b826084ecbed87497）。上一轮 401 系 Finnhub key 少传末尾字符所致，已作废并留存失败证据。
 - 本次调整不合并进 astock，不修改生产 `forward_news_capture`、timer、CURRENT、正式去重或邮件入口。
 
+### 2026-12-06 coverage-first CN02 delivery
+
+- Pulse fixed revision `3fa63dc6b0cead70ce0280ffad89d2ac63b79840` adds local Finnhub `(start,end]` admission, rolling-snapshot deduplication, and page status evidence. Focused Pulse tests pass 10/10. The change is isolated to the Pulse package and does not modify P10 news capture or #759 production paths.
+- Coverage package `/srv/quanthus/work/pulse-coverage-20261205-r2-3fa63dc6/RESULT-COVERAGE.json` SHA256 `21ef1308ede9ff14059753433843e9cf9169dff7e00cfc70c46ad0923eaa8b21` binds the 2026-12-05 00:00–2026-12-06 00:00 BJT P10 window. It contains 25 complete owner returns, 835 unique Sina rows and 89 Pulse rows. The Pulse fetch completed after the P10 end clock, so the package is marked `late_replay`; the event matrix is a named candidate set for P11 semantic review rather than an article-count coverage claim.
+- Market package `/srv/quanthus/work/pulse-market-contract-20261206-r1/MARKET-CONTRACT-RESULT.json` SHA256 `2bfd5384415ea3505c39a2f5d1bb88d80077a5a158712fbca0bc343e8e16b21f` records direct CN02 probes with proxies cleared. EIA RWTC returned one WTI Cushing spot row for 2026-12-01, FRED DCOILWTICO returned the same spot date, EIA RCLC1 returned zero rows in 2026-12-01..05, and Massive's documented contract/aggregate endpoints returned 401 without a key. `CL.FUT` remains `UNAVAILABLE` with an undisclosed proxy identity, and WTI spot is not substituted for it.
+- DAG vs DeepSeek 4.1 Flash remains paused until P11 accepts a timely coverage package and selects a new valid comparison window. The existing comparator and DeepSeek Chat Completions canary evidence remain retained.
+
 ### 2026-12-06 coverage-first repair
 
 P11 requested capability-first validation before any DAG/DeepSeek comparison. The

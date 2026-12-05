@@ -20,8 +20,10 @@ Pulse 的 CLI 和 HTTP API 都调用同一套 provider 函数与记录契约。D
 - GDELT 2.0 已弃用。CN02 直连和代理均持续 HTTP 429，2026-12-05 起从 Pulse 配置移除，不再投入重试，也不再列为候选或验收来源。
 - Finnhub `news?category=general` 负责全球聚合财经/科技新闻，顶替已淘汰的 MarketWatch RSS 角色；其 `forex` 分类新闻量过薄（实测仅 1 条/次），不作为独立外汇新闻来源。
 - FRED 负责日频宏观背景，例如 10 年期国债、VIX 收盘和原油参考序列。
-- Alpha Vantage 负责外汇即时汇率（`CURRENCY_EXCHANGE_RATE`）、外汇日线（`FX_DAILY`）和原油日频参考（`WTI`），补齐当前 yfinance 缺失的 EURUSD.FX 和 CL.FUT 槛位。`FX_DAILY` 滞后约 1 天、`WTI` 滞后约 1-3 天，节假日空值（原始返回"."）解析为 NULL，不当作当日数据或零值使用。
-- Finnhub `quote` 负责美股实时报价（如 SPY），作为市场数据槛位的补充来源。
+- Alpha Vantage 负责外汇即时汇率（`CURRENCY_EXCHANGE_RATE`）、外汇日线（`FX_DAILY`）和 WTI 现货日频参考（`WTI`）。它可补充 EURUSD 背景，但 WTI 现货不计作 `CL.FUT` 期货覆盖。`FX_DAILY` 滞后约 1 天、`WTI` 滞后约 1-3 天，节假日空值（原始返回"."）解析为 NULL，不当作当日数据或零值使用。
+- Finnhub `quote` 负责美股实时报价（如 SPY），作为市场数据槛位的补充来源。`as_of` 取供应商 `t` 的观测时间，`received_at` 单独记录系统收件时间。
+- Finnhub 新闻接口是滚动快照，Pulse 在本地按 `(window_start, window_end]` 过滤 `source_published_at`，窗口外条目写入 `REJECTED-OUT-OF-WINDOW.jsonl`，不把 `received_at` 当作事件时间。`article_id` 优先去重，canonical URL 和标题/正文哈希作为回退；重复条目写入 `DUPLICATES.jsonl`，保留全部批次 raw SHA。
+- 页面 enrichment 只对有限候选执行，记录 `page_status`、页面响应 SHA、正文完整性和实际收件钟。覆盖率按独立事件和可审计正文语义计算，不按滚动快照的原始行数计算。
 - yfinance 负责美股、汇率、指数和商品期货的日线快照；CN02 隔离 venv 安装因 PyPI 包哈希不一致失败，继续保留为候选，恢复后与 Alpha Vantage、Finnhub 并存，不互相替代。
 - TickFlow 日线作为无 Python 三方依赖的市场背景回退，A 股和美股科技股标记为背景或 proxy，VIX、汇率和原油期货空结果保留为不可用。
 - astock 不是此模块的运行依赖。P10 已经生成的 astock 快照可通过 `astock_snapshot` 作为可选补充输入。
@@ -85,10 +87,21 @@ Pulse 的可用定义是：一次运行能够输出结构稳定、来源可追�
 
 - 淘汰 MarketWatch RSS，不再作为来源。
 - 新增 Finnhub（`news?category=general` 归新闻槛位，`quote` 归市场数据槛位）。
-- 新增 Alpha Vantage（`CURRENCY_EXCHANGE_RATE`、`FX_DAILY`、`WTI` 归市场数据槛位），用于补齐 EURUSD.FX、CL.FUT 缺口。
+- 新增 Alpha Vantage（`CURRENCY_EXCHANGE_RATE`、`FX_DAILY`、`WTI` 归市场数据槛位），用于补充 EURUSD 背景和 WTI 现货参考；`CL.FUT` 仍单独记为缺口。
 - GDELT 2.0 已弃用并从配置移除。yfinance 保留为可选来源。
 - 本次 Finnhub、Alpha Vantage 连通性测试在隔离沙盒环境下进行，只读、间隔 8 秒以上，未写入任何生产路径。CN02 第一阶段完整隔离影子回放已于 2026-12-05 完成验收（r5）：Finnhub news?category=general 100 条、quote（SPY）1 条，Alpha Vantage CURRENCY_EXCHANGE_RATE/FX_DAILY/WTI 三接口均 200；结果根 /srv/agentdock/quanthus-ops/p10-sentiment-supply-owner/daily-eval/diagnostic/p11-vendor-shadow-finnhub-alpha-20261205-r5，RESULT.json SHA256 ecb5cc7830d35e1a135312556805ba8db363d846dd486fa7d26cbcf8ac7c5818；凭证已写入受管 vendor-keys.json 并推送 Gitea（commit 9bbce36af6f8f4d0a0111e8b826084ecbed87497）。上一轮 401 系 Finnhub key 少传末尾字符所致，已作废并留存失败证据。
 - 本次调整不合并进 astock，不修改生产 `forward_news_capture`、timer、CURRENT、正式去重或邮件入口。
+
+### 2026-12-06 coverage-first repair
+
+P11 requested capability-first validation before any DAG/DeepSeek comparison. The
+Pulse repair keeps the existing provider chain and adds only local window admission,
+stable Finnhub deduplication, and page-status evidence. GDELT and MarketWatch stay
+retired. EIA/FRED WTI records are classified as spot references, while `CL.FUT`
+remains a separate futures identity and cannot be filled by a spot or anonymous
+continuous proxy. CN02 shadow evidence belongs under `/srv/quanthus/work/<job-id>/`
+with `production_mutation=false`; formal timer, CURRENT, cards, sealed outputs and
+mail remain untouched.
 ### 官方源补充 — 2026-12-05
 
 - CN02 读取 `/srv/quanthus/work/pulse-official-coverage-20261205`。White House 联合声明 HTML 和 PDF 返回 200，Anthropic 官方联合声明返回 200，MiniMax Investor Relations 和官方 Blog 返回 200。

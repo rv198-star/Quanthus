@@ -12,6 +12,8 @@ from quanthus.pulse import (
     classify_record,
     collect_official_sources,
     collect_tickflow,
+    deduplicate_finnhub_news,
+    filter_finnhub_news_window,
     parse_alpha_currency_exchange,
     parse_alpha_fx_daily,
     parse_alpha_wti,
@@ -187,12 +189,14 @@ def test_pulse_provider_parsers_preserve_source_identity_and_nulls():
     )
     assert news[0]["source_identity"] == "finnhub:news?category=general"
     quote = parse_finnhub_quote(
-        FetchResult("https://finnhub.io/api/v1/quote", 200, b'{"c": 1.2}'),
+        FetchResult("https://finnhub.io/api/v1/quote", 200, b'{"c": 1.2, "t": 1796504400}'),
         received_at=received,
         knowledge_cutoff=cutoff,
         symbol="SPY",
     )
     assert quote[0]["instrument_type"] == "equity"
+    assert quote[0]["as_of"] == "2026-12-05T21:00:00+00:00"
+    assert quote[0]["received_at"] == received
     currency = parse_alpha_currency_exchange(
         FetchResult(
             "https://www.alphavantage.co/query",
@@ -243,6 +247,64 @@ def test_pulse_provider_parsers_preserve_source_identity_and_nulls():
             b"<html><script>ignore()</script><article>Bitcoin quantum fears</article>",
         )
     )
+
+
+def test_finnhub_window_filter_rejects_event_time_and_keeps_missing_clock():
+    accepted, rejected = filter_finnhub_news_window(
+        [
+            {
+                "source": "finnhub",
+                "source_scope": "global_news",
+                "source_published_at": "2026-12-05T00:00:00+00:00",
+                "title": "before",
+            },
+            {
+                "source": "finnhub",
+                "source_scope": "global_news",
+                "source_published_at": "2026-12-05T01:00:00+00:00",
+                "title": "inside",
+            },
+            {
+                "source": "finnhub",
+                "source_scope": "global_news",
+                "source_published_at": "2026-12-05T02:00:01+00:00",
+                "title": "after",
+            },
+            {
+                "source": "finnhub",
+                "source_scope": "global_news",
+                "source_published_at": None,
+                "event_time_status": "MISSING",
+                "title": "unknown",
+            },
+        ],
+        window_start="20261205000000",
+        window_end="20261205020000",
+    )
+    assert [row["title"] for row in accepted] == ["inside", "unknown"]
+    assert {row["rejection_reason"] for row in rejected} == {"BEFORE_WINDOW", "AFTER_WINDOW"}
+
+
+def test_finnhub_dedup_retains_raw_shas_and_duplicate_sidecar():
+    first = {
+        "source": "finnhub",
+        "source_scope": "global_news",
+        "article_id": 7,
+        "title": "same",
+        "body": "body",
+        "url": "https://example.test/same?utm_source=x",
+        "raw_response_sha": "a" * 64,
+        "source_first_seen_at": "2026-12-05T01:00:00+00:00",
+    }
+    second = {
+        **first,
+        "raw_response_sha": "b" * 64,
+        "source_first_seen_at": "2026-12-05T01:01:00+00:00",
+    }
+    unique, duplicates = deduplicate_finnhub_news([first, second])
+    assert len(unique) == 1
+    assert unique[0]["raw_response_shas"] == ["a" * 64, "b" * 64]
+    assert duplicates[0]["duplicate_of"] == unique[0]["dedup_key"]
 
 
 def test_official_sources_preserve_first_party_identity_and_role():

@@ -235,8 +235,17 @@ def parse_fred(
                     knowledge_cutoff=knowledge_cutoff,
                     raw_response_sha=sha256(result.body),
                     series=series,
+                    series_identity=f"fred:{series}",
                     value=value,
                     as_of=date,
+                    source_observed_at=date,
+                    instrument_type=(
+                        "spot"
+                        if series == "DCOILWTICO"
+                        else "index"
+                        if series == "VIXCLS"
+                        else "yield"
+                    ),
                     clock_precision="day",
                 )
             )
@@ -294,6 +303,22 @@ def _unix_time(value: Any) -> str | None:
         return None
 
 
+def _parse_utc_clock(value: str | None) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        if re.fullmatch(r"\d{14}", value):
+            return datetime.strptime(value, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return (
+            parsed.replace(tzinfo=timezone.utc)
+            if parsed.tzinfo is None
+            else parsed.astimezone(timezone.utc)
+        )
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def parse_finnhub_news(
     result: FetchResult, *, received_at: str, knowledge_cutoff: str, category: str
 ) -> list[dict[str, Any]]:
@@ -313,6 +338,7 @@ def parse_finnhub_news(
         title = article.get("headline") or article.get("title")
         if not title:
             continue
+        published_at = _unix_time(article.get("datetime"))
         records.append(
             _record(
                 title=str(title),
@@ -321,7 +347,7 @@ def parse_finnhub_news(
                 source="finnhub",
                 source_scope="global_news",
                 source_first_seen_at=received_at,
-                source_published_at=_unix_time(article.get("datetime")),
+                source_published_at=published_at,
                 received_at=received_at,
                 knowledge_cutoff=knowledge_cutoff,
                 raw_response_sha=raw_sha,
@@ -330,9 +356,124 @@ def parse_finnhub_news(
                 source_identity="finnhub:news?category=" + category,
                 publisher=article.get("source"),
                 clock_precision="second" if article.get("datetime") else "unknown",
+                event_time_status="OBSERVED" if published_at else "MISSING",
             )
         )
     return records
+
+
+def filter_finnhub_news_window(
+    records: Iterable[dict[str, Any]],
+    *,
+    window_start: str | None,
+    window_end: str | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Apply the P10 `(start, end]` event-time window locally.
+
+    Finnhub's category endpoint is a rolling snapshot and does not accept the
+    P10 window. Records without a provider publication clock remain visible
+    with ``event_time_status=MISSING`` so receipt time is never substituted.
+    """
+
+    start = _parse_utc_clock(window_start)
+    end = _parse_utc_clock(window_end)
+    accepted: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    for record in records:
+        published = _parse_utc_clock(record.get("source_published_at"))
+        reason = None
+        if published is not None and start is not None and published <= start:
+            reason = "BEFORE_WINDOW"
+        elif published is not None and end is not None and published > end:
+            reason = "AFTER_WINDOW"
+        if reason is None:
+            accepted.append(record)
+            continue
+        rejected.append(
+            {
+                **record,
+                "rejected_out_of_window": True,
+                "rejection_reason": reason,
+                "window_start": window_start,
+                "window_end": window_end,
+            }
+        )
+    return accepted, rejected
+
+
+def _canonical_article_url(value: Any) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    parsed = urllib.parse.urlsplit(value)
+    if not parsed.scheme or not parsed.netloc:
+        return value
+    query = [
+        (key, item)
+        for key, item in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        if not key.lower().startswith("utm_") and key.lower() not in {"gclid", "fbclid"}
+    ]
+    return urllib.parse.urlunsplit(
+        (
+            parsed.scheme.lower(),
+            parsed.netloc.lower(),
+            parsed.path,
+            urllib.parse.urlencode(sorted(query)),
+            "",
+        )
+    )
+
+
+def _finnhub_dedup_key(record: dict[str, Any]) -> str | None:
+    if record.get("source") != "finnhub" or record.get("source_scope") != "global_news":
+        return None
+    article_id = record.get("article_id")
+    if article_id not in (None, ""):
+        return f"finnhub:article:{article_id}"
+    url = _canonical_article_url(record.get("url"))
+    if url:
+        return f"finnhub:url:{sha256(url.encode())}"
+    content = canonical({"title": record.get("title"), "body": record.get("body")})
+    return f"finnhub:content:{sha256(content)}"
+
+
+def deduplicate_finnhub_news(
+    records: Iterable[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Collapse rolling snapshots while retaining raw and duplicate evidence."""
+
+    unique: list[dict[str, Any]] = []
+    duplicates: list[dict[str, Any]] = []
+    index_by_key: dict[str, int] = {}
+    for record in records:
+        key = _finnhub_dedup_key(record)
+        if key is None:
+            unique.append(record)
+            continue
+        position = index_by_key.get(key)
+        if position is None:
+            retained = {
+                **record,
+                "dedup_key": key,
+                "raw_response_shas": [record["raw_response_sha"]],
+            }
+            unique.append(retained)
+            index_by_key[key] = len(unique) - 1
+            continue
+        retained = unique[position]
+        raw_shas = set(retained.get("raw_response_shas", []))
+        raw_sha = record.get("raw_response_sha")
+        if isinstance(raw_sha, str) and raw_sha:
+            raw_shas.add(raw_sha)
+        retained["raw_response_shas"] = sorted(raw_shas)
+        first_seen = [
+            value
+            for value in (retained.get("source_first_seen_at"), record.get("source_first_seen_at"))
+            if isinstance(value, str) and value
+        ]
+        if first_seen:
+            retained["source_first_seen_at"] = min(first_seen)
+        duplicates.append({**record, "duplicate_of": key, "dedup_key": key})
+    return unique, duplicates
 
 
 def parse_finnhub_quote(
@@ -358,7 +499,8 @@ def parse_finnhub_quote(
             raw_response_sha=sha256(result.body),
             symbol=symbol,
             instrument_type="equity",
-            as_of=received_at,
+            as_of=_unix_time(payload.get("t")) or received_at,
+            source_observed_at=_unix_time(payload.get("t")),
             values=payload,
             source_identity="finnhub:quote",
             clock_precision="second",
@@ -647,9 +789,11 @@ def parse_alpha_wti(
             knowledge_cutoff=knowledge_cutoff,
             raw_response_sha=sha256(result.body),
             symbol="WTI",
-            instrument_type="commodity_proxy",
+            instrument_type="spot",
             as_of=values.get("date"),
+            source_observed_at=values.get("date"),
             values=values,
+            series_identity="alpha_vantage:WTI:spot_reference",
             source_identity="alpha_vantage:WTI",
             clock_precision="day",
             status="OK_NULL_VALUE" if values.get("value") is None else "OK",
@@ -724,6 +868,8 @@ def _tickflow_kind(symbol: str) -> str:
         return "A_share_background"
     if symbol.endswith(".US"):
         return "US_equity_proxy"
+    if symbol.endswith(".FUT"):
+        return "future_proxy"
     return "unsupported_proxy_attempt"
 
 
@@ -771,7 +917,11 @@ def collect_tickflow(
                         symbol=symbol,
                         instrument_type=_tickflow_kind(symbol),
                         as_of=as_of,
+                        contract_identity=(
+                            "tickflow:undisclosed" if symbol.endswith(".FUT") else None
+                        ),
                         values=values,
+                        status="PROXY_ONLY" if symbol.endswith(".FUT") else "OK",
                         clock_precision="day",
                     )
                 )
@@ -790,6 +940,7 @@ def collect_tickflow(
                     raw_response_sha=raw_sha,
                     symbol=symbol,
                     instrument_type=_tickflow_kind(symbol),
+                    contract_identity=("tickflow:undisclosed" if symbol.endswith(".FUT") else None),
                     status="UNAVAILABLE",
                     reason=result.error or "EMPTY_RESULT",
                 )
@@ -860,6 +1011,9 @@ def collect_finnhub(
     knowledge_cutoff: str,
     fetcher: Fetch,
     sleep: Callable[[float], None] = time.sleep,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    rejected_records: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     provider = config.get("finnhub", {})
     endpoint = str(provider.get("endpoint", "https://finnhub.io/api/v1")).rstrip("/")
@@ -906,7 +1060,19 @@ def collect_finnhub(
                 knowledge_cutoff=knowledge_cutoff,
                 category=params["category"],
             )
+            parsed, rejected = filter_finnhub_news_window(
+                parsed,
+                window_start=window_start,
+                window_end=window_end,
+            )
+            if rejected_records is not None:
+                rejected_records.extend(rejected)
+            rejected_reasons: dict[str, int] = {}
+            for rejected_record in rejected:
+                reason = str(rejected_record.get("rejection_reason", "UNKNOWN"))
+                rejected_reasons[reason] = rejected_reasons.get(reason, 0) + 1
         else:
+            rejected_reasons = {}
             parsed = parse_finnhub_quote(
                 result,
                 received_at=received_at,
@@ -929,9 +1095,25 @@ def collect_finnhub(
                     sleep=sleep,
                 )
                 metadata = parse_page_metadata(page_result)
+                page_text = parse_page_text(page_result)
                 record.update(metadata)
                 record["source_page_status_code"] = page_result.status_code
                 record["source_page_raw_response_sha"] = sha256(page_result.body)
+                record["source_page_content_sha256"] = sha256(page_result.body)
+                record["source_page_text_chars"] = len(page_text)
+                record["source_page_content_completeness"] = (
+                    "bounded_excerpt" if page_text else "metadata_only"
+                )
+                record["page_status"] = (
+                    "OK_TEXT"
+                    if page_result.status_code == 200 and page_text
+                    else "OK_METADATA_ONLY"
+                    if page_result.status_code == 200 and metadata
+                    else f"HTTP_{page_result.status_code}"
+                    if page_result.status_code
+                    else "NO_RESPONSE"
+                )
+                record["source_page_error"] = page_result.error
                 record["source_page_received_at"] = now_utc()
                 statuses.append(
                     {
@@ -941,13 +1123,15 @@ def collect_finnhub(
                         "status_code": page_result.status_code,
                         "records": 0 if not metadata else 1,
                         "raw_response_sha": sha256(page_result.body),
+                        "page_status": record["page_status"],
+                        "content_completeness": record["source_page_content_completeness"],
                         "article_id": record.get("article_id"),
                         "error": page_result.error,
                     }
                 )
-        records.extend(
-            parsed
-            or [
+        fallback = []
+        if not parsed and not (name.startswith("news_") and rejected_reasons):
+            fallback = [
                 _unavailable_record(
                     source="finnhub",
                     source_scope="global_news" if name.startswith("news_") else "market_background",
@@ -962,7 +1146,7 @@ def collect_finnhub(
                     ),
                 )
             ]
-        )
+        records.extend(parsed or fallback)
         statuses.append(
             {
                 "source": "finnhub",
@@ -970,6 +1154,8 @@ def collect_finnhub(
                 "url": result.url,
                 "status_code": result.status_code,
                 "records": len(parsed),
+                "rejected_out_of_window": sum(rejected_reasons.values()),
+                "rejected_reasons": rejected_reasons,
                 "raw_response_sha": sha256(result.body),
                 "error": result.error,
             }
@@ -1307,6 +1493,7 @@ def run(
         )
     finnhub_records: list[dict[str, Any]] = []
     finnhub_status: list[dict[str, Any]] = []
+    rejected_records: list[dict[str, Any]] = []
     if "finnhub" in config:
         finnhub_records, finnhub_status = collect_finnhub(
             config,
@@ -1315,6 +1502,9 @@ def run(
             knowledge_cutoff=until,
             fetcher=capture_provider_fetch,
             sleep=sleep,
+            window_start=since,
+            window_end=until,
+            rejected_records=rejected_records,
         )
     records.extend(finnhub_records)
     source_status.extend(finnhub_status)
@@ -1370,6 +1560,7 @@ def run(
         source_status.append(
             {"source": "astock", "records": len(records) - before, "mode": "optional_snapshot"}
         )
+    records, duplicate_records = deduplicate_finnhub_news(records)
     records.sort(
         key=lambda row: (
             str(row.get("source")),
@@ -1383,6 +1574,10 @@ def run(
     output.mkdir(parents=True, exist_ok=True)
     records_path = output / "RECORDS.jsonl"
     records_path.write_text("".join(canonical(row).decode() for row in records))
+    rejected_path = output / "REJECTED-OUT-OF-WINDOW.jsonl"
+    rejected_path.write_text("".join(canonical(row).decode() for row in rejected_records))
+    duplicate_path = output / "DUPLICATES.jsonl"
+    duplicate_path.write_text("".join(canonical(row).decode() for row in duplicate_records))
     manifest = {
         "schema": SCHEMA,
         "execution": {"production_mutation": False, "module": "Pulse"},
@@ -1390,6 +1585,14 @@ def run(
         "received_at": received_at,
         "record_count": len(records),
         "records_sha256": sha256(records_path.read_bytes()),
+        "rejected_out_of_window": {
+            "count": len(rejected_records),
+            "sha256": sha256(rejected_path.read_bytes()),
+        },
+        "duplicates": {
+            "count": len(duplicate_records),
+            "sha256": sha256(duplicate_path.read_bytes()),
+        },
         "sources": source_status,
     }
     (output / "RUN-MANIFEST.json").write_bytes(canonical(manifest))

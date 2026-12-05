@@ -42,6 +42,12 @@ Page enrichment is bounded and optional. Each attempted page records
 `source_page_content_completeness`, and the page receipt clock. A 429, empty body,
 or metadata-only page remains a named source condition.
 
+Every emitted record also carries `event_eligibility`. `CURRENT_WINDOW` is reserved
+for news with an observed publication clock inside the declared window.
+`BACKGROUND` covers fixed official pages outside that window, `OUT_OF_WINDOW`
+covers news rejected by the local admission rule, and `MARKET_BACKGROUND` covers
+quotes, daily series and proxies. Event matrices count only `CURRENT_WINDOW` news.
+
 ## 记录边界
 
 每条记录保留 `source_first_seen_at`、`source_published_at`、`received_at`、`knowledge_cutoff`、`source_scope`、`as_of`、`instrument_type` 和 `raw_response_sha`。`source_published_at` 缺失时保持 `null`，不会用收件时间替代。期货、指数、现货和 proxy 保持各自 `instrument_type`。

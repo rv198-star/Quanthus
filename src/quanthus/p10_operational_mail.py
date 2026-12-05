@@ -29,6 +29,7 @@ EVENT_KEYS = {
     "execution_authorized",
 }
 STATUSES = {"complete", "partial", "closed", "busy", "failed"}
+CN01_DAILY_RECEIPTS = Path("/srv/quanthus/receipts/cn01-daily-collection")
 
 
 def atomic(path: Path, value: dict[str, Any]) -> None:
@@ -95,6 +96,9 @@ def render_event(value: dict[str, Any]) -> tuple[str, str]:
         ("failed", "CONTAINER_RUN_FAILED"): (
             "采集或构建任务未完成。本通知没有具体故障详情，需要查看对应运行日志。"
         ),
+        ("failed", "ASTOCK_DAILY_CUTOFF"): (
+            "CN01 Astock Daily 到北京时间 21:00 仍未采集完成，已停止当日自动采集。"
+        ),
     }
     fallback = {
         "complete": "任务已完成，并取得验收清单；具体通过范围以对应运行记录为准。",
@@ -119,10 +123,10 @@ def render_event(value: dict[str, Any]) -> tuple[str, str]:
         lines.insert(0, "这是邮件通道验收测试，不代表真实数据任务结果。")
     if late:
         lines.append("时效说明：本次属于延迟补建，未达到原定按时交付目标。")
+    if reason != "ASTOCK_DAILY_CUTOFF":
+        lines.extend(["", "GDrive 备份由独立同步任务确认，本通知仅说明数据任务结果。"])
     lines.extend(
         [
-            "",
-            "GDrive 备份由独立同步任务确认，本通知仅说明数据任务结果。",
             "",
             "排查信息（需要时使用）：",
             f"任务编号：{value['run_id']}",
@@ -294,13 +298,37 @@ def notify(event: Path, state: Path, secret: Path) -> str:
         return "failed_event_retained"
 
 
+def notify_cn01_daily_failure(event: Path) -> str:
+    if (
+        event.parent.resolve() != CN01_DAILY_RECEIPTS / "events"
+        or event.is_symlink() or event.stat().st_size > 8192
+    ):
+        raise ValueError("CN01_DAILY_MAIL_EVENT_DESTINATION_INVALID")
+    value = json.loads(event.read_bytes())
+    validate(value)
+    run_id = f"daily-{value['market_date']}-cn01-astock"
+    if (
+        value["role"] != "daily" or value["status"] != "failed"
+        or value["reason"] != "ASTOCK_DAILY_CUTOFF"
+        or value["run_id"] != run_id or event.name != run_id + ".json"
+    ):
+        raise ValueError("CN01_DAILY_MAIL_EVENT_INVALID")
+    if any(not os.environ.get("QUANTHUS_RESEND_" + key) for key in ("API_KEY", "FROM", "TO")):
+        return "failed_event_retained"
+    return notify(event, CN01_DAILY_RECEIPTS / "mail", Path("/run/secrets/mail.json"))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--event", type=Path, required=True)
+    parser.add_argument("--cn01-daily-failure", action="store_true")
     args = parser.parse_args()
-    if args.event.parent.resolve() != Path("/run/events"):
-        raise ValueError("P10_MAIL_EVENT_DESTINATION_INVALID")
-    result = notify(args.event, Path("/run/mail"), Path("/run/secrets/mail.json"))
+    if args.cn01_daily_failure:
+        result = notify_cn01_daily_failure(args.event)
+    else:
+        if args.event.parent.resolve() != Path("/run/events"):
+            raise ValueError("P10_MAIL_EVENT_DESTINATION_INVALID")
+        result = notify(args.event, Path("/run/mail"), Path("/run/secrets/mail.json"))
     print(json.dumps({"mail": result}))
     if result == "failed_event_retained":
         raise SystemExit(2)

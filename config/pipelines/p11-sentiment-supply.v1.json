@@ -1,0 +1,54 @@
+{
+  "schema": "p11-sentiment-supply.v1",
+  "gdelt": {
+    "endpoint": "https://api.gdeltproject.org/api/v2/doc/doc",
+    "max_records": 50,
+    "queries": [
+      "(quantum OR \"post-quantum\" OR cryptography OR encryption)",
+      "(artificial intelligence OR AI OR technology)"
+    ]
+  },
+  "fred": {
+    "endpoint": "https://fred.stlouisfed.org/graph/fredgraph.csv",
+    "series": [
+      "DGS10",
+      "VIXCLS",
+      "DCOILWTICO"
+    ]
+  },
+  "rss": {
+    "feeds": [
+      {
+        "name": "marketwatch-rss",
+        "url": "https://feeds.marketwatch.com/marketwatch/topstories/"
+      }
+    ]
+  },
+  "tickflow": {
+    "endpoint": "https://free-api.tickflow.org/v1/klines",
+    "period": "1d",
+    "count": 5,
+    "symbols": [
+      "600000.SH",
+      "AAPL.US",
+      "NVDA.US",
+      "MSFT.US",
+      "VIX.US",
+      "EURUSD.FX",
+      "CL.FUT"
+    ]
+  },
+  "market": {
+    "provider": "yfinance",
+    "symbols": [
+      "AAPL",
+      "NVDA",
+      "MSFT",
+      "EURUSD=X",
+      "^VIX",
+      "CL=F",
+      "^GSPC"
+    ]
+  },
+  "astock_snapshot": null
+}

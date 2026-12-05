@@ -1,0 +1,357 @@
+import json
+import subprocess
+from collections import Counter
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from quanthus import cn01_astock_daily as daily
+from quanthus import p10_operational_mail as mail
+
+
+def calendar_fixture(path, rows):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    pq.write_table(pa.Table.from_pylist([
+        {"exchange": exchange, "trade_date": day, "is_open": flag}
+        for exchange, day, flag in rows
+    ]), path)
+
+
+def run_args(tmp_path, market_date):
+    return [
+        "--market-date", market_date, "--calendar", str(tmp_path / "calendar.parquet"),
+        "--roster", str(tmp_path / "roster.json"), "--roster-sha256", "c" * 64,
+        "--image", "sha256:" + "a" * 64, "--source-revision", "b" * 40,
+    ]
+
+
+def freeze_utc(monkeypatch, instant):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(instant).astimezone(tz)
+
+    monkeypatch.setattr(daily, "datetime", Clock)
+
+
+@pytest.mark.parametrize(("arg_date", "rows", "rc", "reason"), [
+    ("scheduled", [("SSE", "2026-12-05", 0)], 0, "SKIPPED_NON_TRADING_DAY market_date=2026-12-05"),
+    ("2026-10-01", [("SSE", "2026-10-01", 0)], 0, "SKIPPED_NON_TRADING_DAY market_date=2026-10-01"),
+    ("scheduled", None, 1, "TRADING_CALENDAR_UNAVAILABLE"),
+    ("scheduled", [("SSE", "2026-12-04", 1)], 1, "TRADING_CALENDAR_DATE_MISSING 2026-12-05"),
+    ("scheduled", [("SSE", "2026-12-05", 2)], 1, "TRADING_CALENDAR_INVALID 2026-12-05"),
+    ("scheduled", [("SSE", "2026-12-05", 0)] * 2, 1, "TRADING_CALENDAR_INVALID"),
+    ("scheduled", [("SSE", "2026-12-05", 0), ("SZSE", "2026-12-05", 1)], 1,
+     "TRADING_CALENDAR_DISAGREES"),
+])
+def test_closed_or_unknown_date_stops_before_market_work(
+    tmp_path, monkeypatch, capsys, arg_date, rows, rc, reason,
+):
+    freeze_utc(monkeypatch, "2026-12-04T16:30:00+00:00")
+    monkeypatch.setattr(daily, "LOCK", tmp_path / "run" / "collect.lock")
+    monkeypatch.setattr(daily, "WORK", tmp_path / "work")
+    monkeypatch.setattr(daily, "read_codes", lambda *_: pytest.fail("market work started"))
+    monkeypatch.setattr(daily, "notify_failure", lambda _: pytest.fail("unexpected mail"))
+    if rows is not None:
+        calendar_fixture(tmp_path / "calendar.parquet", rows)
+    assert daily.main(run_args(tmp_path, arg_date)) == rc
+    captured = capsys.readouterr()
+    assert reason in (captured.err if rc else captured.out)
+    assert not (tmp_path / "run").exists()
+    assert not (tmp_path / "work").exists()
+
+
+@pytest.mark.parametrize(("arg_date", "instant", "expected"), [
+    ("scheduled", "2026-12-04T09:30:00+00:00", "2026-12-04"),
+    ("scheduled", "2026-12-07T09:30:00+00:00", "2026-12-07"),
+    ("2026-12-04", "2026-12-04T16:30:00+00:00", "2026-12-04"),
+])
+def test_open_date_reaches_market_work_with_resolved_date(
+    tmp_path, monkeypatch, arg_date, instant, expected,
+):
+    freeze_utc(monkeypatch, instant)
+    calendar_fixture(tmp_path / "calendar.parquet", [
+        ("SSE", date(2026, 12, 4), 1), ("SSE", date(2026, 12, 5), 0),
+        ("SSE", date(2026, 12, 7), 1), ("SZSE", date(2026, 12, 7), 1),
+    ])
+    monkeypatch.setattr(daily, "LOCK", tmp_path / "run" / "collect.lock")
+    monkeypatch.setattr(daily, "WORK", tmp_path)
+    monkeypatch.setattr(daily, "DAILY", tmp_path / "data")
+    monkeypatch.setattr(daily.os, "umask", lambda _: 0)
+    collected, published = [], []
+    monkeypatch.setattr(daily, "read_codes", lambda *_: ("sz.000001",))
+
+    def collect(work, image, market_date, codes, **options):
+        assert bool(options.get("cutoff")) == (arg_date == "scheduled")
+        collected.append(market_date)
+        return Counter(SUCCESS=2)
+
+    def publish(work, output, summary, **options):
+        published.append(summary["market_date"])
+        return work
+
+    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "publish", publish)
+    assert daily.main(run_args(tmp_path, arg_date)) == 0
+    assert collected == published == [expected]
+
+
+@pytest.fixture
+def job_clock(tmp_path, monkeypatch):
+    clock = [datetime.fromisoformat("2026-12-04T17:30:00+08:00")]
+    monkeypatch.setattr(daily, "now", lambda: clock[0])
+
+    def advance(seconds):
+        clock[0] += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(daily, "sleep", advance)
+    monkeypatch.setattr(daily, "WORK", tmp_path / "work")
+    monkeypatch.setattr(daily, "DAILY", tmp_path / "data")
+    monkeypatch.setattr(daily, "RECEIPTS", tmp_path / "receipts")
+    monkeypatch.setattr(daily, "LOCK", tmp_path / "run" / "collect.lock")
+    monkeypatch.setattr(daily.os, "umask", lambda _: 0)
+    monkeypatch.setattr(daily, "read_codes", lambda *_: ("sz.000001",))
+    daily.WORK.mkdir()
+    calendar_fixture(tmp_path / "calendar.parquet", [("SSE", "2026-12-04", 1)])
+    return clock
+
+
+@pytest.mark.parametrize(("start", "rounds"), [("17:30", 11), ("20:55", 1), ("21:00", 0)])
+def test_scheduled_retry_budget_and_cutoff_notice(tmp_path, monkeypatch, job_clock, start, rounds):
+    job_clock[0] = datetime.fromisoformat(f"2026-12-04T{start}:00+08:00")
+    called, notices = [], []
+
+    def collect(work, image, market_date, codes, *, cutoff, round_number):
+        assert cutoff.isoformat() == "2026-12-04T21:00:00+08:00"
+        called.append((round_number, job_clock[0]))
+        return Counter(SUCCESS=1)
+
+    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "publish", lambda *a, **k: pytest.fail("partial job published"))
+    monkeypatch.setattr(daily, "notify_failure", lambda event: notices.append(event))
+    assert daily.main(run_args(tmp_path, "scheduled")) == 1
+    expected = datetime.fromisoformat("2026-12-04T21:00:00+08:00")
+    assert job_clock[0] == expected
+    assert [i for i, _ in called] == list(range(1, rounds + 1))
+    assert all(
+        b[1] - a[1] == timedelta(minutes=10) for a, b in zip(called, called[1:], strict=False)
+    )
+    assert len(notices) == 1
+    event = json.loads(notices[0].read_bytes())
+    assert event["observed_at"] == expected.isoformat()
+    assert event["reason"] == "ASTOCK_DAILY_CUTOFF"
+    assert not daily.DAILY.exists()
+
+
+def test_interrupted_round_consumes_budget_and_mail_event_is_stable(
+    tmp_path, monkeypatch, job_clock,
+):
+    work = daily.WORK / "astock-daily-20261204-scheduled"
+    work.mkdir()
+    daily.atomic_json(work / "retry.json", {
+        "identity": {
+            "market_date": "2026-12-04", "image": "sha256:" + "a" * 64,
+            "source_revision": "b" * 40, "roster_sha256": "c" * 64,
+        },
+        "rounds": 10, "retry_at": None, "in_progress": True,
+    })
+    called, notices = [], []
+
+    def collect(*args, cutoff, round_number):
+        called.append((round_number, job_clock[0]))
+        return Counter()
+
+    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "notify_failure", lambda p: notices.append(p.read_bytes()))
+    assert daily.main(run_args(tmp_path, "scheduled")) == 1
+    assert daily.main(run_args(tmp_path, "scheduled")) == 1
+    assert called == [(11, datetime.fromisoformat("2026-12-04T17:40:00+08:00"))]
+    assert len(notices) == 2 and notices[0] == notices[1]
+
+
+def test_retry_reuses_verified_batch_and_preserves_failed_attempt(tmp_path, monkeypatch, job_clock):
+    monkeypatch.setattr(daily, "_BATCH_SIZE", 2)
+    called = []
+
+    def docker(args, *, stdout, stderr, check, timeout):
+        batch = Path(args[args.index("--requests-json") + 1]).parts[2]
+        called.append(batch)
+        if called == ["batch-000", "batch-001"]:
+            stdout.write(b"partial output")
+            return subprocess.CompletedProcess(args, 1)
+        path = tmp_path / batch
+        requested = json.loads((path / "requests.json").read_bytes())
+        receipt = path / "evidence" / "verified.json"
+        receipt.write_bytes(b"fixture")
+        rows = [
+            {"request": item, "status": "EMPTY", "records": [],
+             "receipt": f"/job/{batch}/evidence/verified.json",
+             "receipt_sha256": daily.sha(receipt)}
+            for item in requested
+        ]
+        stdout.write(json.dumps({"schema": "baostock-batch-output.v1", "results": rows}).encode())
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    cutoff = job_clock[0] + timedelta(hours=3, minutes=30)
+    codes = ("sh.600001", "sz.000001")
+    assert daily.collect(tmp_path, "image", "2026-12-04", codes, cutoff=cutoff) == {"EMPTY": 2}
+    assert daily.collect(tmp_path, "image", "2026-12-04", codes, cutoff=cutoff,
+                         round_number=2) == {"EMPTY": 4}
+    assert called == ["batch-000", "batch-001", "batch-001"]
+    assert (tmp_path / "incomplete/round-02/batch-001/stdout.pending.json").exists()
+
+
+def test_inflight_batch_is_stopped_when_cutoff_arrives(tmp_path, monkeypatch, job_clock):
+    deadline = job_clock[0] + timedelta(seconds=2)
+    calls = []
+
+    def docker(args, **kwargs):
+        calls.append((args, kwargs["timeout"]))
+        if "run" in args:
+            job_clock[0] = deadline
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    assert not daily.collect(tmp_path, "image", "2026-12-04", ("sz.000001",), cutoff=deadline)
+    run, stop = calls
+    assert run[1] == 2
+    assert stop[0][-3:] == ["rm", "-f", run[0][run[0].index("--name") + 1]]
+    assert not (tmp_path / "batch-000/stdout.json").exists()
+
+
+def test_unconfirmed_container_stop_prevents_any_further_dispatch(
+    tmp_path, monkeypatch, job_clock,
+):
+    called = []
+
+    def collect(*args, **kwargs):
+        called.append(job_clock[0])
+        raise daily.BatchCleanupError("fixture")
+
+    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "notify_failure", lambda _: None)
+    assert daily.main(run_args(tmp_path, "scheduled")) == 1
+    job_clock[0] = datetime.fromisoformat("2026-12-04T20:00:00+08:00")
+    assert daily.main(run_args(tmp_path, "scheduled")) == 1
+    assert len(called) == 1
+
+
+def test_failure_mail_reuses_delivery_receipt(tmp_path, monkeypatch, job_clock):
+    monkeypatch.setattr(mail, "CN01_DAILY_RECEIPTS", daily.RECEIPTS)
+    monkeypatch.setenv("QUANTHUS_RESEND_FROM", "daily@example.invalid")
+    monkeypatch.setenv("QUANTHUS_RESEND_TO", "ops@example.invalid")
+    monkeypatch.setenv("QUANTHUS_RESEND_API_KEY", "fixture")
+    monkeypatch.setenv("QUANTHUS_RESEND_RETRIES", "0")
+    event_dir = daily.RECEIPTS / "events"
+    event_dir.mkdir(parents=True)
+    event = event_dir / "daily-2026-12-04-cn01-astock.json"
+    daily.write_json(event, {
+        "kind": "p10-container-job-event-v1", "role": "daily", "status": "failed",
+        "run_id": event.stem, "market_date": "2026-12-04", "reason": "ASTOCK_DAILY_CUTOFF",
+        "observed_at": "2026-12-04T21:00:00+08:00", "pipeline_revision": "b" * 40,
+        "manifests": [], "execution_authorized": False,
+    })
+    calls = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, _):
+            return b'{"id":"test-receipt"}'
+
+    def send(req, *, timeout):
+        calls.append(json.loads(req.data))
+        assert req.get_header("Idempotency-key")
+        return Response()
+
+    monkeypatch.setattr(mail.request, "urlopen", send)
+    assert mail.notify_cn01_daily_failure(event) == "sent"
+    assert mail.notify_cn01_daily_failure(event) == "already_sent"
+    assert len(calls) == 1 and "21:00" in calls[0]["text"]
+
+
+def batch_fixture(root: Path) -> tuple[Path, list[dict], dict]:
+    directory = root / "batch-000"
+    evidence = directory / "evidence"
+    evidence.mkdir(parents=True)
+    receipt = evidence / "receipt.json"
+    receipt.write_bytes(b'{"fixture":true}\n')
+    requested = [{"code": "sz.000001", "date": "2026-12-04", "frequency": "1d"}]
+    payload = {
+        "schema": "baostock-batch-output.v1",
+        "results": [{
+            "request": requested[0], "status": "SUCCESS", "records": [{"close": "12.34"}],
+            "receipt": f"/job/{receipt.relative_to(root)}",
+            "receipt_sha256": daily.sha(receipt),
+        }],
+    }
+    output = directory / "stdout.json"
+    daily.write_json(output, payload)
+    return output, requested, payload
+
+
+def completed_summary(date: str) -> dict:
+    return {
+        "market_date": date, "total_requests": 1, "success": 1, "empty": 0,
+        "image": "sha256:" + "a" * 64, "source_revision": "b" * 40,
+        "roster_sha256": "c" * 64, "finished_at": "2026-12-05T00:00:00+00:00",
+    }
+
+
+def test_rejects_missing_duplicated_or_unbound_rows(tmp_path):
+    output, requests, payload = batch_fixture(tmp_path)
+    assert daily.verify_batch(output, requests, tmp_path)["SUCCESS"] == 1
+    row = payload["results"][0]
+    for invalid in ([], [row, row], [dict(row, receipt_sha256="0" * 64)]):
+        output.write_text(json.dumps(dict(payload, results=invalid)))
+        with pytest.raises(ValueError):
+            daily.verify_batch(output, requests, tmp_path)
+
+
+def test_release_paths_pointer_and_incomplete_run_are_separate(tmp_path):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    pointer = root / "current" / "CURRENT.json"
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+    summary = completed_summary("2026-12-04")
+    with pytest.raises(ValueError, match="DAILY_NOT_COMPLETE"):
+        daily.publish(work, root, dict(summary, total_requests=2))
+    assert not pointer.exists() and not list((root / "releases").iterdir())
+    release = daily.publish(work, root, summary)
+    marker = json.loads(pointer.read_bytes())
+    manifest = release / "package" / "manifest.json"
+    assert root / marker["release"] == release
+    assert marker["manifest_sha256"] == daily.sha(manifest)
+    assert manifest.with_name("READY").read_text().strip() == daily.sha(manifest)
+    member = json.loads(manifest.read_bytes())["members"]["batch-000/stdout.json"]
+    assert member["sha256"] == daily.sha(release / "batch-000" / "stdout.json")
+    assert not work.exists()
+
+    older = tmp_path / "work" / "astock-daily-20261203-test"
+    batch_fixture(older)
+    daily.publish(older, root, completed_summary("2026-12-03"))
+    assert json.loads(pointer.read_bytes()) == marker
+
+
+def test_cutoff_during_packaging_never_exposes_ready(tmp_path, job_clock):
+    output = tmp_path / "daily"
+    (output / "current").mkdir(parents=True)
+    (output / "releases").mkdir()
+    work = tmp_path / "job"
+    batch_fixture(work)
+    with pytest.raises(ValueError, match="DAILY_CUTOFF_REACHED"):
+        daily.publish(work, output, completed_summary("2026-12-04"), cutoff=job_clock[0])
+    assert not (work / "package" / "READY").exists()
+    assert not (output / "current" / "CURRENT.json").exists()
+    assert not list((output / "releases").iterdir())

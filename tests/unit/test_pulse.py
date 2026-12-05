@@ -9,6 +9,7 @@ from quanthus.pulse import (
     FetchResult,
     PulseService,
     _PulseHTTPServer,
+    assign_event_eligibility,
     classify_record,
     collect_official_sources,
     collect_tickflow,
@@ -283,6 +284,37 @@ def test_finnhub_window_filter_rejects_event_time_and_keeps_missing_clock():
     )
     assert [row["title"] for row in accepted] == ["inside", "unknown"]
     assert {row["rejection_reason"] for row in rejected} == {"BEFORE_WINDOW", "AFTER_WINDOW"}
+
+
+def test_event_eligibility_separates_current_background_and_market():
+    records = assign_event_eligibility(
+        [
+            {
+                "source": "finnhub",
+                "source_scope": "global_news",
+                "source_published_at": "2026-12-05T19:30:00+00:00",
+            },
+            {
+                "source": "official_web",
+                "source_scope": "official_policy",
+                "source_published_at": "2026-12-05T18:00:00+00:00",
+            },
+            {"source": "finnhub", "source_scope": "market_background"},
+            {
+                "source": "finnhub",
+                "source_scope": "global_news",
+                "source_published_at": None,
+            },
+        ],
+        window_start="20261205190000",
+        window_end="20261205200000",
+    )
+    assert [row["event_eligibility"] for row in records] == [
+        "CURRENT_WINDOW",
+        "BACKGROUND",
+        "MARKET_BACKGROUND",
+        "OUT_OF_WINDOW",
+    ]
 
 
 def test_finnhub_dedup_retains_raw_shas_and_duplicate_sidecar():

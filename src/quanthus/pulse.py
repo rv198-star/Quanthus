@@ -396,6 +396,7 @@ def filter_finnhub_news_window(
                 "rejection_reason": reason,
                 "window_start": window_start,
                 "window_end": window_end,
+                "event_eligibility": "OUT_OF_WINDOW",
             }
         )
     return accepted, rejected
@@ -484,6 +485,46 @@ def deduplicate_finnhub_news(
             }
         )
     return unique, duplicates
+
+
+def assign_event_eligibility(
+    records: Iterable[dict[str, Any]],
+    *,
+    window_start: str,
+    window_end: str,
+) -> list[dict[str, Any]]:
+    """Separate current-window news, background pages, and market context."""
+
+    start = _parse_utc_clock(window_start)
+    end = _parse_utc_clock(window_end)
+    eligible: list[dict[str, Any]] = []
+    for record in records:
+        scope = str(record.get("source_scope") or "")
+        published = _parse_utc_clock(record.get("source_published_at"))
+        if scope == "market_background":
+            status = "MARKET_BACKGROUND"
+        elif record.get("source") == "official_web":
+            status = (
+                "CURRENT_WINDOW"
+                if published is not None
+                and start is not None
+                and end is not None
+                and start < published <= end
+                else "BACKGROUND"
+            )
+        elif scope == "global_news":
+            status = (
+                "CURRENT_WINDOW"
+                if published is not None
+                and start is not None
+                and end is not None
+                and start < published <= end
+                else "OUT_OF_WINDOW"
+            )
+        else:
+            status = "BACKGROUND"
+        eligible.append({**record, "event_eligibility": status})
+    return eligible
 
 
 def parse_finnhub_quote(
@@ -1581,6 +1622,7 @@ def run(
     )
     taxonomy = config.get("taxonomy", {})
     records = [classify_record(record, taxonomy) for record in records]
+    records = assign_event_eligibility(records, window_start=since, window_end=until)
     output.mkdir(parents=True, exist_ok=True)
     records_path = output / "RECORDS.jsonl"
     records_path.write_text("".join(canonical(row).decode() for row in records))

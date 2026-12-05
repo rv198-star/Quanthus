@@ -10,7 +10,7 @@ Pulse 读取共享的 `/srv/quanthus/config/secrets/vendor-keys.json`。本清�
 
 | Provider | Pulse 用途 | 主要接口与字段 | 频率/延迟 | 当前状态与缺口 |
 | --- | --- | --- | --- | --- |
-| Finnhub | 全球新闻、SPY 行情背景 | `news?category=general` 的 `headline/summary/url/datetime/source`；`quote` 的 `c/d/dp/h/l/o/pc/t` | 共享 API 额度；请求间隔由配置固定为至少 8 秒 | CN02 r5 新闻 100 条、SPY 1 条、HTTP 200。新闻发布时间来自 Unix `datetime`，收件时钟单独记录 |
+| Finnhub | 全球新闻、数字资产新闻、SPY 行情背景 | `news?category=general` 与 `news?category=crypto` 的 `headline/summary/url/datetime/source`；`quote` 的 `c/d/dp/h/l/o/pc/t` | 共享 API 额度；请求间隔由配置固定为至少 8 秒 | 新闻发布时间来自 Unix `datetime`，收件时钟单独记录。页面 enrichment 只对关键词候选做有界补取 |
 | Alpha Vantage | EUR/USD 即时与日线、WTI 日频 | `CURRENCY_EXCHANGE_RATE`；`FX_DAILY`；`WTI` 的 `date/value` | 请求间隔由配置固定为至少 8 秒。日线和 WTI 可能滞后 | CN02 r5 三接口 HTTP 200。`"."` 保留为 `NULL`，不转成零值 |
 | FRED | 日频宏观背景 | `DGS10`、`VIXCLS`、`DCOILWTICO` CSV | 日频，发布滞后按来源保留 | 可读时纳入宏观背景，不能作为盘中数据 |
 | TickFlow | A 股和美股科技股日线背景 | `1d` klines 的 OHLCV | 免费层日线，VIX、FX、原油代理可能空结果 | A 股和美股科技股可作背景或 proxy。空结果输出具名 `UNAVAILABLE` |

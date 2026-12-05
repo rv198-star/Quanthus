@@ -825,17 +825,20 @@ def collect_finnhub(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     provider = config.get("finnhub", {})
     endpoint = str(provider.get("endpoint", "https://finnhub.io/api/v1")).rstrip("/")
-    category = str(provider.get("news_category", "general"))
+    categories = [
+        str(value)
+        for value in provider.get("news_categories", [provider.get("news_category", "general")])
+    ]
     symbols = [str(symbol) for symbol in provider.get("quote_symbols", ["SPY"])]
     interval_seconds = float(provider.get("request_interval_seconds", 8))
-    jobs = [("news_general", {"category": category})]
+    jobs = [("news_" + category, {"category": category}) for category in categories]
     jobs.extend(("quote_" + symbol, {"symbol": symbol}) for symbol in symbols)
     if not token:
         reason = "SECRET_NOT_REGISTERED:finnhub"
         return [
             _unavailable_record(
                 source="finnhub",
-                source_scope="global_news" if name == "news_general" else "market_background",
+                source_scope="global_news" if name.startswith("news_") else "market_background",
                 identity="finnhub:" + name,
                 title=name,
                 received_at=received_at,
@@ -853,17 +856,17 @@ def collect_finnhub(
     for name, params in jobs:
         params = dict(params)
         params["token"] = token
-        path = "/news" if name == "news_general" else "/quote"
+        path = "/news" if name.startswith("news_") else "/quote"
         url = endpoint + path + "?" + urllib.parse.urlencode(params)
         result = _paced_fetch(
             fetcher, url, last_request=last_request, interval_seconds=interval_seconds, sleep=sleep
         )
-        if name == "news_general":
+        if name.startswith("news_"):
             parsed = parse_finnhub_news(
                 result,
                 received_at=received_at,
                 knowledge_cutoff=knowledge_cutoff,
-                category=category,
+                category=params["category"],
             )
         else:
             parsed = parse_finnhub_quote(
@@ -872,7 +875,7 @@ def collect_finnhub(
                 knowledge_cutoff=knowledge_cutoff,
                 symbol=params["symbol"],
             )
-        if name == "news_general" and parsed and provider.get("page_metadata", False):
+        if name.startswith("news_") and parsed and provider.get("page_metadata", False):
             max_pages = int(provider.get("page_metadata_max_articles", 12))
             page_interval = float(provider.get("page_metadata_interval_seconds", interval_seconds))
             candidates = [record for record in parsed if _needs_page_metadata(record)]
@@ -909,7 +912,7 @@ def collect_finnhub(
             or [
                 _unavailable_record(
                     source="finnhub",
-                    source_scope="global_news" if name == "news_general" else "market_background",
+                    source_scope="global_news" if name.startswith("news_") else "market_background",
                     identity="finnhub:" + name,
                     title=name,
                     received_at=received_at,

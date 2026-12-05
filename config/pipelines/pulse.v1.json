@@ -19,6 +19,7 @@
   "finnhub": {
     "endpoint": "https://finnhub.io/api/v1",
     "news_category": "general",
+    "news_categories": ["general", "crypto"],
     "quote_symbols": ["SPY"],
     "request_interval_seconds": 8,
     "page_metadata": true,

@@ -29,7 +29,11 @@ send this scheduled deadline notification.
 
 For deployment, stage `ops/systemd/astock-daily.timer` and replace the active
 `0911-paths.conf` drop-in with the one under `ops/systemd/astock-daily@.service.d/`.
-Install the collector as `/srv/quanthus/run/astock-daily/cn01_astock_daily.py`.
+Install the collector, credential loader and mail helper under
+`/srv/quanthus/code/releases/<quanthus-commit>/astock-daily/`, then point
+`/srv/quanthus/code/current/astock-daily` at that immutable release. Runtime
+locks remain under `/srv/quanthus/run/astock-daily/`; per-job retry state
+stays with its working data under `/srv/quanthus/work/`.
 Populate `/srv/quanthus/config/node/cn01/astock-daily.env` from the example, using
 the approved Python environment with PyArrow and pinning the image digest,
 source commit and roster SHA-256. Stage `vendor_credentials.py` and

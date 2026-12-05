@@ -80,11 +80,70 @@ def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> str:
     return sha256(payload)
 
 
+def _validate_binding(
+    input_path: Path, binding_path: Path, binding: dict[str, Any]
+) -> dict[str, Any]:
+    required = (
+        "result_date",
+        "decision_cutoff",
+        "sealed_path",
+        "sealed_sha256",
+        "input_sha256",
+        "owner_batches",
+    )
+    missing = [key for key in required if key not in binding]
+    if missing:
+        raise ValueError("COMPARISON_BINDING_FIELDS_MISSING:" + ",".join(missing))
+    checks: list[dict[str, Any]] = []
+    sealed_path = Path(str(binding["sealed_path"]))
+    if not sealed_path.is_file():
+        raise ValueError("COMPARISON_SEALED_SOURCE_MISSING:" + str(sealed_path))
+    sealed_actual = sha256(sealed_path.read_bytes())
+    if sealed_actual != str(binding["sealed_sha256"]):
+        raise ValueError("COMPARISON_SEALED_SHA_MISMATCH")
+    checks.append({"kind": "sealed", "path": str(sealed_path), "sha256": sealed_actual})
+    input_actual = sha256(input_path.read_bytes())
+    expected_input = str(binding.get("input_sha256", input_actual))
+    if input_actual != expected_input:
+        raise ValueError("COMPARISON_INPUT_SHA_MISMATCH")
+    checks.append({"kind": "shared_input", "path": str(input_path), "sha256": input_actual})
+    owner_batches = binding["owner_batches"]
+    if not isinstance(owner_batches, list) or not owner_batches:
+        raise ValueError("COMPARISON_OWNER_BATCHES_REQUIRED")
+    for batch in owner_batches:
+        if not isinstance(batch, dict):
+            raise ValueError("COMPARISON_OWNER_BATCH_INVALID")
+        for key in ("batch_id", "path", "sha256", "received_at", "readable_at"):
+            if not batch.get(key):
+                raise ValueError("COMPARISON_OWNER_BATCH_FIELD_MISSING:" + key)
+        path = Path(str(batch["path"]))
+        if not path.is_file() or sha256(path.read_bytes()) != str(batch["sha256"]):
+            raise ValueError("COMPARISON_OWNER_BATCH_SHA_MISMATCH:" + str(batch["batch_id"]))
+        checks.append(
+            {
+                "kind": "owner_batch",
+                "batch_id": str(batch["batch_id"]),
+                "path": str(path),
+                "sha256": str(batch["sha256"]),
+                "received_at": batch["received_at"],
+                "readable_at": batch["readable_at"],
+            }
+        )
+    return {
+        "result_date": binding["result_date"],
+        "decision_cutoff": binding["decision_cutoff"],
+        "binding_path": str(binding_path),
+        "binding_sha256": sha256(binding_path.read_bytes()),
+        "checks": checks,
+    }
+
+
 def freeze(input_path: Path, output: Path, *, binding_path: Path) -> dict[str, Any]:
     rows = load_jsonl(input_path)
     binding = json.loads(binding_path.read_text(encoding="utf-8"))
-    if not isinstance(binding, dict) or not binding.get("result_date"):
+    if not isinstance(binding, dict):
         raise ValueError("COMPARISON_BINDING_REQUIRED")
+    validation = _validate_binding(input_path, binding_path, binding)
     frozen_rows = []
     flash_rows = []
     for index, row in enumerate(rows):
@@ -101,7 +160,8 @@ def freeze(input_path: Path, output: Path, *, binding_path: Path) -> dict[str, A
         "production_mutation": False,
         "source_path": str(input_path),
         "cutoff_binding": binding,
-        "cutoff_binding_sha256": sha256(binding_path.read_bytes()),
+        "cutoff_binding_sha256": validation["binding_sha256"],
+        "binding_validation": validation,
         "record_count": len(frozen_rows),
         "frozen_input_sha256": frozen_sha,
         "flash_input_sha256": flash_sha,
@@ -138,6 +198,49 @@ def _rows_from_payload(payload: Any, *, keys: tuple[str, ...]) -> list[dict[str,
 def load_payload(path: Path, *, keys: tuple[str, ...]) -> list[dict[str, Any]]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     return _rows_from_payload(payload, keys=keys)
+
+
+def load_flash_payload(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Expand per-batch response wrappers without counting failed batches as misses."""
+
+    if path.suffix != ".jsonl":
+        return load_payload(path, keys=("clusters", "events", "records")), []
+    batch_rows = load_jsonl(path)
+    clusters: list[dict[str, Any]] = []
+    statuses: list[dict[str, Any]] = []
+    for index, batch in enumerate(batch_rows, 1):
+        batch_id = str(batch.get("batch_id") or f"batch-{index:04d}")
+        status = str(batch.get("status") or "UNKNOWN")
+        statuses.append(
+            {
+                "batch_id": batch_id,
+                "status": status,
+                "record_ids": batch.get("record_ids", []),
+                "error": batch.get("error"),
+            }
+        )
+        if status != "ANSWERED":
+            continue
+        for local_index, cluster in enumerate(batch.get("clusters", []), 1):
+            if not isinstance(cluster, dict):
+                raise ValueError("FLASH_BATCH_CLUSTER_OBJECT_REQUIRED")
+            local_id = str(cluster.get("flash_cluster_id") or f"cluster-{local_index}")
+            clusters.append(
+                {
+                    **cluster,
+                    "flash_cluster_id": f"{batch_id}:{local_id}",
+                    "flash_batch_id": batch_id,
+                    "flash_local_cluster_id": local_id,
+                }
+            )
+    return clusters, statuses
+
+
+def _flash_evidence_key(cluster: dict[str, Any]) -> str:
+    members = sorted(_member_ids(cluster))
+    if not members:
+        return str(cluster.get("flash_cluster_id"))
+    return "event-evidence:" + sha256(canonical(members))[:24]
 
 
 def _route_value(row: dict[str, Any]) -> str:
@@ -232,20 +335,24 @@ def compare(
     carded_ids = _carded_ids(card_rows)
     clustered_map = _cluster_map(cluster_rows)
     clustered_ids = set(clustered_map)
-    flash_rows = load_payload(flash_path, keys=("clusters", "events", "records"))
+    flash_rows, flash_batch_status = load_flash_payload(flash_path)
     flash_clusters: dict[str, dict[str, Any]] = {}
-    for index, cluster in enumerate(flash_rows):
-        cluster_id = str(
-            cluster.get("flash_cluster_id")
-            or cluster.get("cluster_id")
-            or "flash-cluster:" + sha256(canonical(sorted(_member_ids(cluster))))[:24] + f":{index}"
-        )
+    for cluster in flash_rows:
+        evidence_key = _flash_evidence_key(cluster)
         existing = flash_clusters.setdefault(
-            cluster_id,
-            {**cluster, "flash_cluster_id": cluster_id, "member_event_ids": []},
+            evidence_key,
+            {
+                **cluster,
+                "flash_cluster_id": evidence_key,
+                "member_event_ids": [],
+                "batch_cluster_ids": [],
+            },
         )
         existing["member_event_ids"] = sorted(
             set(existing["member_event_ids"]) | _member_ids(cluster)
+        )
+        existing["batch_cluster_ids"] = sorted(
+            set(existing["batch_cluster_ids"]) | {str(cluster.get("flash_cluster_id"))}
         )
 
     table = []
@@ -275,6 +382,7 @@ def compare(
         table.append(
             {
                 "flash_cluster_id": flash_cluster_id,
+                "batch_cluster_ids": flash.get("batch_cluster_ids", []),
                 "member_event_ids": members,
                 "missing_input_event_ids": missing_members,
                 "known_input_event_ids": known_members,
@@ -320,6 +428,8 @@ def compare(
     (output / "EVENT-COMPARISON-TABLE.json").write_bytes(canonical(table))
     (output / "REVERSE-DAG-ONLY.json").write_bytes(canonical(reverse_dag_only))
     (output / "SUPPLY-GAPS.json").write_bytes(canonical(supply_gaps))
+    batch_status_path = output / "FLASH-BATCH-STATUS.json"
+    batch_status_path.write_bytes(canonical(flash_batch_status))
     result = {
         "schema": SCHEMA,
         "mode": "compare",
@@ -327,6 +437,11 @@ def compare(
         "frozen_input_sha256": sha256(frozen_path.read_bytes()),
         "dag_input_sha256": sha256(dag_path.read_bytes()),
         "flash_input_sha256": sha256(flash_path.read_bytes()),
+        "flash_batch_status_sha256": sha256(batch_status_path.read_bytes()),
+        "flash_batch_count": len(flash_batch_status),
+        "flash_failed_batch_count": sum(
+            status["status"] != "ANSWERED" for status in flash_batch_status
+        ),
         "record_count": len(table),
         "reverse_dag_only_count": len(reverse_dag_only),
         "reference_status": "AVAILABLE" if reference_path else "UNAVAILABLE",

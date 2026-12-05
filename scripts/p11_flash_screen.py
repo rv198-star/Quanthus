@@ -17,6 +17,15 @@ SCHEMA = "p11.flash-screen.v1"
 DEFAULT_ENDPOINT = "https://gw.72live.com/v1/chat/completions"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
 DEFAULT_KEY_ENV = "QUANTHUS_DECISION_KEY_MAGPIE"
+SYSTEM_INSTRUCTION = (
+    "Select events with substantive market, macro or industry impact. "
+    "Ignore ordinary price moves and reposts, and do not pad the result. "
+    "If no event is important, return an empty clusters array. "
+    "Return only a JSON object with a clusters array. "
+    "Each cluster must contain flash_cluster_id, member_event_ids, headline, "
+    "impacted_scope, materiality and reason. Use only supplied event IDs. "
+    "Do not use external search or tools."
+)
 
 
 def canonical(value: Any) -> bytes:
@@ -83,12 +92,7 @@ def _request(
         "messages": [
             {
                 "role": "system",
-                "content": (
-                    "Return only a JSON object with a clusters array. "
-                    "Each cluster must contain flash_cluster_id, member_event_ids, headline, "
-                    "impacted_scope, materiality and reason. Use only supplied event IDs. "
-                    "Do not use external search or tools."
-                ),
+                "content": SYSTEM_INSTRUCTION,
             },
             {
                 "role": "user",

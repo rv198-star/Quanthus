@@ -8,8 +8,8 @@
 
 1. `scripts/p11_dag_flash_compare.py freeze` 必须接收一份包含 `result_date`、实际决策截点、SEALED/INPUTS/MATTERS/BRIEF-CARDS 绑定和批次 SHA 的 binding JSON，生成 `FROZEN-INPUT.jsonl` 和去除 DAG 标签后的 `FLASH-INPUT.jsonl`。截止绑定摘要进入 `RUN-MANIFEST.json`，不再只写一个 cutoff 字符串。
 2. 现行 DAG 原样输出 route ledger、clusters 和 5+1 cards。比较器从实际簇成员和卡片成员判定入卡，不读取 `PROMOTE` 标签替代卡片事实。
-3. `scripts/p11_flash_screen.py` 通过已验证的 Chat Completions 影子入口读取 `FLASH-INPUT.jsonl`，固定使用 `deepseek-v4.1-flash`，关闭工具和外部搜索，按固定批次返回 `p11.flash-screen.v1` 集群。作业保存 prompt 摘要、response、provider/model、usage、elapsed、缺答和重试记录。
-4. `compare` 生成 `EVENT-COMPARISON-TABLE.jsonl`、`EVENT-COMPARISON-TABLE.json`、`REVERSE-DAG-ONLY.json`、`RESULT.json` 和 `SHA256SUMS`。
+3. `scripts/p11_flash_screen.py` 通过已验证的 Chat Completions 影子入口读取 `FLASH-INPUT.jsonl`，固定使用 `deepseek-v4.1-flash`，关闭工具和外部搜索，按固定批次返回 `p11.flash-screen.v1` 集群。系统指令要求只筛选有实质市场、宏观或行业影响的事件，普通行情和转载不凑数，没有重要事件时返回空集。作业保存 prompt 摘要、response、provider/model、usage、elapsed、缺答和重试记录。
+4. `compare` 接受逐批 `FLASH-RESPONSE.jsonl`，只展开 `ANSWERED` 批次。批内簇号保留批次前缀，跨批按成员事件证据合并。失败/缺答批次写入 `FLASH-BATCH-STATUS.json`，不计为 Flash 漏选。最终生成 `EVENT-COMPARISON-TABLE.jsonl`、`EVENT-COMPARISON-TABLE.json`、`REVERSE-DAG-ONLY.json`、`SUPPLY-GAPS.json`、`RESULT.json` 和 `SHA256SUMS`。
 
 ## 四类分歧
 
@@ -25,4 +25,4 @@
 
 ## 当前状态
 
-比较器和冻结输入骨架已落地，单元测试覆盖标签剥离、四类分歧和反向检查。真实窗口需要 P11 提供固定 `FROZEN-INPUT.jsonl`、DAG route ledger 和最终 SEALED 绑定后运行。结果根目录按 CN02 的 `/srv/quanthus/work/<job-id>/` 规范创建，`production_mutation=false`。Chat Completions canary 已在 CN02 返回 200，Decision API 不参与 B 路。
+比较器和冻结输入骨架已落地，离线端到端回归覆盖两批成功、局部同名簇号分开、第三批失败不计漏选。真实窗口需要 P11 提供固定 `FROZEN-INPUT.jsonl`、DAG route ledger 和最终 SEALED 绑定后运行。结果根目录按 CN02 的 `/srv/quanthus/work/<job-id>/` 规范创建，`production_mutation=false`。Chat Completions canary 已在 CN02 返回 200，Decision API 不参与 B 路。

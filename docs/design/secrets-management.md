@@ -64,6 +64,12 @@
 
 第一阶段（CLI 形态）直接在 CLI 入口调用该加载器后再执行业务逻辑；第二阶段（Docker API 形态）由该加载器生成 `KEY=VALUE` 格式文件，配合容器 `EnvironmentFile` 机制使用，加载来源仍是同一份 `vendor-keys.json`，不新增第二套凭证管理方式。
 
+部署入口为 `python3 -m quanthus.vendor_credentials --provider <id> -- <command>`。
+一次只选任务需要的供应商；未注册或缺少必需凭证时不启动子进程。可选缺省从子进程环境移除，由调用方按渠道跳过。
+用 Docker 运行 CLI 时，加 `--docker-env-stdin`，并在 `docker run` 使用 `--env-file /dev/stdin`；
+加载器把同一组赋值通过管道交给 Docker，无需挂载原始凭证文件或在节点留第二份文件。
+匿名 BaoStock Daily 不申请供应商凭证，Finnhub 和 Alpha Vantage 在 #789 中仍只是登记项。
+
 ## 同步与更新
 
 - 权威存放位置更新后，通过各节点既有的 SSH 通道将最新 `vendor-keys.json` 同步到每个节点的物化路径，覆盖写入，不保留节点本地的手工修改。

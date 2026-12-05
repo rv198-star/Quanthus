@@ -1,0 +1,224 @@
+"""Run the pinned CN01 astock Daily collector and publish a verified package."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+from datetime import date, datetime, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+DAILY = Path("/srv/quanthus/data/daily")
+WORK = Path("/srv/quanthus/work")
+LOCK = Path("/srv/quanthus/run/astock-daily/collect.lock")
+_BATCH_SIZE = 128
+_CN01_ROSTER_SIZE = 5225
+
+
+def sha(path: Path) -> str:
+    with path.open("rb") as stream:
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_json(path: Path, value: dict | list) -> None:
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps(value, sort_keys=True) + "\n")
+
+
+def read_codes(roster: Path, expected_sha: str) -> tuple[str, ...]:
+    content = roster.read_bytes()
+    if hashlib.sha256(content).hexdigest() != expected_sha:
+        raise ValueError("ROSTER_SHA_MISMATCH")
+    document = json.loads(content)
+    securities = document["securities"]
+    if not isinstance(securities, (list, dict)):
+        raise ValueError("INVALID_ROSTER")
+    codes = []
+    for security in securities:
+        value = security.strip().lower()
+        if re.fullmatch(r"[0-9]{6}", value):
+            venue = "sh" if value.startswith("6") else "sz"
+        else:
+            a, dot, b = value.partition(".")
+            venue, value = (a, b) if a in ("sh", "sz") else (b, a)
+            if not dot or venue not in ("sh", "sz") or not re.fullmatch(r"[0-9]{6}", value):
+                raise ValueError("INVALID_SECURITY")
+        codes.append(f"{venue}.{value}")
+    if len(set(codes)) != len(codes) or len(codes) != _CN01_ROSTER_SIZE:
+        raise ValueError("ROSTER_COUNT_OR_DUPLICATE")
+    return tuple(sorted(codes))
+
+
+def verify_batch(path: Path, requested: list[dict], root: Path) -> Counter:
+    reply = json.loads(path.read_bytes())
+    rows = reply.get("results")
+    if reply.get("schema") != "baostock-batch-output.v1" or not isinstance(rows, list):
+        raise ValueError("BATCH_OUTPUT_INVALID")
+    expected = {(r["code"], r["date"], r["frequency"]) for r in requested}
+    counts: Counter = Counter()
+    for row in rows:
+        request = row["request"]
+        key = request["code"], request["date"], request["frequency"]
+        if key not in expected:
+            raise ValueError("BATCH_IDENTITY_MISMATCH")
+        expected.remove(key)
+        status = row["status"]
+        records = row["records"]
+        if (status not in ("SUCCESS", "EMPTY") or not isinstance(records, list)
+                or bool(records) != (status == "SUCCESS")):
+            raise ValueError("BATCH_HAS_FAILED_OR_INVALID_ROWS")
+        rel = Path(row["receipt"]).relative_to("/job")
+        receipt = (root / rel).resolve()
+        if (not receipt.is_relative_to((path.parent / "evidence").resolve())
+                or sha(receipt) != row["receipt_sha256"]):
+            raise ValueError("BATCH_RECEIPT_MISMATCH")
+        counts[status] += 1
+    if expected:
+        raise ValueError("BATCH_MISSING_RESULTS")
+    return counts
+
+
+def collect(root: Path, image: str, market_date: str, codes: tuple[str, ...]) -> Counter:
+    requests = [
+        {"code": code, "date": market_date, "frequency": frequency}
+        for code in codes for frequency in ("1d", "5m")
+    ]
+    counts: Counter = Counter()
+    for offset in range(0, len(requests), _BATCH_SIZE):
+        batch = root / f"batch-{offset // _BATCH_SIZE:03d}"
+        evidence = batch / "evidence"
+        evidence.mkdir(parents=True)
+        requested = requests[offset:offset + _BATCH_SIZE]
+        write_json(batch / "requests.json", requested)
+        result = batch / "stdout.json"
+        with result.open("xb") as out, (batch / "stderr.log").open("xb") as err:
+            run = subprocess.run([
+                "sudo", "-n", "docker", "run", "--rm", "--pull=never", "--network=host",
+                "--user", f"{os.geteuid()}:{os.getegid()}", "--read-only", "--cap-drop=ALL",
+                "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=512m",
+                "--cpus=1.0", "--mount", f"type=bind,src={root},dst=/job",
+                image, "-m", "astock.baostock_lane", "fetch-batch",
+                "--requests-json", f"/job/{batch.name}/requests.json",
+                "--evidence-dir", f"/job/{batch.name}/evidence", "--timeout", "180",
+            ], stdout=out, stderr=err, check=False)
+        if run.returncode:
+            raise ValueError(f"BATCH_FAILED: {batch.name}")
+        counts.update(verify_batch(result, requested, root))
+    return counts
+
+
+def publish(work: Path, daily: Path, summary: dict) -> Path:
+    if (summary["total_requests"] <= 0
+            or summary["success"] + summary["empty"] != summary["total_requests"]):
+        raise ValueError("DAILY_NOT_COMPLETE")
+    package = work / "package"
+    package.mkdir()
+    summary_path = package / "collection-summary.json"
+    write_json(summary_path, summary)
+    members = {
+        path.relative_to(work).as_posix(): {"sha256": sha(path), "bytes": path.stat().st_size}
+        for path in sorted(work.glob("batch-*/stdout.json"))
+    }
+    if not members:
+        raise ValueError("NO_BATCH_MEMBERS")
+    manifest = package / "manifest.json"
+    write_json(manifest, {
+        "schema": "astock-daily-package-v1",
+        "market_date": summary["market_date"], "scope": "full", "run_id": work.name,
+        "image": summary["image"], "source_revision": summary["source_revision"],
+        "inputs": {"roster_sha256": summary["roster_sha256"]},
+        "collection_summary": summary_path.name, "collection_summary_sha256": sha(summary_path),
+        "members": members,
+    })
+    digest = sha(manifest)
+    (work / "README.md").write_text("CN01 Astock Daily. See package/manifest.json.\n")
+    (work / "chang.log").write_text(f"{summary['finished_at']} sealed {digest}\n")
+    checksums = {"package/manifest.json": digest, "package/collection-summary.json": sha(summary_path)}
+    checksums.update({key: meta["sha256"] for key, meta in members.items()})
+    with (work / "SHA256SUMS").open("x", encoding="ascii") as checks:
+        for name, expected in checksums.items():
+            if sha(work / name) != expected:
+                raise ValueError("RELEASE_MEMBER_CHANGED")
+            checks.write(f"{expected}  {name}\n")
+
+    current = daily / "current" / "CURRENT.json"
+    old = json.loads(current.read_bytes()) if current.exists() else None
+    if old is not None and old.get("schema") != "quanthus.astock-daily-current.v1":
+        raise ValueError("CURRENT_NOT_OWNED_BY_ASTOCK")
+    release = daily / "releases" / work.name
+    if release.exists():
+        raise FileExistsError("RELEASE_EXISTS")
+    (package / "READY").write_text(digest + "\n", encoding="ascii")
+    # work and releases share the data device. On EXDEV retain work and stop.
+    work.rename(release)
+    if old is None or old["market_date"] <= summary["market_date"]:
+        pointer = {
+            "schema": "quanthus.astock-daily-current.v1",
+            "market_date": summary["market_date"], "release": f"releases/{release.name}",
+            "manifest_sha256": digest,
+        }
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=current.parent, delete=False) as tmp:
+            name = Path(tmp.name)
+            try:
+                json.dump(pointer, tmp, sort_keys=True)
+                tmp.write("\n")
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.replace(name, current)
+            finally:
+                name.unlink(missing_ok=True)
+    return release
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--market-date", required=True)
+    parser.add_argument("--roster", type=Path, required=True)
+    parser.add_argument("--roster-sha256", required=True)
+    parser.add_argument("--image", required=True)
+    parser.add_argument("--source-revision", required=True)
+    args = parser.parse_args(argv)
+    try:
+        if date.fromisoformat(args.market_date).isoformat() != args.market_date:
+            raise ValueError("INVALID_MARKET_DATE")
+        if not re.fullmatch(r"(?:[^\s@]+@)?sha256:[0-9a-f]{64}", args.image):
+            raise ValueError("PINNED_IMAGE_REQUIRED")
+        if not re.fullmatch(r"[0-9a-f]{40}", args.source_revision):
+            raise ValueError("PINNED_SOURCE_REVISION_REQUIRED")
+        codes = read_codes(args.roster, args.roster_sha256)
+        os.umask(0o077)
+        LOCK.parent.mkdir(exist_ok=True)
+        with LOCK.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            day = args.market_date.replace("-", "")
+            work = WORK / f"astock-daily-{day}-{args.source_revision[:8]}-{stamp}"
+            work.mkdir()
+            counts = collect(work, args.image, args.market_date, codes)
+            release = publish(work, DAILY, {
+                "status": "SUCCESS", "market_date": args.market_date, "scope": "full",
+                "run_id": work.name, "total_requests": len(codes) * 2,
+                "success": counts["SUCCESS"], "empty": counts["EMPTY"], "failed": 0,
+                "image": args.image, "source_revision": args.source_revision,
+                "roster_sha256": args.roster_sha256,
+                "finished_at": datetime.now(timezone.utc).isoformat(),
+            })
+        print(release)
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"astock_daily_failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

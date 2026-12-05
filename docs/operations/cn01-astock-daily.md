@@ -29,7 +29,7 @@ send this scheduled deadline notification.
 
 For deployment, stage `ops/systemd/astock-daily.timer` and replace the active
 `0911-paths.conf` drop-in with the one under `ops/systemd/astock-daily@.service.d/`.
-Install the collector, credential loader and mail helper under
+Install the runner, collector, credential loader and mail helper under
 `/srv/quanthus/code/releases/<quanthus-commit>/astock-daily/`, then point
 `/srv/quanthus/code/current/astock-daily` at that immutable release. Runtime
 locks remain under `/srv/quanthus/run/astock-daily/`; per-job retry state

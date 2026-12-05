@@ -8,7 +8,7 @@ Pulse uses stable sector id `digital_assets`. It is a competing direction in the
 
 ## `digital_assets`
 
-Keywords cover BTC/Bitcoin, ETH/Ethereum, cryptoassets, stablecoins, USDT/USDC, exchanges, custody, wallets, mining, blockchain, on-chain infrastructure, quantum cryptography, encryption and AI security. The classifier retains source facts and adds tags after acquisition.
+Keywords cover BTC/Bitcoin, ETH/Ethereum, cryptoassets, stablecoins, USDT/USDC, custody, wallets, mining, blockchain and on-chain infrastructure. Exchange risk, quantum cryptography, encryption and AI security become digital-asset tags when an asset anchor is present. A standalone FX exchange-rate or generic encryption article stays in its own broader cluster. The classifier retains source facts and adds tags after acquisition.
 
 Event types include:
 

@@ -444,9 +444,25 @@ def classify_record(record: dict[str, Any], taxonomy: dict[str, Any]) -> dict[st
         )
     ).lower()
     sectors = taxonomy.get("sectors", {}) if isinstance(taxonomy, dict) else {}
-    digital = sectors.get("digital_assets", {}) if isinstance(sectors, dict) else {}
-    keywords = [str(value).lower() for value in digital.get("keywords", [])]
-    if not any(keyword in text for keyword in keywords):
+    if not isinstance(sectors, dict) or "digital_assets" not in sectors:
+        return record
+    has_asset_anchor = bool(
+        re.search(
+            r"\b(bitcoin|btc|ethereum|eth|crypto|cryptocurrency|cryptoassets|stablecoin|usdt|usdc|custody|wallet|blockchain|on-chain|mining)\b",
+            text,
+        )
+    )
+    has_quantum_context = any(
+        token in text for token in ("quantum", "post-quantum", "cryptograph", "encryption")
+    )
+    if not has_asset_anchor:
+        if has_quantum_context:
+            return {
+                **record,
+                "event_types": ["quantum_cryptography"],
+                "event_link_role": "industry_reporting",
+                "event_cluster_keys": ["quantum_cryptography"],
+            }
         return record
     event_types: list[str] = []
     if any(token in text for token in ("drop", "fall", "rout", "price", "capitulation", "surge")):

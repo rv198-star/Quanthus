@@ -2,7 +2,8 @@
 Description=Wake the CN01 Astock Daily collector every day
 
 [Timer]
-OnCalendar=*-*-* 21:30:00 Asia/Shanghai
+OnCalendar=*-*-* 17:30:00 Asia/Shanghai
+AccuracySec=1s
 Persistent=false
 Unit=astock-daily@scheduled.service
 

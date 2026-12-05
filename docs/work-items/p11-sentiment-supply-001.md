@@ -98,7 +98,7 @@ Pulse 的可用定义是：一次运行能够输出结构稳定、来源可追�
 
 ### DAG 与 DeepSeek 4.1 Flash 对照工程 — 2026-12-05
 
-比较器和冻结输入骨架已启动，见 [P11 DAG/Flash comparison](../design/p11-dag-flash-comparison.md)。真实窗口仍需 P11 提供固定 `FROZEN-INPUT.jsonl`、DAG route ledger 和 Flash 响应后运行。
+比较器和冻结输入骨架已启动，见 [P11 DAG/Flash comparison](../design/p11-dag-flash-comparison.md)。比较器现要求把 SEALED/INPUTS/MATTERS/BRIEF-CARDS、批次 SHA 和实际决策截点写进冻结 binding，按实际簇成员和卡片成员计数，单列链路缺证。真实窗口仍需 P11 提供最终绑定、DAG route ledger、簇/卡片文件和 Flash 响应后运行。
 
 ## 退出条件
 

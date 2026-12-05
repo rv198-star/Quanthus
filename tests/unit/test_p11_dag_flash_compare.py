@@ -11,7 +11,9 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
 def test_freeze_strips_dag_labels(tmp_path):
     source = tmp_path / "records.jsonl"
     write_jsonl(source, [{"article_id": 1, "title": "Quantum", "route": "DROP_LOW_VALUE"}])
-    manifest = freeze(source, tmp_path / "frozen", knowledge_cutoff="20261205130000")
+    binding = tmp_path / "binding.json"
+    binding.write_text(json.dumps({"result_date": "2026-12-07", "decision_cutoff": "09:25"}))
+    manifest = freeze(source, tmp_path / "frozen", binding_path=binding)
     flash_row = json.loads((tmp_path / "frozen" / "FLASH-INPUT.jsonl").read_text())
     assert manifest["record_count"] == 1
     assert flash_row["event_id"] == "1"
@@ -43,6 +45,30 @@ def test_compare_assigns_four_buckets_and_reverse_check(tmp_path):
         ),
         encoding="utf-8",
     )
+    cards = tmp_path / "cards.json"
+    cards.write_text(
+        json.dumps(
+            {
+                "cards": [
+                    {"card_id": "card-1", "member_event_ids": ["a"]},
+                    {"card_id": "card-2", "member_event_ids": ["d"]},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    clusters = tmp_path / "clusters.json"
+    clusters.write_text(
+        json.dumps(
+            {
+                "clusters": [
+                    {"cluster_id": "cluster-a", "member_event_ids": ["a"]},
+                    {"cluster_id": "cluster-d", "member_event_ids": ["d"]},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
     flash = tmp_path / "flash.json"
     flash.write_text(
         json.dumps(
@@ -57,11 +83,19 @@ def test_compare_assigns_four_buckets_and_reverse_check(tmp_path):
         ),
         encoding="utf-8",
     )
-    result = compare(frozen, dag, flash, tmp_path / "comparison")
+    result = compare(
+        frozen,
+        dag,
+        flash,
+        tmp_path / "comparison",
+        cards_path=cards,
+        clusters_path=clusters,
+    )
     assert result["bucket_counts"] == {
         "MATCHED_AND_CARDED": 1,
         "MATCHED_BUT_NOT_CARDED": 1,
         "NOT_IN_INPUT": 1,
         "ROUTED_LOW_VALUE": 1,
+        "LINK_EVIDENCE_MISSING": 0,
     }
     assert result["reverse_dag_only_count"] == 1

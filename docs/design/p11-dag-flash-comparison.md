@@ -6,8 +6,8 @@
 
 ## 固定步骤
 
-1. `scripts/p11_dag_flash_compare.py freeze` 生成 `FROZEN-INPUT.jsonl` 和去除 DAG 标签后的 `FLASH-INPUT.jsonl`。两份文件绑定同一输入摘要，Flash 输入只保留标题、正文、来源和时间等事实字段。
-2. 现行 DAG 原样输出 route ledger、clusters 和 5+1 cards。当前比较器把它们作为只读输入。
+1. `scripts/p11_dag_flash_compare.py freeze` 必须接收一份包含 `result_date`、实际决策截点、SEALED/INPUTS/MATTERS/BRIEF-CARDS 绑定和批次 SHA 的 binding JSON，生成 `FROZEN-INPUT.jsonl` 和去除 DAG 标签后的 `FLASH-INPUT.jsonl`。截止绑定摘要进入 `RUN-MANIFEST.json`，不再只写一个 cutoff 字符串。
+2. 现行 DAG 原样输出 route ledger、clusters 和 5+1 cards。比较器从实际簇成员和卡片成员判定入卡，不读取 `PROMOTE` 标签替代卡片事实。
 3. DeepSeek 4.1 Flash 读取 `FLASH-INPUT.jsonl`，返回 `p11.flash-screen.v1` 集群。调用方需保存 prompt、response、provider/model、usage、elapsed 和重试记录。
 4. `compare` 生成 `EVENT-COMPARISON-TABLE.jsonl`、`EVENT-COMPARISON-TABLE.json`、`REVERSE-DAG-ONLY.json`、`RESULT.json` 和 `SHA256SUMS`。
 
@@ -18,9 +18,10 @@
 | `MATCHED_AND_CARDED` | 两边识别且 DAG 已入卡 |
 | `MATCHED_BUT_NOT_CARDED` | DAG 识别但卡位晋升或排序丢失 |
 | `ROUTED_LOW_VALUE` | DAG 在路由阶段判低价值或短路 |
-| `NOT_IN_INPUT` | Flash 发现的事件不在冻结输入，回到 P10 覆盖检查 |
+| `NOT_IN_INPUT` | Flash 引用的 ID 不在冻结输入，记录为无效引用 |
+| `LINK_EVIDENCE_MISSING` | 冻结输入中存在事件，但没有可核对的 DAG route/cluster/card 链路 |
 
-反向的 DAG 已入卡、Flash 未标记事件单独写入 `REVERSE-DAG-ONLY.json`，避免把它混入四类分歧。
+反向的 DAG 已入卡、Flash 未标记事件按簇写入 `REVERSE-DAG-ONLY.json`。同窗独立参考事件清单通过 `--reference` 输入，只有它才能产生 `SUPPLY-GAPS.json`。`NOT_IN_INPUT` 不计作供数漏项。普通池、明确过滤、入簇未入卡和链路缺证分别保留在 `dag_states`。
 
 ## 当前状态
 

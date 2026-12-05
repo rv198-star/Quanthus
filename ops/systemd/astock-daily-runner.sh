@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-DAY=\${1:?market date required}
+DAY=${1:?market date required}
 CONFIG=/srv/quanthus/config/node/cn01/astock-daily/astock-daily.env
 set -a
 . "$CONFIG"

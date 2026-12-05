@@ -1,0 +1,50 @@
+name: quanthus-pulse
+
+services:
+  pulse:
+    build:
+      context: ../..
+      dockerfile: ops/pulse/Dockerfile
+    image: ${QUANTHUS_PULSE_IMAGE:-quanthus-pulse:local}
+    restart: unless-stopped
+    user: "${QUANTHUS_PULSE_UID:-998}:${QUANTHUS_PULSE_GID:-998}"
+    command:
+      - pulse-cli
+      - serve
+      - --config
+      - /srv/quanthus/config/pipelines/pulse.v1.json
+      - --secrets
+      - /run/secrets/vendor-keys.json
+      - --work-root
+      - /srv/quanthus/work
+      - --run-root
+      - /srv/quanthus/run/pulse
+      - --log-root
+      - /srv/quanthus/logs/pulse
+      - --receipt-root
+      - /srv/quanthus/receipts/pulse
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8091"
+    ports:
+      - "127.0.0.1:8091:8091"
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - /srv/quanthus/config/pipelines/pulse.v1.json:/srv/quanthus/config/pipelines/pulse.v1.json:ro
+      - /srv/quanthus/config/secrets/vendor-keys.json:/run/secrets/vendor-keys.json:ro
+      - /srv/quanthus/work:/srv/quanthus/work
+      - /srv/quanthus/run/pulse:/srv/quanthus/run/pulse
+      - /srv/quanthus/logs/pulse:/srv/quanthus/logs/pulse
+      - /srv/quanthus/receipts/pulse:/srv/quanthus/receipts/pulse
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import json,urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8091/health', timeout=2))['status'] == 'healthy'"
+      interval: 10s
+      timeout: 3s
+      retries: 12

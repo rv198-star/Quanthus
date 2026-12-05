@@ -340,6 +340,7 @@ independent cold construction remain governed.
 | P10-DATA-SUPPLY-003 | Qualify structured financial, disclosure and regulatory APIs online | P10-DATA-SUPPLY-002 | [#584](https://github.com/rv198-star/Quanthus/issues/584); source-identity/schema/time evidence per purpose; no historical PIT inference |
 | P10-DATA-SUPPLY-004 | Qualify media, RSS and institution discovery sources online | P10-DATA-SUPPLY-002 | [#585](https://github.com/rv198-star/Quanthus/issues/585); retain functional/discovery distinction and finite unresolved dispositions |
 | P10-DATA-SUPPLY-005 | Maintain an independent public astock fork and absorb bounded source capabilities | P10-DATA-SUPPLY-000; Owner clarification 2026-10-29 | [#587](https://github.com/rv198-star/Quanthus/issues/587); [subproject boundary](../astock-subproject.md); public source library does not activate a Quanthus dependency or production migration |
+| P11-SENTIMENT-SUPPLY-001 | Build the Pulse sentiment supply module over global news and market context | P10-DATA-000; P11 sentiment expert V3 | [Pulse work item](../../work-items/p11-sentiment-supply-001.md); provider package and shadow evidence are isolated from production activation |
 
 ### Historical Base preparation requirements
 

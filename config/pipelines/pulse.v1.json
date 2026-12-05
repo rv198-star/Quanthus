@@ -1,5 +1,5 @@
 {
-  "schema": "p11-sentiment-supply.v1",
+  "schema": "pulse.v1",
   "gdelt": {
     "endpoint": "https://api.gdeltproject.org/api/v2/doc/doc",
     "max_records": 50,
@@ -16,13 +16,17 @@
       "DCOILWTICO"
     ]
   },
-  "rss": {
-    "feeds": [
-      {
-        "name": "marketwatch-rss",
-        "url": "https://feeds.marketwatch.com/marketwatch/topstories/"
-      }
-    ]
+  "finnhub": {
+    "endpoint": "https://finnhub.io/api/v1",
+    "news_category": "general",
+    "quote_symbols": ["SPY"],
+    "request_interval_seconds": 8,
+    "secret_provider": "finnhub"
+  },
+  "alpha_vantage": {
+    "endpoint": "https://www.alphavantage.co/query",
+    "request_interval_seconds": 8,
+    "secret_provider": "alpha_vantage"
   },
   "tickflow": {
     "endpoint": "https://free-api.tickflow.org/v1/klines",

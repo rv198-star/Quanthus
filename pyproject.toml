@@ -25,7 +25,7 @@ supplement-sources-v3 = [
 supplement-sources-v4 = [
   "astock-sources @ https://github.com/rv198-star/astock/releases/download/sources-v0.1.4/astock_sources-0.1.4-py3-none-any.whl#sha256=2880d1e261bcbc50a35296aefab7cd66ce2a4f3a7a85de2ed53835c542583ffe",
 ]
-sentiment-supply = [
+pulse = [
   "yfinance>=0.2,<1",
 ]
 platform = [
@@ -82,7 +82,7 @@ quanthus-ods-snapshot = "quanthus.providers.ods_snapshot:main"
 quanthus-calendar-refresh = "quanthus.providers.trading_calendar:main"
 quanthus-p5-cpu-probe = "quanthus.stage_learning.p5_compute_probe:main"
 quanthus-p10-supplement = "quanthus.p10_supplement:main"
-quanthus-p11-sentiment-supply = "quanthus.p11_sentiment_supply:main"
+pulse-cli = "quanthus.pulse:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

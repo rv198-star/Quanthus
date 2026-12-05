@@ -1,0 +1,30 @@
+# Pulse 渠道能力清单
+
+**Design status:** approved for the Pulse shadow package
+
+**Delivery gate:** open for isolated use, production activation requires a separate P10 decision
+
+**Owner:** P10 data line
+
+Pulse 读取共享的 `/srv/quanthus/config/secrets/vendor-keys.json`。本清单维护字段、限额、延迟、用途和已知缺口，provider adapter 与 `src/quanthus/pulse.py` 保持同一记录契约。
+
+| Provider | Pulse 用途 | 主要接口与字段 | 频率/延迟 | 当前状态与缺口 |
+| --- | --- | --- | --- | --- |
+| Finnhub | 全球新闻、SPY 行情背景 | `news?category=general` 的 `headline/summary/url/datetime/source`；`quote` 的 `c/d/dp/h/l/o/pc/t` | 共享 API 额度；请求间隔由配置固定为至少 8 秒 | CN02 r5 新闻 100 条、SPY 1 条、HTTP 200。新闻发布时间来自 Unix `datetime`，收件时钟单独记录 |
+| Alpha Vantage | EUR/USD 即时与日线、WTI 日频 | `CURRENCY_EXCHANGE_RATE`；`FX_DAILY`；`WTI` 的 `date/value` | 请求间隔由配置固定为至少 8 秒。日线和 WTI 可能滞后 | CN02 r5 三接口 HTTP 200。`"."` 保留为 `NULL`，不转成零值 |
+| FRED | 日频宏观背景 | `DGS10`、`VIXCLS`、`DCOILWTICO` CSV | 日频，发布滞后按来源保留 | 可读时纳入宏观背景，不能作为盘中数据 |
+| TickFlow | A 股和美股科技股日线背景 | `1d` klines 的 OHLCV | 免费层日线，VIX、FX、原油代理可能空结果 | A 股和美股科技股可作背景或 proxy。空结果输出具名 `UNAVAILABLE` |
+| yfinance | 可选日线快照 | AAPL、NVDA、MSFT、EURUSD、VIX、CL、SPX 代理 | 受第三方依赖和上游策略影响 | 可选补充。安装或上游失败不拖垮其他 provider |
+| GDELT 2.0 | 全球新闻候选 | DOC `artlist` JSON | 当前 CN02 直连和代理均持续 HTTP 429 | 保留候选，暂停重试，暂不计入可用主链 |
+| MarketWatch RSS | 旧全球新闻回退 | RSS `title/description/link/pubDate` | 依赖 feed 稳定性 | 已淘汰，不进入 Pulse 配置 |
+| astock snapshot | P10 已有快照补充 | 版本化 JSON 记录 | 由 P10 另行生成 | 可选输入，不是 Pulse 运行依赖 |
+
+## 记录边界
+
+每条记录保留 `source_first_seen_at`、`source_published_at`、`received_at`、`knowledge_cutoff`、`source_scope`、`as_of`、`instrument_type` 和 `raw_response_sha`。`source_published_at` 缺失时保持 `null`，不会用收件时间替代。期货、指数、现货和 proxy 保持各自 `instrument_type`。
+
+每次运行产生 `RECORDS.jsonl`、`RUN-MANIFEST.json`、`RESULT.json` 和 `raw/`。运行结果写入 `/srv/quanthus/work/<job-id>/`，服务日志和回执写入 `/srv/quanthus/logs/pulse/` 与 `/srv/quanthus/receipts/pulse/`。`production_mutation` 固定为 `false`，生产激活需要单独的代码、timer、CURRENT 和数据发布验收。
+
+## 凭证边界
+
+Pulse 配置只声明 provider endpoint、字段和限额，不保存 token。adapter 通过共享 secrets registry 读取 provider key，日志、URL、manifest 和回执均对 `token`、`apikey` 参数做脱敏。

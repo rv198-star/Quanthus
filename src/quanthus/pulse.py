@@ -1,0 +1,1318 @@
+"""Pulse news and market-context collector.
+
+The collector owns source acquisition and a small, stable input envelope.  The
+P11 expert consumes its output separately from the astock source library.  An
+astock snapshot can be supplied as an optional JSON file when a market field is
+already produced by P10.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import http.server
+import importlib
+import io
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree
+
+SCHEMA = "pulse.v1"
+DEFAULT_CONFIG_PATH = Path("/srv/quanthus/config/pipelines/pulse.v1.json")
+DEFAULT_SECRETS_PATH = Path("/srv/quanthus/config/secrets/vendor-keys.json")
+DEFAULT_WORK_ROOT = Path("/srv/quanthus/work")
+DEFAULT_RUN_ROOT = Path("/srv/quanthus/run/pulse")
+DEFAULT_LOG_ROOT = Path("/srv/quanthus/logs/pulse")
+DEFAULT_RECEIPT_ROOT = Path("/srv/quanthus/receipts/pulse")
+Fetch = Callable[[str], "FetchResult"]
+
+
+@dataclass(frozen=True)
+class FetchResult:
+    url: str
+    status_code: int
+    body: bytes
+    content_type: str = ""
+    error: str | None = None
+
+
+def canonical(value: Any) -> bytes:
+    return (
+        json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode()
+
+
+def sha256(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def now_utc() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def http_fetch(url: str, timeout: float = 20.0, max_bytes: int = 1_048_576) -> FetchResult:
+    request = urllib.request.Request(url, headers={"User-Agent": "Quanthus-Pulse/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+            body = response.read(max_bytes + 1)
+            if len(body) > max_bytes:
+                return FetchResult(url, int(response.status), b"", error="RESPONSE_TOO_LARGE")
+            return FetchResult(
+                url,
+                int(response.status),
+                body,
+                response.headers.get_content_type(),
+            )
+    except urllib.error.HTTPError as exc:
+        body = exc.read(max_bytes + 1)
+        if len(body) > max_bytes:
+            body = b""
+        return FetchResult(url, int(exc.code), body, error=f"HTTPError:{exc}")
+    except Exception as exc:  # network errors are source-local failures
+        return FetchResult(url, 0, b"", error=f"{type(exc).__name__}:{exc}")
+
+
+def _safe_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    query = [
+        (key, "<redacted>" if key in {"token", "apikey"} else value)
+        for key, value in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    ]
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(query), "")
+    )
+
+
+def _safe_fetch(fetcher: Fetch, url: str) -> FetchResult:
+    result = fetcher(url)
+    return FetchResult(
+        _safe_url(result.url), result.status_code, result.body, result.content_type, result.error
+    )
+
+
+def load_vendor_secrets(path: Path = DEFAULT_SECRETS_PATH) -> dict[str, str]:
+    """Read provider keys from the shared P10 registry without copying them to Pulse config."""
+
+    configured = os.environ.get("QUANTHUS_SECRETS_PATH")
+    secrets_path = Path(configured) if configured else path
+    payload = json.loads(secrets_path.read_bytes())
+    providers = payload.get("providers", payload)
+    if not isinstance(providers, dict):
+        raise ValueError("PULSE_VENDOR_REGISTRY_INVALID")
+    return {
+        name: value["key"]
+        for name, value in providers.items()
+        if isinstance(value, dict) and isinstance(value.get("key"), str) and value["key"]
+    }
+
+
+def _provider_key(secrets: dict[str, str], provider: str) -> str | None:
+    key = secrets.get(provider)
+    return key if key else None
+
+
+def _record(
+    *,
+    source: str,
+    source_scope: str,
+    received_at: str,
+    knowledge_cutoff: str,
+    raw_response_sha: str,
+    **fields: Any,
+) -> dict[str, Any]:
+    return {
+        "title": fields.pop("title", None),
+        "body": fields.pop("body", None),
+        "url": fields.pop("url", None),
+        "source": source,
+        "source_first_seen_at": fields.pop("source_first_seen_at", received_at),
+        "source_published_at": fields.pop("source_published_at", None),
+        "received_at": received_at,
+        "knowledge_cutoff": knowledge_cutoff,
+        "source_scope": source_scope,
+        "raw_response_sha": raw_response_sha,
+        **fields,
+    }
+
+
+def _gdelt_time(value: Any) -> str | None:
+    if not isinstance(value, str) or not re.fullmatch(r"\d{14}", value):
+        return None
+    return (
+        f"{value[:4]}-{value[4:6]}-{value[6:8]}T{value[8:10]}:{value[10:12]}:{value[12:14]}+00:00"
+    )
+
+
+def parse_gdelt(
+    result: FetchResult, *, received_at: str, knowledge_cutoff: str, query: str
+) -> list[dict[str, Any]]:
+    if result.status_code != 200:
+        return []
+    try:
+        payload = json.loads(result.body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    records = []
+    for article in payload.get("articles", []):
+        if not isinstance(article, dict) or not article.get("url") or not article.get("title"):
+            continue
+        records.append(
+            _record(
+                title=str(article["title"]),
+                body=None,
+                url=str(article["url"]),
+                source="gdelt-doc",
+                source_scope="global_news",
+                source_first_seen_at=_gdelt_time(article.get("seendate")) or received_at,
+                received_at=received_at,
+                knowledge_cutoff=knowledge_cutoff,
+                raw_response_sha=sha256(result.body),
+                topic=query,
+                domain=article.get("domain"),
+                language=article.get("language"),
+                source_country=article.get("sourcecountry"),
+                clock_precision="second" if _gdelt_time(article.get("seendate")) else "unknown",
+            )
+        )
+    return records
+
+
+def parse_fred(
+    result: FetchResult,
+    *,
+    received_at: str,
+    knowledge_cutoff: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> list[dict[str, Any]]:
+    if result.status_code != 200:
+        return []
+    try:
+        body = result.body
+        if body.startswith(b"PK"):
+            with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                csv_name = next(name for name in archive.namelist() if name.endswith(".csv"))
+                body = archive.read(csv_name)
+        rows = csv.DictReader(io.StringIO(body.decode("utf-8")))
+    except (UnicodeDecodeError, KeyError, StopIteration, zipfile.BadZipFile):
+        return []
+    records = []
+    for row in rows:
+        date = row.get("DATE") or row.get("observation_date")
+        if not date:
+            continue
+        if start_date and date < start_date:
+            continue
+        if end_date and date > end_date:
+            continue
+        for series, value in row.items():
+            if series in {"DATE", "observation_date"} or value in (None, "") or value == ".":
+                continue
+            records.append(
+                _record(
+                    title=series,
+                    body=None,
+                    url=result.url,
+                    source="fred",
+                    source_scope="macro_background",
+                    received_at=received_at,
+                    knowledge_cutoff=knowledge_cutoff,
+                    raw_response_sha=sha256(result.body),
+                    series=series,
+                    value=value,
+                    as_of=date,
+                    clock_precision="day",
+                )
+            )
+    return records
+
+
+def parse_rss(
+    result: FetchResult, *, received_at: str, knowledge_cutoff: str, source: str
+) -> list[dict[str, Any]]:
+    if result.status_code != 200:
+        return []
+    try:
+        root = ElementTree.fromstring(result.body)
+    except ElementTree.ParseError:
+        return []
+    records = []
+    for item in root.iter():
+        if item.tag.rsplit("}", 1)[-1] != "item":
+            continue
+        values = {child.tag.rsplit("}", 1)[-1]: (child.text or "").strip() for child in item}
+        title = values.get("title")
+        url = values.get("link")
+        if not title or not url:
+            continue
+        published = values.get("pubDate")
+        published_at = None
+        if published:
+            try:
+                published_at = parsedate_to_datetime(published).isoformat()
+            except (TypeError, ValueError, OverflowError):
+                published_at = None
+        records.append(
+            _record(
+                title=title,
+                body=values.get("description"),
+                url=url,
+                source=source,
+                source_scope="global_news",
+                source_first_seen_at=received_at,
+                source_published_at=published_at,
+                received_at=received_at,
+                knowledge_cutoff=knowledge_cutoff,
+                raw_response_sha=sha256(result.body),
+                item_id=values.get("guid"),
+                clock_precision="second" if published_at else "unknown",
+            )
+        )
+    return records
+
+
+def _unix_time(value: Any) -> str | None:
+    try:
+        return datetime.fromtimestamp(int(value), tz=timezone.utc).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def parse_finnhub_news(
+    result: FetchResult, *, received_at: str, knowledge_cutoff: str, category: str
+) -> list[dict[str, Any]]:
+    if result.status_code != 200:
+        return []
+    try:
+        payload = json.loads(result.body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    if not isinstance(payload, list):
+        return []
+    raw_sha = sha256(result.body)
+    records = []
+    for article in payload:
+        if not isinstance(article, dict):
+            continue
+        title = article.get("headline") or article.get("title")
+        if not title:
+            continue
+        records.append(
+            _record(
+                title=str(title),
+                body=article.get("summary"),
+                url=article.get("url"),
+                source="finnhub",
+                source_scope="global_news",
+                source_first_seen_at=received_at,
+                source_published_at=_unix_time(article.get("datetime")),
+                received_at=received_at,
+                knowledge_cutoff=knowledge_cutoff,
+                raw_response_sha=raw_sha,
+                topic=category,
+                article_id=article.get("id"),
+                source_identity="finnhub:news?category=" + category,
+                publisher=article.get("source"),
+                clock_precision="second" if article.get("datetime") else "unknown",
+            )
+        )
+    return records
+
+
+def parse_finnhub_quote(
+    result: FetchResult, *, received_at: str, knowledge_cutoff: str, symbol: str
+) -> list[dict[str, Any]]:
+    if result.status_code != 200:
+        return []
+    try:
+        payload = json.loads(result.body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    if not isinstance(payload, dict) or not payload:
+        return []
+    return [
+        _record(
+            title=symbol,
+            body=None,
+            url=result.url,
+            source="finnhub",
+            source_scope="market_background",
+            received_at=received_at,
+            knowledge_cutoff=knowledge_cutoff,
+            raw_response_sha=sha256(result.body),
+            symbol=symbol,
+            instrument_type="equity",
+            as_of=received_at,
+            values=payload,
+            source_identity="finnhub:quote",
+            clock_precision="second",
+        )
+    ]
+
+
+def parse_alpha_currency_exchange(
+    result: FetchResult, *, received_at: str, knowledge_cutoff: str
+) -> list[dict[str, Any]]:
+    if result.status_code != 200:
+        return []
+    try:
+        payload = json.loads(result.body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    values = payload.get("Realtime Currency Exchange Rate") if isinstance(payload, dict) else None
+    if not isinstance(values, dict):
+        return []
+    return [
+        _record(
+            title="EUR/USD",
+            body=None,
+            url=result.url,
+            source="alpha_vantage",
+            source_scope="market_background",
+            received_at=received_at,
+            knowledge_cutoff=knowledge_cutoff,
+            raw_response_sha=sha256(result.body),
+            symbol="EURUSD",
+            instrument_type="spot",
+            as_of=values.get("6. Last Refreshed") or received_at,
+            values=values,
+            source_identity="alpha_vantage:CURRENCY_EXCHANGE_RATE",
+            clock_precision="second",
+        )
+    ]
+
+
+def parse_alpha_fx_daily(
+    result: FetchResult, *, received_at: str, knowledge_cutoff: str
+) -> list[dict[str, Any]]:
+    if result.status_code != 200:
+        return []
+    try:
+        payload = json.loads(result.body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    series = payload.get("Time Series FX (Daily)") if isinstance(payload, dict) else None
+    if not isinstance(series, dict) or not series:
+        return []
+    as_of = sorted(series)[-1]
+    return [
+        _record(
+            title="EUR/USD",
+            body=None,
+            url=result.url,
+            source="alpha_vantage",
+            source_scope="market_background",
+            received_at=received_at,
+            knowledge_cutoff=knowledge_cutoff,
+            raw_response_sha=sha256(result.body),
+            symbol="EURUSD",
+            instrument_type="spot",
+            as_of=as_of,
+            values=series[as_of],
+            source_identity="alpha_vantage:FX_DAILY",
+            clock_precision="day",
+        )
+    ]
+
+
+def parse_alpha_wti(
+    result: FetchResult, *, received_at: str, knowledge_cutoff: str
+) -> list[dict[str, Any]]:
+    if result.status_code != 200:
+        return []
+    try:
+        payload = json.loads(result.body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return []
+    values = dict(rows[0])
+    if values.get("value") == ".":
+        values["value"] = None
+    return [
+        _record(
+            title="WTI",
+            body=None,
+            url=result.url,
+            source="alpha_vantage",
+            source_scope="market_background",
+            received_at=received_at,
+            knowledge_cutoff=knowledge_cutoff,
+            raw_response_sha=sha256(result.body),
+            symbol="WTI",
+            instrument_type="commodity_proxy",
+            as_of=values.get("date"),
+            values=values,
+            source_identity="alpha_vantage:WTI",
+            clock_precision="day",
+            status="OK_NULL_VALUE" if values.get("value") is None else "OK",
+        )
+    ]
+
+
+def _market_kind(symbol: str) -> str:
+    if symbol.endswith("=F"):
+        return "future"
+    if symbol.startswith("^"):
+        return "index"
+    if symbol.endswith("=X"):
+        return "spot"
+    return "spot"
+
+
+def collect_yfinance(
+    symbols: Iterable[str], *, received_at: str, knowledge_cutoff: str
+) -> tuple[list[dict[str, Any]], str | None]:
+    try:
+        yfinance = importlib.import_module("yfinance")
+    except ImportError:
+        return [], "OPTIONAL_DEPENDENCY_UNAVAILABLE:yfinance"
+    records: list[dict[str, Any]] = []
+    for symbol in symbols:
+        try:
+            frame = yfinance.Ticker(symbol).history(period="5d", interval="1d", auto_adjust=False)
+            for index, row in frame.iterrows():
+                values = {str(key): _json_value(value) for key, value in row.items()}
+                as_of = index.isoformat() if hasattr(index, "isoformat") else str(index)
+                raw = canonical({"symbol": symbol, "as_of": as_of, "values": values})
+                records.append(
+                    _record(
+                        title=symbol,
+                        body=None,
+                        url="https://finance.yahoo.com/",
+                        source="yfinance",
+                        source_scope="market_background",
+                        received_at=received_at,
+                        knowledge_cutoff=knowledge_cutoff,
+                        raw_response_sha=sha256(raw),
+                        symbol=symbol,
+                        instrument_type=_market_kind(symbol),
+                        as_of=as_of,
+                        values=values,
+                        clock_precision="day",
+                    )
+                )
+        except Exception as exc:  # one symbol must not hide other symbols
+            records.append(
+                _record(
+                    title=symbol,
+                    body=None,
+                    url="https://finance.yahoo.com/",
+                    source="yfinance",
+                    source_scope="market_background",
+                    received_at=received_at,
+                    knowledge_cutoff=knowledge_cutoff,
+                    raw_response_sha=sha256(symbol.encode()),
+                    symbol=symbol,
+                    instrument_type=_market_kind(symbol),
+                    status="UNAVAILABLE",
+                    reason=f"{type(exc).__name__}:{exc}",
+                )
+            )
+    return records, None
+
+
+def _tickflow_kind(symbol: str) -> str:
+    if symbol.endswith(".SH") or symbol.endswith(".SZ"):
+        return "A_share_background"
+    if symbol.endswith(".US"):
+        return "US_equity_proxy"
+    return "unsupported_proxy_attempt"
+
+
+def collect_tickflow(
+    symbols: Iterable[str],
+    *,
+    endpoint: str,
+    period: str,
+    count: int,
+    received_at: str,
+    knowledge_cutoff: str,
+    fetcher: Fetch,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    records: list[dict[str, Any]] = []
+    statuses: list[dict[str, Any]] = []
+    for symbol in symbols:
+        query = urllib.parse.urlencode({"symbol": symbol, "period": period, "count": count})
+        url = f"{endpoint}?{query}"
+        result = fetcher(url)
+        raw_sha = sha256(result.body)
+        parsed: list[dict[str, Any]] = []
+        try:
+            payload = json.loads(result.body)
+            data = payload.get("data", {})
+            timestamps = data.get("timestamp", [])
+            fields = {
+                key: data.get(key, [])
+                for key in ("open", "high", "low", "close", "volume", "amount")
+            }
+            for index, timestamp in enumerate(timestamps):
+                values = {
+                    key: values[index] for key, values in fields.items() if index < len(values)
+                }
+                as_of = datetime.fromtimestamp(int(timestamp) / 1000, tz=timezone.utc).isoformat()
+                parsed.append(
+                    _record(
+                        title=symbol,
+                        body=None,
+                        url=url,
+                        source="tickflow",
+                        source_scope="market_background",
+                        received_at=received_at,
+                        knowledge_cutoff=knowledge_cutoff,
+                        raw_response_sha=raw_sha,
+                        symbol=symbol,
+                        instrument_type=_tickflow_kind(symbol),
+                        as_of=as_of,
+                        values=values,
+                        clock_precision="day",
+                    )
+                )
+        except (TypeError, ValueError, json.JSONDecodeError, OverflowError):
+            parsed = []
+        if not parsed:
+            parsed.append(
+                _record(
+                    title=symbol,
+                    body=None,
+                    url=url,
+                    source="tickflow",
+                    source_scope="market_background",
+                    received_at=received_at,
+                    knowledge_cutoff=knowledge_cutoff,
+                    raw_response_sha=raw_sha,
+                    symbol=symbol,
+                    instrument_type=_tickflow_kind(symbol),
+                    status="UNAVAILABLE",
+                    reason=result.error or "EMPTY_RESULT",
+                )
+            )
+        records.extend(parsed)
+        statuses.append(
+            {
+                "source": "tickflow",
+                "symbol": symbol,
+                "url": url,
+                "status_code": result.status_code,
+                "records": len(parsed),
+                "raw_response_sha": raw_sha,
+                "error": result.error,
+            }
+        )
+    return records, statuses
+
+
+def _unavailable_record(
+    *,
+    source: str,
+    source_scope: str,
+    identity: str,
+    title: str,
+    received_at: str,
+    knowledge_cutoff: str,
+    reason: str,
+) -> dict[str, Any]:
+    return _record(
+        title=title,
+        body=None,
+        url=None,
+        source=source,
+        source_scope=source_scope,
+        received_at=received_at,
+        knowledge_cutoff=knowledge_cutoff,
+        raw_response_sha=sha256(reason.encode()),
+        source_identity=identity,
+        status="UNAVAILABLE",
+        reason=reason,
+        clock_precision="unknown",
+    )
+
+
+def _paced_fetch(
+    fetcher: Fetch,
+    url: str,
+    *,
+    last_request: list[float | None],
+    interval_seconds: float,
+    sleep: Callable[[float], None],
+) -> FetchResult:
+    if last_request[0] is not None:
+        delay = interval_seconds - (time.monotonic() - last_request[0])
+        if delay > 0:
+            sleep(delay)
+    result = _safe_fetch(fetcher, url)
+    last_request[0] = time.monotonic()
+    return result
+
+
+def collect_finnhub(
+    config: dict[str, Any],
+    *,
+    token: str | None,
+    received_at: str,
+    knowledge_cutoff: str,
+    fetcher: Fetch,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    provider = config.get("finnhub", {})
+    endpoint = str(provider.get("endpoint", "https://finnhub.io/api/v1")).rstrip("/")
+    category = str(provider.get("news_category", "general"))
+    symbols = [str(symbol) for symbol in provider.get("quote_symbols", ["SPY"])]
+    interval_seconds = float(provider.get("request_interval_seconds", 8))
+    jobs = [("news_general", {"category": category})]
+    jobs.extend(("quote_" + symbol, {"symbol": symbol}) for symbol in symbols)
+    if not token:
+        reason = "SECRET_NOT_REGISTERED:finnhub"
+        return [
+            _unavailable_record(
+                source="finnhub",
+                source_scope="global_news" if name == "news_general" else "market_background",
+                identity="finnhub:" + name,
+                title=name,
+                received_at=received_at,
+                knowledge_cutoff=knowledge_cutoff,
+                reason=reason,
+            )
+            for name, _ in jobs
+        ], [
+            {"source": "finnhub", "request": name, "status": "UNAVAILABLE", "error": reason}
+            for name, _ in jobs
+        ]
+    records: list[dict[str, Any]] = []
+    statuses: list[dict[str, Any]] = []
+    last_request: list[float | None] = [None]
+    for name, params in jobs:
+        params = dict(params)
+        params["token"] = token
+        path = "/news" if name == "news_general" else "/quote"
+        url = endpoint + path + "?" + urllib.parse.urlencode(params)
+        result = _paced_fetch(
+            fetcher, url, last_request=last_request, interval_seconds=interval_seconds, sleep=sleep
+        )
+        if name == "news_general":
+            parsed = parse_finnhub_news(
+                result,
+                received_at=received_at,
+                knowledge_cutoff=knowledge_cutoff,
+                category=category,
+            )
+        else:
+            parsed = parse_finnhub_quote(
+                result,
+                received_at=received_at,
+                knowledge_cutoff=knowledge_cutoff,
+                symbol=params["symbol"],
+            )
+        records.extend(
+            parsed
+            or [
+                _unavailable_record(
+                    source="finnhub",
+                    source_scope="global_news" if name == "news_general" else "market_background",
+                    identity="finnhub:" + name,
+                    title=name,
+                    received_at=received_at,
+                    knowledge_cutoff=knowledge_cutoff,
+                    reason=(
+                        result.error or f"HTTP_{result.status_code}"
+                        if result.status_code
+                        else "NO_RESPONSE"
+                    ),
+                )
+            ]
+        )
+        statuses.append(
+            {
+                "source": "finnhub",
+                "request": name,
+                "url": result.url,
+                "status_code": result.status_code,
+                "records": len(parsed),
+                "raw_response_sha": sha256(result.body),
+                "error": result.error,
+            }
+        )
+    return records, statuses
+
+
+def collect_alpha_vantage(
+    config: dict[str, Any],
+    *,
+    token: str | None,
+    received_at: str,
+    knowledge_cutoff: str,
+    fetcher: Fetch,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    provider = config.get("alpha_vantage", {})
+    endpoint = str(provider.get("endpoint", "https://www.alphavantage.co/query"))
+    interval_seconds = float(provider.get("request_interval_seconds", 8))
+    jobs = [
+        (
+            "currency_exchange_rate_eurusd",
+            {"function": "CURRENCY_EXCHANGE_RATE", "from_currency": "EUR", "to_currency": "USD"},
+        ),
+        (
+            "fx_daily_eurusd",
+            {
+                "function": "FX_DAILY",
+                "from_symbol": "EUR",
+                "to_symbol": "USD",
+                "outputsize": "compact",
+            },
+        ),
+        ("wti_daily", {"function": "WTI", "interval": "daily"}),
+    ]
+    if not token:
+        reason = "SECRET_NOT_REGISTERED:alpha_vantage"
+        return [
+            _unavailable_record(
+                source="alpha_vantage",
+                source_scope="market_background",
+                identity="alpha_vantage:" + name,
+                title=name,
+                received_at=received_at,
+                knowledge_cutoff=knowledge_cutoff,
+                reason=reason,
+            )
+            for name, _ in jobs
+        ], [
+            {"source": "alpha_vantage", "request": name, "status": "UNAVAILABLE", "error": reason}
+            for name, _ in jobs
+        ]
+    records: list[dict[str, Any]] = []
+    statuses: list[dict[str, Any]] = []
+    last_request: list[float | None] = [None]
+    for name, params in jobs:
+        params = {**params, "apikey": token}
+        url = endpoint + "?" + urllib.parse.urlencode(params)
+        result = _paced_fetch(
+            fetcher, url, last_request=last_request, interval_seconds=interval_seconds, sleep=sleep
+        )
+        if name == "currency_exchange_rate_eurusd":
+            parsed = parse_alpha_currency_exchange(
+                result, received_at=received_at, knowledge_cutoff=knowledge_cutoff
+            )
+        elif name == "fx_daily_eurusd":
+            parsed = parse_alpha_fx_daily(
+                result, received_at=received_at, knowledge_cutoff=knowledge_cutoff
+            )
+        else:
+            parsed = parse_alpha_wti(
+                result, received_at=received_at, knowledge_cutoff=knowledge_cutoff
+            )
+        records.extend(
+            parsed
+            or [
+                _unavailable_record(
+                    source="alpha_vantage",
+                    source_scope="market_background",
+                    identity="alpha_vantage:" + name,
+                    title=name,
+                    received_at=received_at,
+                    knowledge_cutoff=knowledge_cutoff,
+                    reason=(
+                        result.error or f"HTTP_{result.status_code}"
+                        if result.status_code
+                        else "NO_RESPONSE"
+                    ),
+                )
+            ]
+        )
+        statuses.append(
+            {
+                "source": "alpha_vantage",
+                "request": name,
+                "url": result.url,
+                "status_code": result.status_code,
+                "records": len(parsed),
+                "raw_response_sha": sha256(result.body),
+                "error": result.error,
+            }
+        )
+    return records, statuses
+
+
+def _json_value(value: Any) -> Any:
+    if value is None:
+        return None
+    if hasattr(value, "item"):
+        value = value.item()
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value if isinstance(value, (str, int, float, bool)) else str(value)
+
+
+def load_astock_snapshot(
+    path: Path, *, received_at: str, knowledge_cutoff: str
+) -> list[dict[str, Any]]:
+    payload = json.loads(path.read_bytes())
+    rows = payload.get("records", payload) if isinstance(payload, dict) else payload
+    if not isinstance(rows, list):
+        raise ValueError("ASTOCK_SNAPSHOT_RECORDS_REQUIRED")
+    records = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("ASTOCK_SNAPSHOT_ROW_INVALID")
+        raw = canonical(row)
+        records.append(
+            _record(
+                title=row.get("title") or row.get("symbol"),
+                body=row.get("body"),
+                url=row.get("url"),
+                source="astock",
+                source_scope=row.get("source_scope", "market_background"),
+                received_at=received_at,
+                knowledge_cutoff=knowledge_cutoff,
+                raw_response_sha=row.get("raw_response_sha", sha256(raw)),
+                **{
+                    key: value
+                    for key, value in row.items()
+                    if key not in {"source", "raw_response_sha"}
+                },
+            )
+        )
+    return records
+
+
+def build_urls(config: dict[str, Any], *, since: str, until: str) -> list[tuple[str, str]]:
+    urls: list[tuple[str, str]] = []
+    for query in config.get("gdelt", {}).get("queries", []):
+        params = urllib.parse.urlencode(
+            {
+                "query": query,
+                "mode": "artlist",
+                "format": "json",
+                "maxrecords": config.get("gdelt", {}).get("max_records", 50),
+                "sort": "HybridRel",
+                "startdatetime": since,
+                "enddatetime": until,
+            }
+        )
+        urls.append(("gdelt", f"{config['gdelt']['endpoint']}?{params}"))
+    for series in config.get("fred", {}).get("series", []):
+        params = urllib.parse.urlencode(
+            {
+                "id": series,
+                "cosd": f"{since[:4]}-{since[4:6]}-{since[6:8]}",
+                "coed": f"{until[:4]}-{until[4:6]}-{until[6:8]}",
+            }
+        )
+        urls.append(("fred", f"{config['fred']['endpoint']}?{params}"))
+    for feed in config.get("rss", {}).get("feeds", []):
+        urls.append((f"rss:{feed['name']}", feed["url"]))
+    return urls
+
+
+def run(
+    config: dict[str, Any],
+    output: Path,
+    *,
+    since: str,
+    until: str,
+    fetcher: Fetch = http_fetch,
+    clock: Callable[[], str] = now_utc,
+    secrets_path: Path = DEFAULT_SECRETS_PATH,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    if config.get("schema") != SCHEMA:
+        raise ValueError("PULSE_CONFIG_INVALID")
+    received_at = clock()
+    records: list[dict[str, Any]] = []
+    source_status: list[dict[str, Any]] = []
+    try:
+        secrets = load_vendor_secrets(secrets_path)
+    except FileNotFoundError:
+        secrets = {}
+    raw_dir = output / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+
+    provider_request_number = [0]
+
+    def capture_provider_fetch(url: str) -> FetchResult:
+        provider_request_number[0] += 1
+        result = _safe_fetch(fetcher, url)
+        if result.body:
+            raw_sha = sha256(result.body)
+            (raw_dir / f"provider-{provider_request_number[0]:02d}-{raw_sha}.bin").write_bytes(
+                result.body
+            )
+        return result
+
+    for kind, url in build_urls(config, since=since, until=until):
+        fetch_result = _safe_fetch(fetcher, url)
+        raw_sha = sha256(fetch_result.body)
+        if fetch_result.body:
+            (raw_dir / f"{kind}-{raw_sha}.bin").write_bytes(fetch_result.body)
+        if kind == "gdelt":
+            parsed = parse_gdelt(
+                fetch_result, received_at=received_at, knowledge_cutoff=until, query=url
+            )
+        elif kind == "fred":
+            parsed = parse_fred(
+                fetch_result,
+                received_at=received_at,
+                knowledge_cutoff=until,
+                start_date=f"{since[:4]}-{since[4:6]}-{since[6:8]}",
+                end_date=f"{until[:4]}-{until[4:6]}-{until[6:8]}",
+            )
+        else:
+            parsed = parse_rss(
+                fetch_result,
+                received_at=received_at,
+                knowledge_cutoff=until,
+                source=kind.split(":", 1)[1],
+            )
+        records.extend(parsed)
+        source_status.append(
+            {
+                "source": kind.split(":", 1)[0],
+                "url": url,
+                "status_code": fetch_result.status_code,
+                "records": len(parsed),
+                "raw_response_sha": raw_sha,
+                "error": fetch_result.error,
+            }
+        )
+    finnhub_records: list[dict[str, Any]] = []
+    finnhub_status: list[dict[str, Any]] = []
+    if "finnhub" in config:
+        finnhub_records, finnhub_status = collect_finnhub(
+            config,
+            token=_provider_key(secrets, "finnhub"),
+            received_at=received_at,
+            knowledge_cutoff=until,
+            fetcher=capture_provider_fetch,
+            sleep=sleep,
+        )
+    records.extend(finnhub_records)
+    source_status.extend(finnhub_status)
+    alpha_records: list[dict[str, Any]] = []
+    alpha_status: list[dict[str, Any]] = []
+    if "alpha_vantage" in config:
+        alpha_records, alpha_status = collect_alpha_vantage(
+            config,
+            token=_provider_key(secrets, "alpha_vantage"),
+            received_at=received_at,
+            knowledge_cutoff=until,
+            fetcher=capture_provider_fetch,
+            sleep=sleep,
+        )
+    records.extend(alpha_records)
+    source_status.extend(alpha_status)
+    market_records, market_error = collect_yfinance(
+        config.get("market", {}).get("symbols", []), received_at=received_at, knowledge_cutoff=until
+    )
+    records.extend(market_records)
+    source_status.append(
+        {"source": "yfinance", "records": len(market_records), "error": market_error}
+    )
+    tickflow_records, tickflow_status = collect_tickflow(
+        config.get("tickflow", {}).get("symbols", []),
+        endpoint=config.get("tickflow", {}).get("endpoint", ""),
+        period=config.get("tickflow", {}).get("period", "1d"),
+        count=config.get("tickflow", {}).get("count", 5),
+        received_at=received_at,
+        knowledge_cutoff=until,
+        fetcher=fetcher,
+    )
+    records.extend(tickflow_records)
+    source_status.extend(tickflow_status)
+    snapshot = config.get("astock_snapshot")
+    if snapshot:
+        before = len(records)
+        records.extend(
+            load_astock_snapshot(Path(snapshot), received_at=received_at, knowledge_cutoff=until)
+        )
+        source_status.append(
+            {"source": "astock", "records": len(records) - before, "mode": "optional_snapshot"}
+        )
+    records.sort(
+        key=lambda row: (
+            str(row.get("source")),
+            str(row.get("url")),
+            str(row.get("as_of", "")),
+            str(row.get("title", "")),
+        )
+    )
+    output.mkdir(parents=True, exist_ok=True)
+    records_path = output / "RECORDS.jsonl"
+    records_path.write_text("".join(canonical(row).decode() for row in records))
+    manifest = {
+        "schema": SCHEMA,
+        "execution": {"production_mutation": False, "module": "Pulse"},
+        "knowledge_cutoff": until,
+        "received_at": received_at,
+        "record_count": len(records),
+        "records_sha256": sha256(records_path.read_bytes()),
+        "sources": source_status,
+    }
+    (output / "RUN-MANIFEST.json").write_bytes(canonical(manifest))
+    output_result = {
+        "status": "RUN_COMPLETE",
+        "schema": SCHEMA,
+        "record_count": len(records),
+        "records_sha256": manifest["records_sha256"],
+        "source_status": source_status,
+        "production_mutation": False,
+    }
+    (output / "RESULT.json").write_bytes(canonical(output_result))
+    checksum_lines = []
+    for path in sorted(
+        path for path in output.rglob("*") if path.is_file() and path.name != "SHA256SUMS"
+    ):
+        checksum_lines.append(f"{sha256(path.read_bytes())}  {path.relative_to(output)}")
+    (output / "SHA256SUMS").write_text("\n".join(checksum_lines) + "\n")
+    return output_result
+
+
+def resolve_job_output(job_id: str, work_root: Path = DEFAULT_WORK_ROOT) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", job_id):
+        raise ValueError("PULSE_JOB_ID_INVALID")
+    return work_root / job_id
+
+
+def write_receipt(
+    *,
+    result: dict[str, Any],
+    job_id: str,
+    output: Path,
+    receipt_root: Path = DEFAULT_RECEIPT_ROOT,
+) -> Path:
+    receipt_root.mkdir(parents=True, exist_ok=True)
+    receipt = receipt_root / f"{job_id}.json"
+    payload = {
+        "schema": "pulse.receipt.v1",
+        "job_id": job_id,
+        "output": str(output),
+        "status": result.get("status"),
+        "schema_version": result.get("schema"),
+        "record_count": result.get("record_count"),
+        "records_sha256": result.get("records_sha256"),
+        "production_mutation": False,
+    }
+    receipt.write_bytes(canonical(payload))
+    return receipt
+
+
+class PulseService:
+    def __init__(
+        self,
+        *,
+        config_path: Path,
+        secrets_path: Path = DEFAULT_SECRETS_PATH,
+        work_root: Path = DEFAULT_WORK_ROOT,
+        run_root: Path = DEFAULT_RUN_ROOT,
+        log_root: Path = DEFAULT_LOG_ROOT,
+        receipt_root: Path = DEFAULT_RECEIPT_ROOT,
+    ) -> None:
+        self.config_path = config_path
+        self.secrets_path = secrets_path
+        self.work_root = work_root
+        self.run_root = run_root
+        self.log_root = log_root
+        self.receipt_root = receipt_root
+        self._run_lock = threading.Lock()
+
+    def _log(self, payload: dict[str, Any]) -> None:
+        self.log_root.mkdir(parents=True, exist_ok=True)
+        with (self.log_root / "pulse.jsonl").open("ab") as stream:
+            stream.write(canonical(payload))
+
+    def _config(self) -> dict[str, Any]:
+        config = json.loads(self.config_path.read_bytes())
+        if not isinstance(config, dict):
+            raise ValueError("PULSE_CONFIG_INVALID")
+        if config.get("schema") != SCHEMA:
+            raise ValueError("PULSE_CONFIG_INVALID")
+        return config
+
+    def readiness(self) -> tuple[int, dict[str, Any]]:
+        try:
+            config = self._config()
+            secrets = load_vendor_secrets(self.secrets_path)
+        except FileNotFoundError as exc:
+            return 503, {"status": "not_ready", "reason": f"MISSING:{exc.filename}"}
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            return 503, {"status": "not_ready", "reason": f"INVALID:{type(exc).__name__}"}
+        required = [name for name in ("finnhub", "alpha_vantage") if name in config]
+        providers = {name: name in secrets for name in required}
+        return 200, {"status": "ready", "schema": SCHEMA, "providers": providers}
+
+    def execute(self, request: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if not self._run_lock.acquire(blocking=False):
+            return 409, {"status": "busy", "reason": "PULSE_RUN_ALREADY_ACTIVE"}
+        try:
+            job_id = request.get("job_id")
+            since = request.get("since")
+            until = request.get("until")
+            if (
+                not isinstance(job_id, str)
+                or not isinstance(since, str)
+                or not isinstance(until, str)
+            ):
+                return 400, {"status": "invalid_request", "reason": "JOB_WINDOW_REQUIRED"}
+            if not re.fullmatch(r"\d{14}", since) or not re.fullmatch(r"\d{14}", until):
+                return 400, {"status": "invalid_request", "reason": "WINDOW_FORMAT_INVALID"}
+            output = resolve_job_output(job_id, self.work_root)
+            if output.exists():
+                return 409, {
+                    "status": "conflict",
+                    "reason": "PULSE_JOB_EXISTS",
+                    "output": str(output),
+                }
+            self.run_root.mkdir(parents=True, exist_ok=True)
+            self._log({"event": "run_started", "job_id": job_id, "output": str(output)})
+            result = run(
+                self._config(),
+                output,
+                since=since,
+                until=until,
+                secrets_path=self.secrets_path,
+            )
+            receipt = write_receipt(
+                result=result, job_id=job_id, output=output, receipt_root=self.receipt_root
+            )
+            self._log(
+                {
+                    "event": "run_completed",
+                    "job_id": job_id,
+                    "output": str(output),
+                    "receipt": str(receipt),
+                    "records_sha256": result.get("records_sha256"),
+                }
+            )
+            return 200, {**result, "job_id": job_id, "output": str(output), "receipt": str(receipt)}
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            return 400, {"status": "invalid_request", "reason": f"{type(exc).__name__}:{exc}"}
+        finally:
+            self._run_lock.release()
+
+
+class _PulseHTTPServer(http.server.ThreadingHTTPServer):
+    def __init__(self, address: tuple[str, int], service: PulseService) -> None:
+        super().__init__(address, _PulseRequestHandler)
+        self.service = service
+
+
+class _PulseRequestHandler(http.server.BaseHTTPRequestHandler):
+    server: _PulseHTTPServer
+
+    def _write_json(self, status: int, payload: dict[str, Any]) -> None:
+        body = canonical(payload)
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/health":
+            self._write_json(200, {"status": "healthy", "service": "pulse", "schema": SCHEMA})
+            return
+        if self.path == "/ready":
+            status, payload = self.server.service.readiness()
+            self._write_json(status, payload)
+            return
+        self._write_json(404, {"status": "not_found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path != "/v1/runs":
+            self._write_json(404, {"status": "not_found"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            request = json.loads(self.rfile.read(length))
+        except (ValueError, json.JSONDecodeError):
+            self._write_json(400, {"status": "invalid_request", "reason": "JSON_REQUIRED"})
+            return
+        if not isinstance(request, dict):
+            self._write_json(400, {"status": "invalid_request", "reason": "OBJECT_REQUIRED"})
+            return
+        status, payload = self.server.service.execute(request)
+        self._write_json(status, payload)
+
+    def log_message(self, _format: str, *_args: Any) -> None:
+        return
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="pulse-cli", description="Run the Pulse supply module")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    run_parser = subparsers.add_parser("run", help="run one Pulse collection job")
+    run_parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    run_parser.add_argument("--secrets", type=Path, default=DEFAULT_SECRETS_PATH)
+    run_parser.add_argument("--work-root", type=Path, default=DEFAULT_WORK_ROOT)
+    run_parser.add_argument("--receipt-root", type=Path, default=DEFAULT_RECEIPT_ROOT)
+    run_parser.add_argument("--job-id", required=True)
+    run_parser.add_argument("--since", required=True, help="UTC YYYYMMDDHHMMSS")
+    run_parser.add_argument("--until", required=True, help="UTC YYYYMMDDHHMMSS")
+    serve_parser = subparsers.add_parser("serve", help="serve the Pulse HTTP API")
+    serve_parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    serve_parser.add_argument("--secrets", type=Path, default=DEFAULT_SECRETS_PATH)
+    serve_parser.add_argument("--work-root", type=Path, default=DEFAULT_WORK_ROOT)
+    serve_parser.add_argument("--run-root", type=Path, default=DEFAULT_RUN_ROOT)
+    serve_parser.add_argument("--log-root", type=Path, default=DEFAULT_LOG_ROOT)
+    serve_parser.add_argument("--receipt-root", type=Path, default=DEFAULT_RECEIPT_ROOT)
+    serve_parser.add_argument("--host", default="127.0.0.1")
+    serve_parser.add_argument("--port", type=int, default=8091)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.command == "run":
+        output = resolve_job_output(args.job_id, args.work_root)
+        if output.exists():
+            raise SystemExit("PULSE_JOB_EXISTS:" + str(output))
+        result = run(
+            json.loads(args.config.read_bytes()),
+            output,
+            since=args.since,
+            until=args.until,
+            secrets_path=args.secrets,
+        )
+        receipt = write_receipt(
+            result=result,
+            job_id=args.job_id,
+            output=output,
+            receipt_root=args.receipt_root,
+        )
+        print(
+            json.dumps(
+                {**result, "job_id": args.job_id, "output": str(output), "receipt": str(receipt)},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+        return 0
+    service = PulseService(
+        config_path=args.config,
+        secrets_path=args.secrets,
+        work_root=args.work_root,
+        run_root=args.run_root,
+        log_root=args.log_root,
+        receipt_root=args.receipt_root,
+    )
+    with _PulseHTTPServer((args.host, args.port), service) as server:
+        server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    main()

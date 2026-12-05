@@ -377,6 +377,8 @@ class _PageMetadataParser(HTMLParser):
         values = {key.lower(): value or "" for key, value in attrs}
         if tag.lower() == "title":
             self._in_title = True
+        if tag.lower() == "time" and values.get("datetime"):
+            self.meta.setdefault("article:published_time", values["datetime"])
         if tag.lower() != "meta":
             return
         name = values.get("property") or values.get("name")

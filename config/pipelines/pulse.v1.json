@@ -1,13 +1,5 @@
 {
   "schema": "pulse.v1",
-  "gdelt": {
-    "endpoint": "https://api.gdeltproject.org/api/v2/doc/doc",
-    "max_records": 50,
-    "queries": [
-      "(quantum OR \"post-quantum\" OR cryptography OR encryption)",
-      "(artificial intelligence OR AI OR technology)"
-    ]
-  },
   "fred": {
     "endpoint": "https://fred.stlouisfed.org/graph/fredgraph.csv",
     "series": [
@@ -31,6 +23,40 @@
     "endpoint": "https://www.alphavantage.co/query",
     "request_interval_seconds": 8,
     "secret_provider": "alpha_vantage"
+  },
+  "official_sources": {
+    "request_interval_seconds": 2,
+    "sources": [
+      {
+        "name": "whitehouse_oncd_nsa_cisa_joint",
+        "url": "https://www.whitehouse.gov/briefings-statements/2026/12/joint-statement-on-recent-advances-in-cryptographic-and-cybersecurity-capabilities/",
+        "document_url": "https://www.whitehouse.gov/wp-content/uploads/2026/12/Encryption-Statement.pdf",
+        "source_identity": "official:ONCD+NSA+CISA:WhiteHouse",
+        "source_scope": "official_policy",
+        "event_link_role": "official_announcement"
+      },
+      {
+        "name": "anthropic_joint_post_quantum",
+        "url": "https://www.anthropic.com/news/joint-statement-post-quantum-cryptography",
+        "source_identity": "official:Anthropic:joint_pqc",
+        "source_scope": "industry_response",
+        "event_link_role": "industry_reporting"
+      },
+      {
+        "name": "minimax_m4_investor_relations",
+        "url": "https://ir.minimax.io/news-events/new-releases",
+        "source_identity": "official:MiniMax:investor_relations",
+        "source_scope": "technology_release",
+        "event_link_role": "industry_reporting"
+      },
+      {
+        "name": "minimax_m4_blog",
+        "url": "https://www.minimax.io/blog/m4",
+        "source_identity": "official:MiniMax:blog",
+        "source_scope": "technology_release",
+        "event_link_role": "industry_reporting"
+      }
+    ]
   },
   "tickflow": {
     "endpoint": "https://free-api.tickflow.org/v1/klines",

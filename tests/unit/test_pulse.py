@@ -10,6 +10,7 @@ from quanthus.pulse import (
     PulseService,
     _PulseHTTPServer,
     classify_record,
+    collect_official_sources,
     collect_tickflow,
     parse_alpha_currency_exchange,
     parse_alpha_fx_daily,
@@ -19,6 +20,7 @@ from quanthus.pulse import (
     parse_fred,
     parse_gdelt,
     parse_page_metadata,
+    parse_page_text,
     parse_rss,
     resolve_job_output,
     run,
@@ -126,7 +128,14 @@ def test_parsers_keep_source_clocks_and_hashes():
 
 def test_run_isolates_optional_yfinance_and_astock(tmp_path, monkeypatch):
     config = json.loads(Path("config/pipelines/pulse.v1.json").read_text())
-    config["gdelt"]["queries"] = ["quantum"]
+    config["official_sources"]["sources"] = [
+        {
+            "name": "official",
+            "url": "https://official.test/joint",
+            "source_identity": "official:test",
+            "event_link_role": "official_announcement",
+        }
+    ]
     config.pop("finnhub")
     config.pop("alpha_vantage")
     config["market"]["symbols"] = []
@@ -136,11 +145,12 @@ def test_run_isolates_optional_yfinance_and_astock(tmp_path, monkeypatch):
     config["astock_snapshot"] = str(snapshot)
 
     def fake_fetch(url):
-        if "gdelt" in url:
+        if "official.test" in url:
             return FetchResult(
                 url,
                 200,
-                b'{"articles":[{"url":"https://example.test/a","title":"A","seendate":"20261204090000"}]}',
+                b"<html><head><title>Joint cryptographic statement</title></head>"
+                b"<body>Post-quantum cryptography</body></html>",
             )
         series = url.split("id=")[1].split("&", 1)[0]
         return FetchResult(url, 200, f"DATE,{series}\n2026-12-04,4.2\n".encode())
@@ -157,7 +167,7 @@ def test_run_isolates_optional_yfinance_and_astock(tmp_path, monkeypatch):
     assert result["production_mutation"] is False
     rows = (tmp_path / "out" / "RECORDS.jsonl").read_text().splitlines()
     assert len(rows) == 5
-    assert {json.loads(row)["source"] for row in rows} == {"astock", "fred", "gdelt-doc"}
+    assert {json.loads(row)["source"] for row in rows} == {"astock", "fred", "official_web"}
 
 
 def test_pulse_provider_parsers_preserve_source_identity_and_nulls():
@@ -226,6 +236,52 @@ def test_pulse_provider_parsers_preserve_source_identity_and_nulls():
     )
     assert page["source_page_title"] == "Bitcoin quantum fears"
     assert "Immediate" in page["source_page_description"]
+    assert "Bitcoin quantum fears" in parse_page_text(
+        FetchResult(
+            "https://example.test/article",
+            200,
+            b"<html><script>ignore()</script><article>Bitcoin quantum fears</article>",
+        )
+    )
+
+
+def test_official_sources_preserve_first_party_identity_and_role():
+    config = {
+        "official_sources": {
+            "request_interval_seconds": 0,
+            "sources": [
+                {
+                    "name": "whitehouse_joint",
+                    "url": "https://whitehouse.test/joint",
+                    "source_identity": "official:ONCD+NSA+CISA",
+                    "event_link_role": "official_announcement",
+                }
+            ],
+        }
+    }
+    records, statuses = collect_official_sources(
+        config,
+        received_at="2026-12-05T13:00:00+00:00",
+        knowledge_cutoff="20261205130000",
+        fetcher=lambda url: FetchResult(
+            url,
+            200,
+            b"<html><head><title>Joint cryptographic statement</title>"
+            b'<meta property="article:published_time" content="2026-12-02T16:01:42Z">'
+            b"</head><body>Recent AI advances do not present an immediate and widespread threat."
+            b" Accelerate post-quantum cryptography migration.</body></html>",
+        ),
+        sleep=lambda _: None,
+    )
+    record = classify_record(
+        records[0],
+        {"sectors": {"digital_assets": {"keywords": ["quantum"]}}},
+    )
+    assert statuses[0]["status_code"] == 200
+    assert record["source_identity"] == "official:ONCD+NSA+CISA"
+    assert record["source_published_at"] == "2026-12-02T16:01:42Z"
+    assert record["event_link_role"] == "official_announcement"
+    assert record["event_cluster_keys"] == ["ai_security", "quantum_cryptography"]
 
 
 def test_digital_asset_taxonomy_preserves_market_reaction_and_cluster():

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import html
 import http.server
 import importlib
 import io
@@ -380,7 +381,19 @@ class _PageMetadataParser(HTMLParser):
             return
         name = values.get("property") or values.get("name")
         content = values.get("content")
-        if name and content and name.lower() in {"og:title", "og:description", "description"}:
+        if (
+            name
+            and content
+            and name.lower()
+            in {
+                "og:title",
+                "og:description",
+                "description",
+                "article:published_time",
+                "date",
+                "pubdate",
+            }
+        ):
             self.meta[name.lower()] = content.strip()
 
     def handle_endtag(self, tag: str) -> None:
@@ -407,9 +420,25 @@ def parse_page_metadata(result: FetchResult) -> dict[str, str]:
         for key, value in {
             "source_page_title": title,
             "source_page_description": description or "",
+            "source_page_published_at": parser.meta.get("article:published_time")
+            or parser.meta.get("date")
+            or parser.meta.get("pubdate")
+            or "",
         }.items()
         if value
     }
+
+
+def parse_page_text(result: FetchResult, *, max_chars: int = 12_000) -> str:
+    """Extract a bounded visible-text excerpt for official web pages."""
+
+    if result.status_code != 200 or not result.body:
+        return ""
+    text = result.body.decode("utf-8", "replace")
+    text = re.sub(r"(?is)<(script|style|noscript).*?>.*?</\1>", " ", text)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = html.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()[:max_chars]
 
 
 def _needs_page_metadata(record: dict[str, Any]) -> bool:
@@ -455,13 +484,20 @@ def classify_record(record: dict[str, Any], taxonomy: dict[str, Any]) -> dict[st
     has_quantum_context = any(
         token in text for token in ("quantum", "post-quantum", "cryptograph", "encryption")
     )
+    has_ai_context = any(
+        token in text for token in ("artificial intelligence", "ai ", "ai-", "super intelligence")
+    )
+    existing_role = record.get("event_link_role")
     if not has_asset_anchor:
         if has_quantum_context:
+            cluster_keys = ["quantum_cryptography"]
+            if has_ai_context:
+                cluster_keys.append("ai_security")
             return {
                 **record,
                 "event_types": ["quantum_cryptography"],
-                "event_link_role": "industry_reporting",
-                "event_cluster_keys": ["quantum_cryptography"],
+                "event_link_role": existing_role or "industry_reporting",
+                "event_cluster_keys": sorted(set(cluster_keys)),
             }
         return record
     event_types: list[str] = []
@@ -498,7 +534,7 @@ def classify_record(record: dict[str, Any], taxonomy: dict[str, Any]) -> dict[st
         indicators.append("STABLECOIN")
     if not indicators:
         indicators.append("CRYPTO_TOTAL")
-    role = (
+    role = existing_role or (
         "market_reaction"
         if "price_shock" in event_types or "liquidation" in event_types
         else "industry_reporting"
@@ -939,6 +975,95 @@ def collect_finnhub(
     return records, statuses
 
 
+def collect_official_sources(
+    config: dict[str, Any],
+    *,
+    received_at: str,
+    knowledge_cutoff: str,
+    fetcher: Fetch,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read a bounded list of public first-party pages without credentials."""
+
+    provider = config.get("official_sources", {})
+    sources = provider.get("sources", []) if isinstance(provider, dict) else []
+    interval_seconds = float(provider.get("request_interval_seconds", 2))
+    if not isinstance(sources, list):
+        raise ValueError("PULSE_OFFICIAL_SOURCES_INVALID")
+    records: list[dict[str, Any]] = []
+    statuses: list[dict[str, Any]] = []
+    last_request: list[float | None] = [None]
+    for source in sources:
+        if not isinstance(source, dict) or not source.get("name") or not source.get("url"):
+            raise ValueError("PULSE_OFFICIAL_SOURCE_INVALID")
+        name = str(source["name"])
+        url = str(source["url"])
+        result = _paced_fetch(
+            fetcher,
+            url,
+            last_request=last_request,
+            interval_seconds=interval_seconds,
+            sleep=sleep,
+        )
+        raw_sha = sha256(result.body)
+        metadata = parse_page_metadata(result)
+        excerpt = parse_page_text(result)
+        published_at = metadata.pop("source_page_published_at", None)
+        parsed = []
+        if result.status_code == 200 and result.body:
+            parsed.append(
+                _record(
+                    title=metadata.get("source_page_title") or name,
+                    body=excerpt or metadata.get("source_page_description"),
+                    url=url,
+                    source="official_web",
+                    source_scope=str(source.get("source_scope", "official_policy")),
+                    source_first_seen_at=received_at,
+                    source_published_at=published_at,
+                    received_at=received_at,
+                    knowledge_cutoff=knowledge_cutoff,
+                    raw_response_sha=raw_sha,
+                    source_identity=str(source.get("source_identity", "official:" + name)),
+                    source_page_title=metadata.get("source_page_title"),
+                    source_page_description=metadata.get("source_page_description"),
+                    source_page_status_code=result.status_code,
+                    source_page_raw_response_sha=raw_sha,
+                    document_url=source.get("document_url"),
+                    event_link_role=str(source.get("event_link_role", "official_announcement")),
+                    provider_record_id=name,
+                    clock_precision="second" if published_at else "unknown",
+                )
+            )
+        records.extend(
+            parsed
+            or [
+                _unavailable_record(
+                    source="official_web",
+                    source_scope=str(source.get("source_scope", "official_policy")),
+                    identity=str(source.get("source_identity", "official:" + name)),
+                    title=name,
+                    received_at=received_at,
+                    knowledge_cutoff=knowledge_cutoff,
+                    reason=result.error or f"HTTP_{result.status_code}"
+                    if result.status_code
+                    else "NO_RESPONSE",
+                )
+            ]
+        )
+        statuses.append(
+            {
+                "source": "official_web",
+                "request": name,
+                "url": url,
+                "status_code": result.status_code,
+                "records": len(parsed),
+                "raw_response_sha": raw_sha,
+                "error": result.error,
+            }
+        )
+    return records, statuses
+
+
 def collect_alpha_vantage(
     config: dict[str, Any],
     *,
@@ -1204,6 +1329,18 @@ def run(
         )
     records.extend(alpha_records)
     source_status.extend(alpha_status)
+    official_records: list[dict[str, Any]] = []
+    official_status: list[dict[str, Any]] = []
+    if "official_sources" in config:
+        official_records, official_status = collect_official_sources(
+            config,
+            received_at=received_at,
+            knowledge_cutoff=until,
+            fetcher=capture_provider_fetch,
+            sleep=sleep,
+        )
+    records.extend(official_records)
+    source_status.extend(official_status)
     market_records, market_error = collect_yfinance(
         config.get("market", {}).get("symbols", []), received_at=received_at, knowledge_cutoff=until
     )

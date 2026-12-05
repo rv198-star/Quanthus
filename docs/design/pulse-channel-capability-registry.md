@@ -13,9 +13,10 @@ Pulse 读取共享的 `/srv/quanthus/config/secrets/vendor-keys.json`。本清�
 | Finnhub | 全球新闻、数字资产新闻、SPY 行情背景 | `news?category=general` 与 `news?category=crypto` 的 `headline/summary/url/datetime/source`；`quote` 的 `c/d/dp/h/l/o/pc/t` | 共享 API 额度；请求间隔由配置固定为至少 8 秒 | 新闻发布时间来自 Unix `datetime`，收件时钟单独记录。页面 enrichment 只对关键词候选做有界补取 |
 | Alpha Vantage | EUR/USD 即时与日线、WTI 日频 | `CURRENCY_EXCHANGE_RATE`；`FX_DAILY`；`WTI` 的 `date/value` | 请求间隔由配置固定为至少 8 秒。日线和 WTI 可能滞后 | CN02 r5 三接口 HTTP 200。`"."` 保留为 `NULL`，不转成零值 |
 | FRED | 日频宏观背景 | `DGS10`、`VIXCLS`、`DCOILWTICO` CSV | 日频，发布滞后按来源保留 | 可读时纳入宏观背景，不能作为盘中数据 |
+| Official web/PDF | NSA/ONCD/CISA 联合公告、行业响应和 MiniMax 官方发布 | White House 联合声明 HTML/PDF、Anthropic 联合声明、MiniMax IR/Blog 页面 | 无凭证，按配置顺序串行读取 | White House 联合声明、Anthropic 和 MiniMax 页面已在 CN02 返回 200。NSA/CISA 独立页面返回 403，联合声明保留 White House 官方 PDF 原件 |
 | TickFlow | A 股和美股科技股日线背景 | `1d` klines 的 OHLCV | 免费层日线，VIX、FX、原油代理可能空结果 | A 股和美股科技股可作背景或 proxy。空结果输出具名 `UNAVAILABLE` |
 | yfinance | 可选日线快照 | AAPL、NVDA、MSFT、EURUSD、VIX、CL、SPX 代理 | 受第三方依赖和上游策略影响 | 可选补充。安装或上游失败不拖垮其他 provider |
-| GDELT 2.0 | 全球新闻候选 | DOC `artlist` JSON | 当前 CN02 直连和代理均持续 HTTP 429 | 保留候选，暂停重试，暂不计入可用主链 |
+| GDELT 2.0 | 已弃用 | DOC `artlist` JSON | 直连和代理均持续 HTTP 429 | 2026-12-05 起从 Pulse 配置移除，不再作为候选或验收来源 |
 | MarketWatch RSS | 旧全球新闻回退 | RSS `title/description/link/pubDate` | 依赖 feed 稳定性 | 已淘汰，不进入 Pulse 配置 |
 | astock snapshot | P10 已有快照补充 | 版本化 JSON 记录 | 由 P10 另行生成 | 可选输入，不是 Pulse 运行依赖 |
 
@@ -29,4 +30,6 @@ Pulse 读取共享的 `/srv/quanthus/config/secrets/vendor-keys.json`。本清�
 
 Pulse 配置只声明 provider endpoint、字段和限额，不保存 token。adapter 通过共享 secrets registry 读取 provider key，日志、URL、manifest 和回执均对 `token`、`apikey` 参数做脱敏。
 
-数字资产分类与事件簇规则见 [Pulse event taxonomy](pulse-event-taxonomy.md)。Finnhub 页面 enrichment 在关键词命中时保留 `source_page_title`、`source_page_description`、`source_page_raw_response_sha` 和页面状态，支持把官方公告、行业报道和价格反应放进同一事件簇。
+数字资产分类与事件簇规则见 [Pulse event taxonomy](pulse-event-taxonomy.md)。Finnhub 页面 enrichment 和 Official web/PDF provider 保留 `source_page_title`、`source_page_description`、`source_page_raw_response_sha`、`source_identity` 和页面状态，支持把官方公告、行业报道和价格反应放进同一事件簇。
+
+CN02 首次官方源取证根为 `/srv/quanthus/work/pulse-official-coverage-20261205`，`SOURCE-MATRIX.json` SHA256 为 `2a4866624a31007f2f21c174979294e8094d72bbfad899f13cf569e881d424df`。White House HTML、联合声明 PDF、Anthropic 官方联合声明和 MiniMax 官方页面均已保存原件摘要。

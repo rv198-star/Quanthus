@@ -17,7 +17,7 @@ Pulse 的 CLI 和 HTTP API 都调用同一套 provider 函数与记录契约。D
 
 ## 来源边界
 
-- GDELT 2.0 负责全球新闻发现，当前仍受限流（CN02 影子回放记录为 HTTP 429），未正式启用，继续保留为候选。
+- GDELT 2.0 已弃用。CN02 直连和代理均持续 HTTP 429，2026-12-05 起从 Pulse 配置移除，不再投入重试，也不再列为候选或验收来源。
 - Finnhub `news?category=general` 负责全球聚合财经/科技新闻，顶替已淘汰的 MarketWatch RSS 角色；其 `forex` 分类新闻量过薄（实测仅 1 条/次），不作为独立外汇新闻来源。
 - FRED 负责日频宏观背景，例如 10 年期国债、VIX 收盘和原油参考序列。
 - Alpha Vantage 负责外汇即时汇率（`CURRENCY_EXCHANGE_RATE`）、外汇日线（`FX_DAILY`）和原油日频参考（`WTI`），补齐当前 yfinance 缺失的 EURUSD.FX 和 CL.FUT 槛位。`FX_DAILY` 滞后约 1 天、`WTI` 滞后约 1-3 天，节假日空值（原始返回"."）解析为 NULL，不当作当日数据或零值使用。
@@ -25,6 +25,7 @@ Pulse 的 CLI 和 HTTP API 都调用同一套 provider 函数与记录契约。D
 - yfinance 负责美股、汇率、指数和商品期货的日线快照；CN02 隔离 venv 安装因 PyPI 包哈希不一致失败，继续保留为候选，恢复后与 Alpha Vantage、Finnhub 并存，不互相替代。
 - TickFlow 日线作为无 Python 三方依赖的市场背景回退，A 股和美股科技股标记为背景或 proxy，VIX、汇率和原油期货空结果保留为不可用。
 - astock 不是此模块的运行依赖。P10 已经生成的 astock 快照可通过 `astock_snapshot` 作为可选补充输入。
+- Official web/PDF provider 负责低时效的一手政策与产品发布补充，当前纳入 White House 的 ONCD/NSA/CISA 联合声明、Anthropic 联合声明和 MiniMax 官方发布页。页面和 PDF 原件只读保存，记录 `source_identity`、`source_published_at`、`source_page_raw_response_sha` 和 `document_url`。
 
 模块不把这些来源合并进 astock。Pulse 的 Finnhub 与 Alpha Vantage adapter 只接入本模块自身的 provider 函数和记录契约，不跨越两个模块的代码与部署单元边界。
 
@@ -51,7 +52,7 @@ Pulse 的可用定义是：一次运行能够输出结构稳定、来源可追�
 
 ## 最小验收
 
-1. 用固定响应替身运行 GDELT 与 FRED 解析，记录数和字段稳定。
+1. 用固定响应替身运行 FRED 与 Official web/PDF 解析，记录数和字段稳定。
 2. yfinance 未安装时只产生来源级 `OPTIONAL_DEPENDENCY_UNAVAILABLE`，不拖垮新闻和 FRED。
 3. astock 快照可选加载并保留其原始哈希。
 4. 运行结果写入独立目录，`production_mutation=false`。
@@ -73,10 +74,10 @@ Pulse 的可用定义是：一次运行能够输出结构稳定、来源可追�
 | MarketWatch RSS | 10 条 | 全球金融与科技聚合新闻 |
 | TickFlow | 20 条可用日线 | 600000.SH、AAPL.US、NVDA.US、MSFT.US |
 | TickFlow 空结果 | 3 条显式不可用 | VIX.US、EURUSD.FX、CL.FUT |
-| GDELT | HTTP 429 | 保留限流状态，不伪造新闻记录 |
+| GDELT | DEPRECATED | 从配置和验收矩阵移除，不再重试 |
 | yfinance | 依赖不可用 | CN02 隔离 venv 安装因 PyPI 包哈希不一致失败 |
 
-第一阶段数据提供能力达到可用影子标准。全球新闻有 RSS 聚合回退，宏观背景有 FRED，A 股与美股科技股有日线背景，缺失来源逐项带状态和原始响应哈希。GDELT 和 yfinance 仍是待恢复来源，恢复后可以直接写入同一记录契约。
+第一阶段数据提供能力达到可用影子标准。全球新闻有 Finnhub 聚合，宏观背景有 FRED，A 股与美股科技股有日线背景，官方政策和产品发布由 Official web/PDF provider 补充，缺失来源逐项带状态和原始响应哈希。yfinance 仍是可选来源。
 
 ### 来源边界调整 — 2026-12-05（Owner 决定）
 
@@ -85,16 +86,19 @@ Pulse 的可用定义是：一次运行能够输出结构稳定、来源可追�
 - 淘汰 MarketWatch RSS，不再作为来源。
 - 新增 Finnhub（`news?category=general` 归新闻槛位，`quote` 归市场数据槛位）。
 - 新增 Alpha Vantage（`CURRENCY_EXCHANGE_RATE`、`FX_DAILY`、`WTI` 归市场数据槛位），用于补齐 EURUSD.FX、CL.FUT 缺口。
-- GDELT 2.0 和 yfinance 保留为候选，不因本次调整删除。
+- GDELT 2.0 已弃用并从配置移除。yfinance 保留为可选来源。
 - 本次 Finnhub、Alpha Vantage 连通性测试在隔离沙盒环境下进行，只读、间隔 8 秒以上，未写入任何生产路径。CN02 第一阶段完整隔离影子回放已于 2026-12-05 完成验收（r5）：Finnhub news?category=general 100 条、quote（SPY）1 条，Alpha Vantage CURRENCY_EXCHANGE_RATE/FX_DAILY/WTI 三接口均 200；结果根 /srv/agentdock/quanthus-ops/p10-sentiment-supply-owner/daily-eval/diagnostic/p11-vendor-shadow-finnhub-alpha-20261205-r5，RESULT.json SHA256 ecb5cc7830d35e1a135312556805ba8db363d846dd486fa7d26cbcf8ac7c5818；凭证已写入受管 vendor-keys.json 并推送 Gitea（commit 9bbce36af6f8f4d0a0111e8b826084ecbed87497）。上一轮 401 系 Finnhub key 少传末尾字符所致，已作废并留存失败证据。
 - 本次调整不合并进 astock，不修改生产 `forward_news_capture`、timer、CURRENT、正式去重或邮件入口。
-### GDELT 429 处置 — 2026-12-05（补充决定，紧接上一条来源边界调整）
+### 官方源补充 — 2026-12-05
 
-- CN02 实测：代理出口和直连出口，两种方式分别发起生产配置里的两条 query（量子/密码学、AI/科技），间隔 8 秒以上重试，均持续返回 HTTP 429。
-- Owner 决定：短期内放弃 GDELT 2.0 接入尝试，不再继续重试（代理或直连均不再排期）。
-- 重新启用前置条件：下次考虑重新启用 GDELT 前，必须先取得社区或官方对本次限流性质的结论（临时限流／出口信誉问题，还是已整体转为收费服务），再决定是否值得继续投入接入工作。该结论由 P10 舆情供数 Owner 负责核实后回传。
-- 本次调整不影响已确认的 Finnhub / Alpha Vantage 接入方向，也不改变 GDELT 在"来源边界"中保留为候选、不删除的既有记录。
+- CN02 读取 `/srv/quanthus/work/pulse-official-coverage-20261205`。White House 联合声明 HTML 和 PDF 返回 200，Anthropic 官方联合声明返回 200，MiniMax Investor Relations 和官方 Blog 返回 200。
+- White House PDF 明确列出 ONCD、NSA、CISA，日期为 2026-12-02，并保留“当前没有即时且大范围威胁”和加速后量子密码迁移两层事实。
+- Anthropic 页面当前列出九个主体，原验收目标写作八家。记录实际主体集合，不强行截断。NSA/CISA 独立页面的 403 状态保留在来源矩阵，联合声明使用 White House 官方 PDF 作为可读主件。
+
+### DAG 与 DeepSeek 4.1 Flash 对照工程 — 2026-12-05
+
+比较器和冻结输入骨架已启动，见 [P11 DAG/Flash comparison](../design/p11-dag-flash-comparison.md)。真实窗口仍需 P11 提供固定 `FROZEN-INPUT.jsonl`、DAG route ledger 和 Flash 响应后运行。
 
 ## 退出条件
 
-连续影子回放能够稳定产生 GDELT 或 Finnhub 聚合新闻、FRED 和至少一个市场来源（TickFlow、Alpha Vantage、Finnhub quote 或 yfinance）的可读记录，且量子密码、AI 产业和外围市场事件能进入 P11 输入包后，才提交生产入口接入申请。
+连续影子回放能够稳定产生 Finnhub 聚合新闻、Official web/PDF、FRED 和至少一个市场来源（TickFlow、Alpha Vantage、Finnhub quote 或 yfinance）的可读记录，且量子密码、AI 产业、MiniMax 和外围市场事件能进入 P11 输入包后，才提交生产入口接入申请。

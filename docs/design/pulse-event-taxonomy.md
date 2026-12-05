@@ -37,7 +37,7 @@ The December 4 CNBC Bitcoin article is a `market_reaction` sample. Its page titl
 | BTC and ETH ordinary price/background item | `digital_assets` with `BTCUSD` or `ETHUSD` | Pulse classifier fixture |
 | Stablecoin depeg or reserve incident | `stablecoin_risk`, `STABLECOIN` | Pulse classifier fixture, source availability remains provider-dependent |
 | Exchange or custody outage/hack | `exchange_risk` or `custody_infrastructure_incident` | Pulse classifier fixture, source availability remains provider-dependent |
-| December 2 NSA/CISA/ONCD announcement and eight-company response | `quantum_cryptography` plus `ai_security` and `industry_reporting` or `official_announcement` | Requires an accessible first-party source in the input package |
-| Minimax M4 release | technology/industry event with provider-specific title/body evidence | No hit in the latest Finnhub window |
+| December 2 NSA/CISA/ONCD announcement and technology-company response | `quantum_cryptography` plus `ai_security`, with `official_announcement` and `industry_reporting` roles | White House official HTML/PDF and Anthropic official response now available. Anthropic page currently names Amazon, Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI and Oracle, so the observed set is recorded as nine names rather than forcing an eight-name count |
+| MiniMax M4 release | technology/industry event with provider-specific title/body evidence | MiniMax Investor Relations and official blog pages now available in the official-source probe |
 
 Pulse does not add a dedicated digital-asset collector. Finnhub, page metadata enrichment, Alpha Vantage, TickFlow and existing news channels remain the source paths. Missing official or company-first-party evidence stays explicit in the record and does not become a market label.

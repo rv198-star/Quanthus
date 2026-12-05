@@ -423,17 +423,19 @@ def _canonical_article_url(value: Any) -> str | None:
     )
 
 
-def _finnhub_dedup_key(record: dict[str, Any]) -> str | None:
+def _finnhub_dedup_keys(record: dict[str, Any]) -> list[str]:
     if record.get("source") != "finnhub" or record.get("source_scope") != "global_news":
-        return None
+        return []
+    keys: list[str] = []
     article_id = record.get("article_id")
     if article_id not in (None, ""):
-        return f"finnhub:article:{article_id}"
+        keys.append(f"finnhub:article:{article_id}")
     url = _canonical_article_url(record.get("url"))
     if url:
-        return f"finnhub:url:{sha256(url.encode())}"
+        keys.append(f"finnhub:url:{sha256(url.encode())}")
     content = canonical({"title": record.get("title"), "body": record.get("body")})
-    return f"finnhub:content:{sha256(content)}"
+    keys.append(f"finnhub:content:{sha256(content)}")
+    return keys
 
 
 def deduplicate_finnhub_news(
@@ -445,19 +447,21 @@ def deduplicate_finnhub_news(
     duplicates: list[dict[str, Any]] = []
     index_by_key: dict[str, int] = {}
     for record in records:
-        key = _finnhub_dedup_key(record)
-        if key is None:
+        keys = _finnhub_dedup_keys(record)
+        if not keys:
             unique.append(record)
             continue
-        position = index_by_key.get(key)
+        matched_key = next((key for key in keys if key in index_by_key), None)
+        position = index_by_key.get(matched_key) if matched_key else None
         if position is None:
             retained = {
                 **record,
-                "dedup_key": key,
+                "dedup_key": keys[0],
                 "raw_response_shas": [record["raw_response_sha"]],
             }
             unique.append(retained)
-            index_by_key[key] = len(unique) - 1
+            for key in keys:
+                index_by_key[key] = len(unique) - 1
             continue
         retained = unique[position]
         raw_shas = set(retained.get("raw_response_shas", []))
@@ -472,7 +476,13 @@ def deduplicate_finnhub_news(
         ]
         if first_seen:
             retained["source_first_seen_at"] = min(first_seen)
-        duplicates.append({**record, "duplicate_of": key, "dedup_key": key})
+        duplicates.append(
+            {
+                **record,
+                "duplicate_of": matched_key,
+                "dedup_key": matched_key,
+            }
+        )
     return unique, duplicates
 
 

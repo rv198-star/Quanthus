@@ -306,6 +306,15 @@ def test_finnhub_dedup_retains_raw_shas_and_duplicate_sidecar():
     assert unique[0]["raw_response_shas"] == ["a" * 64, "b" * 64]
     assert duplicates[0]["duplicate_of"] == unique[0]["dedup_key"]
 
+    url_first = {**first, "article_id": 8, "url": "https://example.test/url?utm_source=a"}
+    url_second = {**first, "article_id": 9, "url": "https://example.test/url?utm_medium=b"}
+    hash_first = {**first, "article_id": 10, "url": None, "body": "hash"}
+    hash_second = {**first, "article_id": 11, "url": None, "body": "hash"}
+    unique, duplicates = deduplicate_finnhub_news([url_first, url_second, hash_first, hash_second])
+    assert len(unique) == 2
+    assert len(duplicates) == 2
+    assert all(row["duplicate_of"].startswith("finnhub:") for row in duplicates)
+
 
 def test_official_sources_preserve_first_party_identity_and_role():
     config = {

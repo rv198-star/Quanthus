@@ -32,4 +32,4 @@ Pulse 配置只声明 provider endpoint、字段和限额，不保存 token。ad
 
 数字资产分类与事件簇规则见 [Pulse event taxonomy](pulse-event-taxonomy.md)。Finnhub 页面 enrichment 和 Official web/PDF provider 保留 `source_page_title`、`source_page_description`、`source_page_raw_response_sha`、`source_identity` 和页面状态，支持把官方公告、行业报道和价格反应放进同一事件簇。
 
-CN02 首次官方源取证根为 `/srv/quanthus/work/pulse-official-coverage-20261205`，`SOURCE-MATRIX.json` SHA256 为 `2a4866624a31007f2f21c174979294e8094d72bbfad899f13cf569e881d424df`。White House HTML、联合声明 PDF、Anthropic 官方联合声明和 MiniMax 官方页面均已保存原件摘要。
+CN02 首次官方源取证根为 `/srv/quanthus/work/pulse-official-coverage-20261205`，`SOURCE-MATRIX.json` SHA256 为 `2a4866624a31007f2f21c174979294e8094d72bbfad899f13cf569e881d424df`，`OFFICIAL-COVERAGE.json` SHA256 为 `00bd52112c9f06b997445f4ad1e227302a043099e1765cbaed84558a5763168f`。White House HTML、联合声明 PDF、Anthropic 官方联合声明和 MiniMax 官方页面均已保存原件摘要。

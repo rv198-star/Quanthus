@@ -92,6 +92,7 @@ Pulse 的可用定义是：一次运行能够输出结构稳定、来源可追�
 ### 官方源补充 — 2026-12-05
 
 - CN02 读取 `/srv/quanthus/work/pulse-official-coverage-20261205`。White House 联合声明 HTML 和 PDF 返回 200，Anthropic 官方联合声明返回 200，MiniMax Investor Relations 和官方 Blog 返回 200。
+- `SOURCE-MATRIX.json` SHA256 为 `2a4866624a31007f2f21c174979294e8094d72bbfad899f13cf569e881d424df`，`OFFICIAL-COVERAGE.json` SHA256 为 `00bd52112c9f06b997445f4ad1e227302a043099e1765cbaed84558a5763168f`。
 - White House PDF 明确列出 ONCD、NSA、CISA，日期为 2026-12-02，并保留“当前没有即时且大范围威胁”和加速后量子密码迁移两层事实。
 - Anthropic 页面当前列出九个主体，原验收目标写作八家。记录实际主体集合，不强行截断。NSA/CISA 独立页面的 403 状态保留在来源矩阵，联合声明使用 White House 官方 PDF 作为可读主件。
 

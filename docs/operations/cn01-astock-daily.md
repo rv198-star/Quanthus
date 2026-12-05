@@ -34,7 +34,7 @@ Install the runner, collector, credential loader and mail helper under
 `/srv/quanthus/code/current/astock-daily` at that immutable release. Runtime
 locks remain under `/srv/quanthus/run/astock-daily/`; per-job retry state
 stays with its working data under `/srv/quanthus/work/`.
-Populate `/srv/quanthus/config/node/cn01/astock-daily.env` from the example, using
+Populate `/srv/quanthus/config/node/cn01/astock-daily/astock-daily.env` from the example, using
 the approved Python environment with PyArrow and pinning the image digest,
 source commit and roster SHA-256. Stage `vendor_credentials.py` and
 `p10_operational_mail.py` beside the collector. Set the approved Resend
@@ -57,3 +57,31 @@ The dedicated Astock unit does not use the retired Quanthus DWD unit's
 `daily.env`. Its Base, News, and legacy pointers are separate. If rolling back
 the Astock deployment, restore the prior unit/config and sync source together;
 preserve any admitted releases and their last verified selector.
+
+CN02 provides the on-demand Astock CLI, and OCI-US provides the native ARM64
+CLI plus Daily admission. Install `astock-container.sh` and the shared
+credential loader in the immutable `code/releases/<quanthus-commit>/astock`
+directory, with `code/current/astock` pointing there. The launcher reads the node
+image digest from `config/node/<node>/astock/astock.env` and uses `work/astock`
+for CLI outputs, all under `/srv/quanthus`. Example:
+
+```sh
+/srv/quanthus/code/current/astock/astock-container.sh --offline -- -m astock.evidence_cli --help
+```
+
+Pass one or more explicit `--provider ID` arguments for authenticated CLI
+commands. The loader reads `config/secrets/vendor-keys.json` as the service
+account. The node image config contains no credential values. CN02 and OCI-US
+do not run a parallel Daily collector.
+
+On OCI-US stage `oci_astock_daily_receive.py`, `oci_astock_daily_mail.py` and
+`vendor_credentials.py` in the versioned `astock-daily` directory. Keep the
+existing relay path `/usr/local/libexec/quanthus-daily-receive.py` pointing to the
+versioned receiver via `code/current/astock-daily`. The receiver runs as
+`agentdock`, reads non-secret mail settings from
+`config/node/oci-us/astock-daily/mail.env`, and loads Resend through the same
+secrets loader. New releases use `data/daily/releases/<release-id>/` with
+`package/READY` and `current/CURRENT.json`; relay events and mail receipts are
+kept under `receipts/oci-us-daily-sync`. The receiver lock serializes selector
+updates and notification across relay retries. Replays of sealed dated
+packages leave those packages in place.

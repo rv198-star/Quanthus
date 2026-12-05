@@ -4,9 +4,23 @@ Work item: [Astock 0.9.11 / #789](../work-items/astock-0911-channel-registry.md)
 Use the separate [credential loader](../design/secrets-management.md) for keyed
 vendor jobs. The BaoStock Daily path uses the public anonymous session.
 
-Pin the Astock image by digest, its exact source revision, and the roster by
-SHA-256 before invoking the dated unit. The host entry point is
-`python3 -m quanthus.cn01_astock_daily`; the container uses
+The `astock-daily.timer` wakes `astock-daily@scheduled.service` at 21:30
+Asia/Shanghai every calendar day. The collector resolves `scheduled` to
+today in Shanghai and checks the node's shared A-share Parquet calendar at
+`/srv/quanthus/data/source/calendar/ref_trading_calendar.parquet`. A closed
+session logs `SKIPPED_NON_TRADING_DAY` and exits successfully before reading the
+roster, starting a container, or creating a package, so there is no notification
+for that session. Missing, invalid, or conflicting calendar data stops the run
+with a calendar error. Keep calendar coverage current. Missed timer events do
+not replay at boot; a manual backfill uses `astock-daily@YYYY-MM-DD.service` and
+checks that explicit date against the same calendar.
+
+For deployment, stage `ops/systemd/astock-daily.timer` and replace the active
+`0911-paths.conf` drop-in with the one under `ops/systemd/astock-daily@.service.d/`.
+Install the collector as `/srv/quanthus/run/astock-daily/cn01_astock_daily.py`.
+Populate `/srv/quanthus/config/node/cn01/astock-daily.env` from the example, using
+the approved Python environment with PyArrow and pinning the image digest,
+source commit and roster SHA-256. The container still uses
 `python -m astock.baostock_lane fetch-batch`. A failed batch retains its job
 under `/srv/quanthus/work/` for diagnosis.
 

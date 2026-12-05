@@ -14,12 +14,39 @@ from collections import Counter
 from datetime import date, datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from zoneinfo import ZoneInfo
 
+CALENDAR = Path("/srv/quanthus/data/source/calendar/ref_trading_calendar.parquet")
 DAILY = Path("/srv/quanthus/data/daily")
 WORK = Path("/srv/quanthus/work")
 LOCK = Path("/srv/quanthus/run/astock-daily/collect.lock")
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
 _BATCH_SIZE = 128
 _CN01_ROSTER_SIZE = 5225
+
+
+def is_market_open(calendar: Path, market_date: str) -> bool:
+    try:
+        import pyarrow.parquet as pq
+
+        rows = pq.read_table(calendar, columns=["exchange", "trade_date", "is_open"]).to_pylist()
+    except (ImportError, OSError, ValueError) as exc:
+        raise ValueError(f"TRADING_CALENDAR_UNAVAILABLE {calendar}: {exc}") from exc
+    flags = {}
+    for row in rows:
+        exchange = row["exchange"]
+        if exchange not in ("SSE", "SZSE") or str(row["trade_date"]) != market_date:
+            continue
+        flag = row["is_open"]
+        if exchange in flags or not isinstance(flag, int) or flag not in (0, 1):
+            raise ValueError(f"TRADING_CALENDAR_INVALID {market_date}: {exchange}")
+        flags[exchange] = flag
+    # CN01's shared A-share calendar also exists in its SSE-only representation.
+    if "SSE" not in flags:
+        raise ValueError(f"TRADING_CALENDAR_DATE_MISSING {market_date}")
+    if flags.get("SZSE", flags["SSE"]) != flags["SSE"]:
+        raise ValueError(f"TRADING_CALENDAR_DISAGREES {market_date}")
+    return bool(flags["SSE"])
 
 
 def sha(path: Path) -> str:
@@ -143,7 +170,9 @@ def publish(work: Path, daily: Path, summary: dict) -> Path:
     digest = sha(manifest)
     (work / "README.md").write_text("CN01 Astock Daily. See package/manifest.json.\n")
     (work / "chang.log").write_text(f"{summary['finished_at']} sealed {digest}\n")
-    checksums = {"package/manifest.json": digest, "package/collection-summary.json": sha(summary_path)}
+    checksums = {
+        "package/manifest.json": digest, "package/collection-summary.json": sha(summary_path),
+    }
     checksums.update({key: meta["sha256"] for key, meta in members.items()})
     with (work / "SHA256SUMS").open("x", encoding="ascii") as checks:
         for name, expected in checksums.items():
@@ -167,7 +196,9 @@ def publish(work: Path, daily: Path, summary: dict) -> Path:
             "market_date": summary["market_date"], "release": f"releases/{release.name}",
             "manifest_sha256": digest,
         }
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=current.parent, delete=False) as tmp:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=current.parent, delete=False,
+        ) as tmp:
             name = Path(tmp.name)
             try:
                 json.dump(pointer, tmp, sort_keys=True)
@@ -182,15 +213,22 @@ def publish(work: Path, daily: Path, summary: dict) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--market-date", required=True)
+    parser.add_argument("--market-date", required=True, help="scheduled or YYYY-MM-DD for backfill")
+    parser.add_argument("--calendar", type=Path, default=CALENDAR)
     parser.add_argument("--roster", type=Path, required=True)
     parser.add_argument("--roster-sha256", required=True)
     parser.add_argument("--image", required=True)
     parser.add_argument("--source-revision", required=True)
     args = parser.parse_args(argv)
     try:
-        if date.fromisoformat(args.market_date).isoformat() != args.market_date:
+        market_date = args.market_date
+        if market_date == "scheduled":
+            market_date = datetime.now(_SHANGHAI).date().isoformat()
+        if date.fromisoformat(market_date).isoformat() != market_date:
             raise ValueError("INVALID_MARKET_DATE")
+        if not is_market_open(args.calendar, market_date):
+            print(f"SKIPPED_NON_TRADING_DAY market_date={market_date}")
+            return 0
         if not re.fullmatch(r"(?:[^\s@]+@)?sha256:[0-9a-f]{64}", args.image):
             raise ValueError("PINNED_IMAGE_REQUIRED")
         if not re.fullmatch(r"[0-9a-f]{40}", args.source_revision):
@@ -201,12 +239,12 @@ def main(argv: list[str] | None = None) -> int:
         with LOCK.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-            day = args.market_date.replace("-", "")
+            day = market_date.replace("-", "")
             work = WORK / f"astock-daily-{day}-{args.source_revision[:8]}-{stamp}"
             work.mkdir()
-            counts = collect(work, args.image, args.market_date, codes)
+            counts = collect(work, args.image, market_date, codes)
             release = publish(work, DAILY, {
-                "status": "SUCCESS", "market_date": args.market_date, "scope": "full",
+                "status": "SUCCESS", "market_date": market_date, "scope": "full",
                 "run_id": work.name, "total_requests": len(codes) * 2,
                 "success": counts["SUCCESS"], "empty": counts["EMPTY"], "failed": 0,
                 "image": args.image, "source_revision": args.source_revision,

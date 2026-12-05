@@ -1,0 +1,10 @@
+[Unit]
+Description=Wake the CN01 Astock Daily collector every day
+
+[Timer]
+OnCalendar=*-*-* 21:30:00 Asia/Shanghai
+Persistent=false
+Unit=astock-daily@scheduled.service
+
+[Install]
+WantedBy=timers.target

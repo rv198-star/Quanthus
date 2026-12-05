@@ -1,9 +1,96 @@
 import json
+from collections import Counter
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
 
 from quanthus import cn01_astock_daily as daily
+
+
+def calendar_fixture(path, rows):
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    pq.write_table(pa.Table.from_pylist([
+        {"exchange": exchange, "trade_date": day, "is_open": flag}
+        for exchange, day, flag in rows
+    ]), path)
+
+
+def run_args(tmp_path, market_date):
+    return [
+        "--market-date", market_date, "--calendar", str(tmp_path / "calendar.parquet"),
+        "--roster", str(tmp_path / "roster.json"), "--roster-sha256", "c" * 64,
+        "--image", "sha256:" + "a" * 64, "--source-revision", "b" * 40,
+    ]
+
+
+def freeze_utc(monkeypatch, instant):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromisoformat(instant).astimezone(tz)
+
+    monkeypatch.setattr(daily, "datetime", Clock)
+
+
+@pytest.mark.parametrize(("arg_date", "rows", "rc", "reason"), [
+    ("scheduled", [("SSE", "2026-12-05", 0)], 0, "SKIPPED_NON_TRADING_DAY market_date=2026-12-05"),
+    ("2026-10-01", [("SSE", "2026-10-01", 0)], 0, "SKIPPED_NON_TRADING_DAY market_date=2026-10-01"),
+    ("scheduled", None, 1, "TRADING_CALENDAR_UNAVAILABLE"),
+    ("scheduled", [("SSE", "2026-12-04", 1)], 1, "TRADING_CALENDAR_DATE_MISSING 2026-12-05"),
+    ("scheduled", [("SSE", "2026-12-05", 2)], 1, "TRADING_CALENDAR_INVALID 2026-12-05"),
+    ("scheduled", [("SSE", "2026-12-05", 0)] * 2, 1, "TRADING_CALENDAR_INVALID"),
+    ("scheduled", [("SSE", "2026-12-05", 0), ("SZSE", "2026-12-05", 1)], 1,
+     "TRADING_CALENDAR_DISAGREES"),
+])
+def test_closed_or_unknown_date_stops_before_market_work(
+    tmp_path, monkeypatch, capsys, arg_date, rows, rc, reason,
+):
+    freeze_utc(monkeypatch, "2026-12-04T16:30:00+00:00")
+    monkeypatch.setattr(daily, "LOCK", tmp_path / "run" / "collect.lock")
+    monkeypatch.setattr(daily, "WORK", tmp_path / "work")
+    monkeypatch.setattr(daily, "read_codes", lambda *_: pytest.fail("market work started"))
+    if rows is not None:
+        calendar_fixture(tmp_path / "calendar.parquet", rows)
+    assert daily.main(run_args(tmp_path, arg_date)) == rc
+    captured = capsys.readouterr()
+    assert reason in (captured.err if rc else captured.out)
+    assert not (tmp_path / "run").exists()
+    assert not (tmp_path / "work").exists()
+
+
+@pytest.mark.parametrize(("arg_date", "instant", "expected"), [
+    ("scheduled", "2026-12-03T16:30:00+00:00", "2026-12-04"),
+    ("scheduled", "2026-12-06T16:30:00+00:00", "2026-12-07"),
+    ("2026-12-04", "2026-12-04T16:30:00+00:00", "2026-12-04"),
+])
+def test_open_date_reaches_market_work_with_resolved_date(
+    tmp_path, monkeypatch, arg_date, instant, expected,
+):
+    freeze_utc(monkeypatch, instant)
+    calendar_fixture(tmp_path / "calendar.parquet", [
+        ("SSE", date(2026, 12, 4), 1), ("SSE", date(2026, 12, 5), 0),
+        ("SSE", date(2026, 12, 7), 1), ("SZSE", date(2026, 12, 7), 1),
+    ])
+    monkeypatch.setattr(daily, "LOCK", tmp_path / "run" / "collect.lock")
+    monkeypatch.setattr(daily, "WORK", tmp_path)
+    monkeypatch.setattr(daily.os, "umask", lambda _: 0)
+    collected, published = [], []
+    monkeypatch.setattr(daily, "read_codes", lambda *_: ("sz.000001",))
+
+    def collect(work, image, market_date, codes):
+        collected.append(market_date)
+        return Counter(SUCCESS=2)
+
+    def publish(work, output, summary):
+        published.append(summary["market_date"])
+        return work
+
+    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "publish", publish)
+    assert daily.main(run_args(tmp_path, arg_date)) == 0
+    assert collected == published == [expected]
 
 
 def batch_fixture(root: Path) -> tuple[Path, list[dict], dict]:

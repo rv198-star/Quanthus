@@ -50,7 +50,7 @@ CLI 会把作业写入 `/srv/quanthus/work/<job-id>/`，并输出 JSON 结果摘
 
 `job_id` 只允许字母、数字、点、下划线和短横线，输出路径始终解析为 `/srv/quanthus/work/<job-id>/`。运行期间同一服务只允许一个作业，重复请求返回 HTTP 409。
 
-成功响应包含 `status`、`schema`、`record_count`、`records_sha256`、`source_status`、`job_id` 和 `output`。每个来源状态保留 HTTP 状态、记录数、原始响应 SHA 和错误原因。请求 URL 中的 `token` 和 `apikey` 只在实际请求中存在，manifest 和回执统一脱敏。
+成功响应包含 `status`、`schema`、`record_count`、`records_sha256`、`source_status`、`job_id` 和 `output`。每个来源状态保留 HTTP 状态、记录数、原始响应 SHA 和错误原因。请求 URL 中的 `token` 和 `apikey` 只在实际请求中存在，manifest 和回执统一脱敏。记录可带 `sector`、`event_types`、`market_indicators`、`event_link_role` 和 `event_cluster_keys`，供 P11 做竞争方向与事件簇判断。
 
 ## 容器
 

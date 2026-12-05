@@ -47,7 +47,7 @@ pulse-cli run \
 
 Pulse 的可用定义是：一次运行能够输出结构稳定、来源可追溯、允许部分来源失败的记录包，供 P11 dry-run 或后续事件路由消费。它不要求所有行情源每次都有数据。
 
-正式运行按 [Pulse channel registry](../design/pulse-channel-capability-registry.md)、[Pulse API contract](../design/pulse-api-contract.md) 和 `/srv/quanthus/` 目录契约执行。配置位于 `config/pipelines/pulse.v1.json`，密钥只从 `/srv/quanthus/config/secrets/vendor-keys.json` 读取；作业输出位于 `work/<job-id>/`，服务状态、日志和回执分别位于 `run/pulse/`、`logs/pulse/` 和 `receipts/pulse/`。
+正式运行按 [Pulse channel registry](../design/pulse-channel-capability-registry.md)、[Pulse event taxonomy](../design/pulse-event-taxonomy.md)、[Pulse API contract](../design/pulse-api-contract.md) 和 `/srv/quanthus/` 目录契约执行。配置位于 `config/pipelines/pulse.v1.json`，密钥只从 `/srv/quanthus/config/secrets/vendor-keys.json` 读取；作业输出位于 `work/<job-id>/`，服务状态、日志和回执分别位于 `run/pulse/`、`logs/pulse/` 和 `receipts/pulse/`。
 
 ## 最小验收
 

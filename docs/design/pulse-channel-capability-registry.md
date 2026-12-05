@@ -28,3 +28,5 @@ Pulse 读取共享的 `/srv/quanthus/config/secrets/vendor-keys.json`。本清�
 ## 凭证边界
 
 Pulse 配置只声明 provider endpoint、字段和限额，不保存 token。adapter 通过共享 secrets registry 读取 provider key，日志、URL、manifest 和回执均对 `token`、`apikey` 参数做脱敏。
+
+数字资产分类与事件簇规则见 [Pulse event taxonomy](pulse-event-taxonomy.md)。Finnhub 页面 enrichment 在关键词命中时保留 `source_page_title`、`source_page_description`、`source_page_raw_response_sha` 和页面状态，支持把官方公告、行业报道和价格反应放进同一事件簇。

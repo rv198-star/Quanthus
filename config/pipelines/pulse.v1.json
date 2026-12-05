@@ -21,6 +21,9 @@
     "news_category": "general",
     "quote_symbols": ["SPY"],
     "request_interval_seconds": 8,
+    "page_metadata": true,
+    "page_metadata_max_articles": 12,
+    "page_metadata_interval_seconds": 8,
     "secret_provider": "finnhub"
   },
   "alpha_vantage": {
@@ -54,5 +57,23 @@
       "^GSPC"
     ]
   },
-  "astock_snapshot": null
+  "astock_snapshot": null,
+  "taxonomy": {
+    "sectors": {
+      "digital_assets": {
+        "keywords": [
+          "bitcoin", "btc", "ethereum", "eth", "crypto", "cryptocurrency",
+          "stablecoin", "usdt", "usdc", "exchange", "custody", "wallet",
+          "mining", "blockchain", "on-chain", "quantum", "cryptography",
+          "encryption", "post-quantum"
+        ],
+        "event_types": [
+          "price_shock", "liquidation", "regulatory", "exchange_risk",
+          "custody_infrastructure_incident", "stablecoin_risk",
+          "quantum_cryptography", "ai_security"
+        ],
+        "market_indicators": ["BTCUSD", "ETHUSD", "CRYPTO_TOTAL", "STABLECOIN"]
+      }
+    }
+  }
 }

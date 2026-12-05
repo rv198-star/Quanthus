@@ -9,6 +9,7 @@ from quanthus.pulse import (
     FetchResult,
     PulseService,
     _PulseHTTPServer,
+    classify_record,
     collect_tickflow,
     parse_alpha_currency_exchange,
     parse_alpha_fx_daily,
@@ -17,6 +18,7 @@ from quanthus.pulse import (
     parse_finnhub_quote,
     parse_fred,
     parse_gdelt,
+    parse_page_metadata,
     parse_rss,
     resolve_job_output,
     run,
@@ -212,6 +214,48 @@ def test_pulse_provider_parsers_preserve_source_identity_and_nulls():
     )
     assert wti[0]["values"]["value"] is None
     assert wti[0]["status"] == "OK_NULL_VALUE"
+    page = parse_page_metadata(
+        FetchResult(
+            "https://example.test/article",
+            200,
+            b"<html><head><title>fallback</title>"
+            b'<meta property="og:title" content="Bitcoin quantum fears">'
+            b'<meta property="og:description" '
+            b'content="Immediate and widespread threat is not present."></head></html>',
+        )
+    )
+    assert page["source_page_title"] == "Bitcoin quantum fears"
+    assert "Immediate" in page["source_page_description"]
+
+
+def test_digital_asset_taxonomy_preserves_market_reaction_and_cluster():
+    taxonomy = {
+        "sectors": {
+            "digital_assets": {
+                "keywords": ["bitcoin", "eth", "stablecoin", "exchange", "quantum"],
+            }
+        }
+    }
+    btc = classify_record(
+        {
+            "title": "Bitcoin drops on quantum fears",
+            "body": "The NSA warning does not pose an immediate and widespread threat.",
+            "url": "https://example.test/bitcoin-quantum",
+        },
+        taxonomy,
+    )
+    assert btc["sector"] == "digital_assets"
+    assert btc["event_link_role"] == "market_reaction"
+    assert "quantum_cryptography" in btc["event_types"]
+    assert btc["event_cluster_keys"] == ["digital_assets", "quantum_cryptography"]
+    stablecoin = classify_record(
+        {"title": "Stablecoin depeg at exchange custody provider"}, taxonomy
+    )
+    assert "stablecoin_risk" in stablecoin["event_types"]
+    assert "exchange_risk" in stablecoin["event_types"]
+    assert "custody_infrastructure_incident" in stablecoin["event_types"]
+    eth = classify_record({"title": "ETH network upgrade"}, taxonomy)
+    assert eth["market_indicators"] == ["ETHUSD"]
 
 
 def test_pulse_paths_and_http_readiness(tmp_path):

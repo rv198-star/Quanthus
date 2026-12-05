@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -362,6 +363,143 @@ def parse_finnhub_quote(
             clock_precision="second",
         )
     ]
+
+
+class _PageMetadataParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title_parts: list[str] = []
+        self.meta: dict[str, str] = {}
+        self._in_title = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = {key.lower(): value or "" for key, value in attrs}
+        if tag.lower() == "title":
+            self._in_title = True
+        if tag.lower() != "meta":
+            return
+        name = values.get("property") or values.get("name")
+        content = values.get("content")
+        if name and content and name.lower() in {"og:title", "og:description", "description"}:
+            self.meta[name.lower()] = content.strip()
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title and data.strip():
+            self.title_parts.append(data.strip())
+
+
+def parse_page_metadata(result: FetchResult) -> dict[str, str]:
+    if result.status_code != 200 or not result.body:
+        return {}
+    parser = _PageMetadataParser()
+    try:
+        parser.feed(result.body.decode("utf-8", "replace"))
+    except (ValueError, IndexError):
+        return {}
+    title = parser.meta.get("og:title") or " ".join(parser.title_parts).strip()
+    description = parser.meta.get("og:description") or parser.meta.get("description")
+    return {
+        key: value
+        for key, value in {
+            "source_page_title": title,
+            "source_page_description": description or "",
+        }.items()
+        if value
+    }
+
+
+def _needs_page_metadata(record: dict[str, Any]) -> bool:
+    text = " ".join(str(record.get(key) or "") for key in ("title", "body", "url")).lower()
+    return any(
+        token in text
+        for token in (
+            "quantum",
+            "post-quantum",
+            "cryptograph",
+            "encryption",
+            "nsa",
+            "cisa",
+            "oncd",
+            "minimax",
+            "m4",
+        )
+    )
+
+
+def classify_record(record: dict[str, Any], taxonomy: dict[str, Any]) -> dict[str, Any]:
+    """Attach stable sector/event tags without changing source facts or prices."""
+
+    text = " ".join(
+        str(record.get(key) or "")
+        for key in (
+            "title",
+            "body",
+            "source_page_title",
+            "source_page_description",
+            "url",
+        )
+    ).lower()
+    sectors = taxonomy.get("sectors", {}) if isinstance(taxonomy, dict) else {}
+    digital = sectors.get("digital_assets", {}) if isinstance(sectors, dict) else {}
+    keywords = [str(value).lower() for value in digital.get("keywords", [])]
+    if not any(keyword in text for keyword in keywords):
+        return record
+    event_types: list[str] = []
+    if any(token in text for token in ("drop", "fall", "rout", "price", "capitulation", "surge")):
+        event_types.append("price_shock")
+    if any(token in text for token in ("liquidat", "leverage", "long position", "short position")):
+        event_types.append("liquidation")
+    if any(
+        token in text for token in ("regulator", "sec ", "cftc", "legislation", "ban", "sanction")
+    ):
+        event_types.append("regulatory")
+    if any(token in text for token in ("exchange", "hack", "bankrupt", "outage")):
+        event_types.append("exchange_risk")
+    if any(
+        token in text for token in ("custody", "wallet", "bridge", "oracle", "validator", "mining")
+    ):
+        event_types.append("custody_infrastructure_incident")
+    if any(token in text for token in ("stablecoin", "usdt", "usdc", "depeg")):
+        event_types.append("stablecoin_risk")
+    if any(token in text for token in ("quantum", "post-quantum", "cryptograph", "encryption")):
+        event_types.append("quantum_cryptography")
+    if any(
+        token in text for token in ("artificial intelligence", "ai ", "ai-", "digital security")
+    ):
+        event_types.append("ai_security")
+    if not event_types:
+        event_types.append("digital_asset_context")
+    indicators: list[str] = []
+    if "bitcoin" in text or "btc" in text:
+        indicators.append("BTCUSD")
+    if "ethereum" in text or " eth " in f" {text} ":
+        indicators.append("ETHUSD")
+    if any(token in text for token in ("stablecoin", "usdt", "usdc")):
+        indicators.append("STABLECOIN")
+    if not indicators:
+        indicators.append("CRYPTO_TOTAL")
+    role = (
+        "market_reaction"
+        if "price_shock" in event_types or "liquidation" in event_types
+        else "industry_reporting"
+    )
+    cluster_keys = ["digital_assets"]
+    if "quantum_cryptography" in event_types:
+        cluster_keys.append("quantum_cryptography")
+    if "ai_security" in event_types:
+        cluster_keys.append("ai_security")
+    return {
+        **record,
+        "sector": "digital_assets",
+        "event_types": sorted(set(event_types)),
+        "market_indicators": sorted(set(indicators)),
+        "event_link_role": role,
+        "event_cluster_keys": sorted(set(cluster_keys)),
+    }
 
 
 def parse_alpha_currency_exchange(
@@ -718,6 +856,38 @@ def collect_finnhub(
                 knowledge_cutoff=knowledge_cutoff,
                 symbol=params["symbol"],
             )
+        if name == "news_general" and parsed and provider.get("page_metadata", False):
+            max_pages = int(provider.get("page_metadata_max_articles", 12))
+            page_interval = float(provider.get("page_metadata_interval_seconds", interval_seconds))
+            candidates = [record for record in parsed if _needs_page_metadata(record)]
+            for record in candidates[:max_pages]:
+                page_url = record.get("url")
+                if not isinstance(page_url, str) or not page_url:
+                    continue
+                page_result = _paced_fetch(
+                    fetcher,
+                    page_url,
+                    last_request=last_request,
+                    interval_seconds=page_interval,
+                    sleep=sleep,
+                )
+                metadata = parse_page_metadata(page_result)
+                record.update(metadata)
+                record["source_page_status_code"] = page_result.status_code
+                record["source_page_raw_response_sha"] = sha256(page_result.body)
+                record["source_page_received_at"] = now_utc()
+                statuses.append(
+                    {
+                        "source": "finnhub_page",
+                        "request": "article_page",
+                        "url": page_result.url,
+                        "status_code": page_result.status_code,
+                        "records": 0 if not metadata else 1,
+                        "raw_response_sha": sha256(page_result.body),
+                        "article_id": record.get("article_id"),
+                        "error": page_result.error,
+                    }
+                )
         records.extend(
             parsed
             or [
@@ -1050,6 +1220,8 @@ def run(
             str(row.get("title", "")),
         )
     )
+    taxonomy = config.get("taxonomy", {})
+    records = [classify_record(record, taxonomy) for record in records]
     output.mkdir(parents=True, exist_ok=True)
     records_path = output / "RECORDS.jsonl"
     records_path.write_text("".join(canonical(row).decode() for row in records))

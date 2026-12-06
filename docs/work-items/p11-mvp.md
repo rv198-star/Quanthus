@@ -64,6 +64,7 @@ W1 首个交付必须先给出包含全部板块的完整真实日报样张，�
 - 现有数据产品核对结果：CN01 `/srv/quanthus/data/daily/current` 与 `/srv/quanthus/data/dwd/daily` 只有 README/chang.log；OCI-US 仅有历史 `/srv/quanthus/data/daily/2026-12-04/2026-12-04-full-20261205T0045Z/` 包和 manifest，没有当前指针。R3 不得把历史包冒充当日输入，市场温度与宽基在没有正式当前指针时必须显式 `UNAVAILABLE` 或记录真实阻塞。
 - W2 R3 固定交付已收到。由于本地 `882a647177d3f29d127250874c4cd7cab5346b00` 不存在于 GitHub，远端通过 API 重建了同内容三文件树，分支 `codex/p11-mvp-w2-r3`，commit `4d697d3cada5235275374ad8ddc83cd2d6ad6244`，tree `34ace04e4e9ec26535be88c1a889ef413ca7ad0c`，父为 GitHub main `f27c8aebec7676a33a7cd087add8fa919704d6aa`。已明确记录 SHA 差异，W1 只能从该远端 ref 集成。
 - W2 R3 CN02 证据根目录 `/srv/quanthus/work/p11-mvp-w2-r3-20261207/`，报告 SHA256 `34b3b117694dcb342251f0b15ee04d80a734faacb7539d28a3a0ea38fa66f8cc`，回执 SHA256 `2b158b7dfcbd58e552e540333686a9f3fccd66ba695f092d1633e0b8f569eff6`。12-07 仍只有 INPUTS/SESSION，缺 SEALED/MATTERS/BRIEF-CARDS 和独立 Owner point-event list，未运行新日 DAG/Flash 对照，11 个 Flash 失败批未补跑。该交付可供 R3 集成，不能作为新日证伪通过。
+- 缺口解释：在 12-07 09:29 前，`SEALED/MATTERS/BRIEF-CARDS` 属于尚未到封存步骤的生产产物，不能提前合成；独立 Owner point-event list 是 Owner 对“当天最重要的 3 件事”的人工输入，不由生产链路自动生成。09:29 后若前三项仍缺失才登记为 seal 故障；Owner 清单则继续作为人工验收输入请求。
 
 ## PM 日常验收与任务拆解
 

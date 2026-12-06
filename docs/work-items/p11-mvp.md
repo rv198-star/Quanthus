@@ -53,8 +53,8 @@ W1 固定版本上线后连续 5 个交易日收集 Owner 一行判定。判定�
 
 ## 任务交接索引
 
-- W1：固定版本就绪或真实阻塞时向 PM 发送一次；交付位置和恢复记录以其首个 brief 指定为准。
-- W2：完成四类漏报归因和最小修复清单，或遇到真实阻塞时向 PM 发送一次；不接触生产切换。
+- W1：会话 `01a24bad-5758-7581-91c1-e820de73c611`，worktree `/Users/william/.codex/worktrees/5596/Quanthus`，分支 `codex/p11-mvp-w1`，模型 `devin/swe-2-1 · high`。固定版本就绪或真实阻塞时向 PM 发送一次；交付位置和恢复记录以首个 brief 指定为准。
+- W2：会话 `01a24bae-058c-7e43-bacb-25aa91292c97`，worktree `/Users/william/.codex/worktrees/b68b/Quanthus`，分支 `codex/p11-mvp-w2`，模型 `auto/gpt-6.2-sol · high`。完成四类漏报归因和最小修复清单，或遇到真实阻塞时向 PM 发送一次；不接触生产切换。
 - 审计席：只在 W1 固定版本交付后创建，审查该固定版本与样张，不修改实现。
 
 ## 维护方法记录

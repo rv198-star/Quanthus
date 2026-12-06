@@ -39,7 +39,7 @@ W1 首个交付必须先给出包含全部板块的完整真实日报样张，�
 
 ## Current recovery checkpoint
 
-- 时间：2026-12-06，里程碑 `M3-AUDIT-FAILED-SECOND-ROUND`。
+- 时间：2026-12-06，里程碑 `M4-W1-R2-AUDIT-IN_PROGRESS`。
 - 已完成：读取治理约定、现状梳理和维护教训；确认 `codex/p11-mvp` 从 `fd4ebf88` 起步且工作区干净；建立本状态文档。
 - 已完成：提交并推送本文件，创建 W1 与 W2 独立 Codex 会话，并将第 4 条变更通知发送给两个 Worker。W1 负责先交整份可读中文日报样张，再交 5+1 固定版本、部署包与回退方案。W2 负责先按板块归因，再按四类标签归因输入内漏报并给出最小修复清单。
 - 决议第 4 条已追加到治理约定并推送为 `17e41072`。W1/W2 brief 已发送，下一轮工作须遵守 Mac 不执行、CN02 隔离和整份日报优先；PM 先接收完整样张，再按板块缺口验收归因。
@@ -49,7 +49,8 @@ W1 首个交付必须先给出包含全部板块的完整真实日报样张，�
 - W2 固定归因已交付：CN02 隔离根目录 `/srv/quanthus/work/p11-mvp-w2-20261206/`，对照脚本 revision `3fa63dc6b0cead70ce0280ffad89d2ac63b79840`。420 条候选、FROZEN-INPUT、route ledger、SEALED 和 25 个 owner batch 已 SHA256 绑定。21 批 Flash 中 10 成功、11 失败；有效聚类 42 个，`ROUTED_LOW_VALUE=31`、`MATCHED_BUT_NOT_CARDED=11`、`MATCHED_AND_CARDED=0`、`NOT_IN_INPUT=0`，`LINK_EVIDENCE_MISSING=0`，反向 DAG-only 为 0。独立 Owner 点名事件清单未绑定，因此证伪条件暂不判定通过。当前结论是保留 DAG，先修路由/晋升链。
 - W2 板块结论：宏观与政策 2 个有效聚类均低价值路由；行业与产业链 27 个有效聚类中 20 个低价值路由、7 个匹配未入卡；外部市场与跨资产 13 个有效聚类中 9 个低价值路由、4 个匹配未入卡；市场温度与宽基本窗口无可独立审计的有效 Flash 聚类，保持 `UNAVAILABLE`。报告为 `/srv/quanthus/work/p11-mvp-w2-20261206/ATTRIBUTION-REPORT.md`。最小修复方向是保留量子/后量子/加密、能源/原油、汇率/外汇和主要指数主题，补固定视角/动态主导事件晋升条件，把 `LINK_EVIDENCE_MISSING` 设为阻断状态，并在未参与本次筛选的新交易日复评。
 - W1 审计结论：固定版本 `9bb4c8c3729634d2d228dcaab9dc9e23b09e80cf` 不通过。审计席在 CN02 `/srv/quanthus/work/p11-mvp-audit-20261206/` 独立再生四天样张，哈希与交付一致，聚焦测试 17/17 通过，代码范围合规。阻断项为：12-02 量子/密码与 MiniMax 输入内入卡为 0；12-07 样张为部分输入且缺少证据强度说明；READY 未翻译；BRIEF 的 grade 未透传导致证据等级未知；动态主导事件按 model_confidence 最大值排序并排除后量子密码公告。另有未决风险：部署方案仍使用 `/srv/agentdock/`，control 文件缺失会使发信中断，owner return 路径需确认。完整审计记录位于审计席分支 `codex/p11-mvp-audit@5a7ff1ab` 的 `docs/work-items/p11-mvp-audit-w1-9bb4c8c3.md`。
-- 下一恢复动作：按审计阻断项派发第二轮 W1 展示与运行边界修复、W2 路由/晋升修复。新版本须在 CN02 `/srv/quanthus/work/` 生成完整样张并重新绑定证据，之后再送审计席复审。审计通过前不整理生产批准申请。任何 CN02 运行均由 Worker 或审计席在 `/srv/quanthus/` 隔离目录完成，PM 本机不运行代码或检查。
+- W1 第二轮固定版本已交付：`codex/p11-mvp-w1@e63291ca3949c974584cecba50946b7891cc81c0`，CN02 检出 `/srv/quanthus/work/p11-mvp-w1-r2-20261206/code`。R2 修复 READY 中文化、grade 封存透传、动态卡固定晋升规则、输入窗口证据段、首次部署 `/srv/quanthus/p11-daily/` 与 control 缺失降级。CN02 聚焦测试 22/22，通过失败条件核查四天样张全部 PASS，sentiment 全量 251/252，唯一失败为既有 `test_isolation` 基线失败。样张根目录 `/srv/quanthus/work/p11-mvp-w1-r2-20261206/run1/`，回执为 `run1/SAMPLE-RECEIPT.json`。量子/MiniMax 冒烟仍未满足，宏观与市场温度多数 `UNAVAILABLE`，持仓/观察清单未配置，归 W2 或后续产品缺口。
+- 下一恢复动作：审计席复审 W1 R2 固定版本和 CN02 样张。审计通过且 W2 对量子/MiniMax 等板块缺口完成归因或修复后，整理 R2 部署申请并向 Owner 请求生产批准。任何 CN02 运行均由 Worker 或审计席在 `/srv/quanthus/` 隔离目录完成，PM 本机不运行代码或检查。
 - 第二轮已派发：W1 修展示、grade、动态卡排序、部分窗口说明、规范部署路径和 control 缺失策略；W2 修已归因板块路由/晋升并补新交易日与独立 Owner 点名绑定。两项均沿原会话一次性固定版本或真实阻塞交付，审计席待新固定版本后复审。
 
 ## 第二轮修复边界
@@ -78,7 +79,7 @@ W2 只修已归因的路由与晋升板块缺口：保留量子/后量子/加密
 | 里程碑 | 范围与权限 | 归因与证伪 | 进度与存证 | 状态 |
 |---|---|---|---|---|
 | M0 状态与派发 | 仅改 P11 状态和治理约定决议记录，未触碰生产；Mac 不执行 | W1/W2 brief 绑定板块缺口、5+1 缺口和已归因漏报 | 状态文档作为唯一恢复记录 | 进行中 |
-| W1 固定版本 | 仅限 P11 自有目录和 CN02 `/srv/quanthus/work/` 隔离目录 | 已交完整日报样张；12-02 冒烟事件仍属输入内漏报 | 固定 revision、完整样张、部署包与回退证据已交 | 审计不通过，待修复 |
+| W1 固定版本 | 仅限 P11 自有目录和 CN02 `/srv/quanthus/work/` 隔离目录 | R2 已修展示与部署边界；量子/MiniMax 仍为输入/晋升缺口 | R2 固定 revision、完整样张、部署包与回退证据已交 | 待 R2 复审 |
 | W2 漏报归因 | 仅读输入和自有脚本/文档范围，先按板块归因 | 已完成板块优先归因和四类标签对照；Owner 点名清单仍未绑定 | 板块报告、逐条事件清单、冻结绑定和最小修复清单已交 | 已交付，待第二轮派发 |
 | 审计席 | 只读固定版本与样张 | 已完成 `9bb4c8c3` 独立审查并判定不通过 | 审计结论绑定固定版本 | 等待第二轮固定版本 |
 | Owner 批准与上线 | 未获批准前不改生产 | 以审计通过、隔离样张和回退方案为前提 | 变更清单与生效时间入部署申请 | 待审计后 |
@@ -86,7 +87,7 @@ W2 只修已归因的路由与晋升板块缺口：保留量子/后量子/加密
 
 ## 任务交接索引
 
-- W1：会话 `01a24bad-5758-7581-91c1-e820de73c611`，worktree `/Users/william/.codex/worktrees/5596/Quanthus`，分支 `codex/p11-mvp-w1`，模型 `devin/swe-2-1 · high`。第一轮固定版本不通过，第二轮修复已派发。
+- W1：会话 `01a24bad-5758-7581-91c1-e820de73c611`，worktree `/Users/william/.codex/worktrees/5596/Quanthus`，分支 `codex/p11-mvp-w1`，模型 `devin/swe-2-1 · high`。已交付 R2 固定版本 `e63291ca3949c974584cecba50946b7891cc81c0`，等待审计复审。
 - W2：会话 `01a24bae-058c-7e43-bacb-25aa91292c97`，worktree `/Users/william/.codex/worktrees/b68b/Quanthus`，分支 `codex/p11-mvp-w2`，模型 `auto/gpt-6.2-sol · high`。第一轮归因已交付，第二轮修复与复评已派发；不接触生产切换。
 - 审计席：已完成 `9bb4c8c3` 独立审查并判定不通过，只审查 PM 发来的固定版本与样张，不读取 W1 会话或中间提交，不修改实现。
 

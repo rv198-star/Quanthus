@@ -449,10 +449,17 @@ def bind_market_input_evidence(
     """
     if not evidence:
         return projection
+    import re
+
+    def shorten(text: str) -> str:
+        return re.sub(r"[0-9a-f]{64}", lambda m: m.group(0)[:16] + "…", text)
+
     notes = []
     for candidate in evidence.get("candidates", []):
         notes.append(
-            f"{candidate.get('product', '?')}（{candidate.get('location', '?')}）：{candidate.get('observed', '?')}"
+            shorten(
+                f"{candidate.get('product', '?')}（{candidate.get('location', '?')}）：{candidate.get('observed', '?')}"
+            )
         )
     if evidence.get("conclusion"):
         notes.append(str(evidence["conclusion"]))

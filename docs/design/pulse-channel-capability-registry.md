@@ -11,6 +11,7 @@ Pulse 读取共享的 `/srv/quanthus/config/secrets/vendor-keys.json`。本清�
 | Provider | Pulse 用途 | 主要接口与字段 | 频率/延迟 | 当前状态与缺口 |
 | --- | --- | --- | --- | --- |
 | Finnhub | 全球新闻、数字资产新闻、SPY 行情背景 | `news?category=general` 与 `news?category=crypto` 的 `headline/summary/url/datetime/source`；`quote` 的 `c/d/dp/h/l/o/pc/t` | 共享 API 额度；请求间隔由配置固定为至少 8 秒 | 新闻发布时间来自 Unix `datetime`，收件时钟单独记录。页面 enrichment 只对关键词候选做有界补取 |
+| CNBC RSS shadow | 新鲜国际财经/科技新闻发现候选 | Top News 与 Technology RSS 的 `title/description/link/pubDate` | 公开 RSS；shadow 采用每小时原始快照 | 只作为候选发现线路，尚未纳入正式 Pulse 配置，不替代新浪、Finnhub 或官方源 |
 | Alpha Vantage | EUR/USD 即时与日线、WTI 现货日频参考 | `CURRENCY_EXCHANGE_RATE`；`FX_DAILY`；`WTI` 的 `date/value` | 请求间隔由配置固定为至少 8 秒。日线和 WTI 可能滞后 | CN02 r5 三接口 HTTP 200。`"."` 保留为 `NULL`，不转成零值。WTI 现货不计作 `CL.FUT` 期货覆盖 |
 | FRED | 日频宏观背景 | `DGS10`、`VIXCLS`、`DCOILWTICO` CSV | 日频，发布滞后按来源保留 | 可读时纳入宏观背景，不能作为盘中数据。观测日和收件时间分开保存 |
 | EIA v2 | WTI Cushing 现货日频 | `petroleum/pri/spt`，`series=RWTC` 的 `period/value/units` | 日频，节假日可能无行；本次用 `DEMO_KEY` 只做 CN02 shadow | 2026-12-05 直连返回 200，2026-12-01 value 86.72，`$/BBL`。`instrument_type=spot`，不计作 `CL.FUT` |
@@ -63,6 +64,8 @@ SHA256 `21ef1308ede9ff14059753433843e9cf9169dff7e00cfc70c46ad0923eaa8b21`。
 `/srv/quanthus/work/pulse-market-contract-20261206-r1/MARKET-CONTRACT-RESULT.json`
 SHA256 `2bfd5384415ea3505c39a2f5d1bb88d80077a5a158712fbca0bc343e8e16b21f`。
 EIA RWTC 与 FRED DCOILWTICO 作为 WTI 现货参考分别保留。EIA RCLC1 在当前窗口返回空结果，Massive 合约/聚合接口只完成文档核对，CN02 无 key 的实测为 401。`CL.FUT` 仍是具名缺口。
+
+每份 Pulse 覆盖回件逐来源列出新浪 7x24、Finnhub general/crypto 与页面补取、CNBC RSS shadow、Official web/PDF、FRED、Alpha Vantage、TickFlow 和 yfinance。每个来源分别给出 `CURRENT_WINDOW`、`BACKGROUND`、`OUT_OF_WINDOW`、`MARKET_BACKGROUND`、收件时钟、失败/权限状态和 raw SHA。CNBC RSS 记录不合并成 Pulse 总覆盖数字，也不改变其他来源的采集资格。
 
 ## 凭证边界
 

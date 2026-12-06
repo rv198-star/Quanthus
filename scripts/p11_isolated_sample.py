@@ -48,6 +48,10 @@ def replay_day(
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(source, target)
+    for root_dir, _dirs, files in os.walk(target):
+        os.chmod(root_dir, 0o755)
+        for filename in files:
+            os.chmod(os.path.join(root_dir, filename), 0o644)
     control_path = control_dir / f"{day}.json"
     control = json.loads(control_path.read_text())
     titles_path = target / "TITLES.json"

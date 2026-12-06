@@ -1,4 +1,9 @@
-"""Build an operator-only email draft from a sealed daily evaluation."""
+"""Build an operator-only Chinese daily email draft from a sealed daily evaluation.
+
+The draft carries four fixed perspectives plus one dynamic lead card, hard risk
+and watchlist sections separate. User-facing text is Chinese; event hashes,
+English enums and model probabilities stay out of the markdown body.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +20,17 @@ from quanthus.sentiment.global_projection import build_global_projection
 
 MAX_CARDS = 5
 VERSIONS = ("v2.6.13", "v2.6.14", "v2.6.15")
+
+STATUS_LABELS = {
+    "READY": "就绪",
+    "PARTIAL": "部分可用",
+    "UNAVAILABLE": "不可用",
+}
+
+PUBLICATION_LABELS = {
+    "ON_TIME": "按时封存",
+    "LATE": "延迟封存",
+}
 
 
 def digest(path: Path) -> str:
@@ -121,7 +137,175 @@ def _merge(brief: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
     return merged
 
 
-def build(sealed: Path, output: Path) -> dict[str, Any]:
+def load_titles(control: Path) -> dict[str, str]:
+    """Read plaintext titles from the digest-bound P10 owner returns."""
+    descriptor = read(control)
+    titles: dict[str, str] = {}
+    for name in sorted(descriptor.get("slots", {})):
+        source = descriptor["slots"][name]
+        owner_path = Path(source["owner_path"])
+        expected = source.get("owner_sha256")
+        if expected and digest(owner_path) != expected:
+            raise ValueError("OWNER_RETURN_DIGEST_MISMATCH")
+        owner = read(owner_path)
+        for row in owner.get("window", {}).get("rows", []):
+            title = str(row.get("title") or "").strip()
+            if title:
+                titles.setdefault(str(row["source_document_id"]), title)
+    return titles
+
+
+def load_watchlist(path: Path | None) -> dict[str, list[str]]:
+    if path is None or not path.is_file():
+        return {}
+    data = read(path)
+    result = {}
+    for key in ("holdings", "watchlist"):
+        symbols = data.get(key) or []
+        if isinstance(symbols, list):
+            result[key] = [str(symbol) for symbol in symbols]
+    return result
+
+
+def matter_documents(sealed: Path) -> dict[str, list[str]]:
+    """Map each grouped matter to its source document ids using sealed inputs."""
+    inputs_path = sealed / "INPUTS.json"
+    matters_path = sealed / "MATTERS.json"
+    if not inputs_path.is_file():
+        return {}
+    inputs = read(inputs_path)
+    key_to_matter = {}
+    if matters_path.is_file():
+        key_to_matter = read(matters_path).get("items", {})
+    matter_ids: dict[str, list[str]] = {}
+    for window in sorted(inputs):
+        source = inputs[window]
+        for item in source.get("items", []):
+            matter = str(key_to_matter.get(item["key"], item.get("id", "UNKNOWN")))
+            document = item.get("matter_evidence", {}).get("document")
+            document_id = (
+                str(document[1])
+                if isinstance(document, list) and len(document) == 2
+                else str(item.get("id", ""))
+            )
+            if document_id and document_id not in matter_ids.setdefault(matter, []):
+                matter_ids[matter].append(document_id)
+    return matter_ids
+
+
+def resolve_titles(
+    cards: list[dict[str, Any]],
+    matter_ids: dict[str, list[str]],
+    id_titles: dict[str, str],
+) -> dict[str, str]:
+    """Resolve one display title per merged event through its matter documents."""
+    resolved: dict[str, str] = {}
+    for card in cards:
+        event = str(card.get("event", "UNAVAILABLE"))
+        candidates = matter_ids.get(event, [])
+        if not candidates:
+            candidates = [event]
+        title = next((id_titles[doc] for doc in candidates if doc in id_titles), "")
+        if not title and event in id_titles:
+            title = id_titles[event]
+        if title:
+            resolved[event] = title
+    return resolved
+
+
+def _clock(text: Any) -> str:
+    return str(text or "").replace("T", " ")[:16]
+
+
+def _render_event(lines: list[str], event: dict[str, Any], index: int | None = None) -> None:
+    prefix = f"{index}. " if index is not None else ""
+    lines.append(f"{prefix}发生了什么：{event['title']}（判断：{event['direction_label']}）")
+    lines.append(f"　影响哪里：{event['impact']}")
+    lines.append(f"　为何重要：{event['why_matters']}")
+    lines.append(f"　证据多可靠：{event['reliability']}")
+    lines.append(f"　接下来看什么：{event['watch']}")
+    lines.append("")
+
+
+def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
+    """Render the Chinese operator draft; no hashes, enums or probabilities."""
+    lines = [
+        "Subject: Quanthus 舆情日报 " + package["result_date"],
+        "",
+        package["summary"],
+        "",
+        "一、四个固定视角",
+        "",
+    ]
+    for card in projection["fixed_global_cards"]:
+        status = card["status"]
+        label = STATUS_LABELS.get(status, status)
+        lines.append(f"【{card['title']}】状态：{status}（{label}）")
+        lines.append(f"　{card['fact_summary']}")
+        if card["missing_items"]:
+            lines.append("　缺少输入：" + "、".join(card["missing_items"]))
+        lines.append("")
+        for index, event in enumerate(card["events"], start=1):
+            _render_event(lines, event, index)
+    lines.extend(["二、动态主导事件", ""])
+    dynamic = projection["dynamic_lead_card"]
+    if dynamic is None:
+        lines.extend(["今日没有合格的动态主导事件候选。", ""])
+    else:
+        _render_event(lines, dynamic)
+    lines.extend(["三、硬风险", ""])
+    if not projection["hard_risk_alerts"]:
+        lines.extend(["今日入卡事件中没有触发硬风险列示的事件。", ""])
+    else:
+        for index, alert in enumerate(projection["hard_risk_alerts"], start=1):
+            lines.append(
+                f"{index}. {alert['title']}（{alert['direction_label']}，影响：{alert['impact']}）"
+            )
+            lines.append(f"　证据多可靠：{alert['reliability']}")
+            lines.append(f"　接下来看什么：{alert['watch']}")
+            lines.append("")
+    lines.extend(["四、持仓与观察清单", ""])
+    watchlist = projection["watchlist_sections"]
+    if not watchlist["configured"]:
+        lines.extend(["持仓与观察清单尚未配置正式来源，本板块暂以未配置呈现。", ""])
+    else:
+        for entry in watchlist["entries"]:
+            kind = "持仓" if entry["kind"] == "holdings" else "观察"
+            if entry["matched_titles"]:
+                lines.append(
+                    f"- 【{kind}】{entry['label']}：今日相关事件 " + "；".join(entry["matched_titles"])
+                )
+            else:
+                lines.append(f"- 【{kind}】{entry['label']}：今日无相关入卡事件。")
+        lines.append("")
+    lines.extend(["五、数据缺口与限制", ""])
+    gaps = package.get("missing_windows") or []
+    if gaps:
+        lines.append(f"- 输入窗口缺口 {len(gaps)} 段，最早一段起于 {_clock(gaps[0][0])}。")
+    else:
+        lines.append("- 输入窗口无已知缺口。")
+    missing = projection.get("title_missing_count", 0)
+    if missing:
+        lines.append(f"- {missing} 张入卡事件未能从输入解析出标题，相应位置标为标题缺失。")
+    lines.append("- 固定视角的事件归属使用确定性关键词近似，归属偏差按归因流程修正，不逐案改排版。")
+    lines.append("")
+    lines.extend(
+        [
+            f"封存时间：{_clock(package['sealed_at'])}",
+            f"发布时间：{_clock(package['published_at'])}",
+            "发送状态：operator-only 只读通告，不构成任何交易建议。",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def build(
+    sealed: Path,
+    output: Path,
+    *,
+    control: Path | None = None,
+    watchlist: Path | None = None,
+) -> dict[str, Any]:
     publication_path = sealed / "PUBLICATION.json"
     receipt_path = sealed / "SEALED.json"
     brief_path = sealed / "BRIEF-CARDS.json"
@@ -142,15 +326,29 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
         raise ValueError("BRIEF_DIGEST_MISMATCH")
     brief = read(brief_path)
     cards = _merge(brief)
-    global_projection = build_global_projection(cards, result_date=receipt["result_date"])
+    id_titles = load_titles(control) if control is not None else {}
+    matter_ids = matter_documents(sealed)
+    titles = resolve_titles(cards, matter_ids, id_titles)
+    configured = load_watchlist(watchlist)
+    global_projection = build_global_projection(
+        cards,
+        result_date=receipt["result_date"],
+        titles=titles,
+        watchlist=configured,
+    )
     counts = receipt.get("counts", {})
+    status_label = PUBLICATION_LABELS.get(publication["status"], publication["status"])
     summary = (
-        f"{receipt['result_date']} 舆情评测已封存，"
-        f"三版本共 {sum(sum(states.values()) for states in counts.values())} 个状态，"
-        f"简报展示 {len(cards)} 张卡片，封存状态为 {publication['status']}。"
+        f"{receipt['result_date']} 舆情日报已封存（{status_label}），"
+        f"今日入卡事件 {len(cards)} 条；"
+        "四个固定视角中"
+        + "、".join(
+            f"{card['title']}{card['status']}" for card in global_projection["fixed_global_cards"]
+        )
+        + "。"
     )
     package = {
-        "schema": "quanthus.sentiment.operator-email.v1",
+        "schema": "quanthus.sentiment.operator-email.v2",
         "audience": "operator-only",
         "transport": "resend-or-manual-review",
         "send_enabled": True,
@@ -176,61 +374,7 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
         os.fsync(stream.fileno())
         staging = Path(stream.name)
     os.replace(staging, json_path)
-    lines = [
-        "Subject: Quanthus 舆情评测日报 " + receipt["result_date"],
-        "",
-        summary,
-        "",
-    ]
-    lines.extend(["五张全局卡", ""])
-    for card in global_projection["fixed_global_cards"]:
-        lines.extend(
-            [
-                f"{card['title']}：{card['status']}",
-                f"   {card['fact_summary']}",
-                f"   缺少信息：{', '.join(card['missing_items']) or '无'}",
-                "",
-            ]
-        )
-    dynamic = global_projection["dynamic_lead_card"]
-    lines.extend(["动态主导事件", ""])
-    if dynamic is None:
-        lines.extend(["暂无达到门槛的动态主导事件。", ""])
-    else:
-        lines.extend(
-            [
-                f"影响范围：{', '.join(dynamic['impact_scope']) or '未映射'}",
-                f"判断：{dynamic['direction']}",
-                f"证据时点：{', '.join(dynamic['evidence_time']) or '未知'}",
-                "",
-            ]
-        )
-    lines.extend(["事件明细附录", ""])
-    for index, card in enumerate(cards, start=1):
-        lines.extend(
-            [
-                f"{index}. 事件编号：{card['event']}",
-                f"   影响范围：{', '.join(card['impact_scope'])}",
-                f"   方向：{json.dumps(card['direction'], ensure_ascii=False, sort_keys=True)}",
-                f"   置信度：{json.dumps(card['confidence'], ensure_ascii=False, sort_keys=True)}",
-                f"   证据时点：{', '.join(card['evidence_time'])}",
-                f"   数据缺项：{', '.join(card['data_missing']) or '无'}",
-                f"   状态：{json.dumps(card['status'], ensure_ascii=False, sort_keys=True)}",
-                "",
-            ]
-        )
-    lines.extend(
-        [
-            f"sealed package SHA256：{package['sealed_package_sha256']}",
-            f"封存时间：{package['sealed_at']}",
-            f"发布回执时间：{package['published_at']}",
-            (
-                "发送状态：operator-only 只读通告。Resend transport receipt "
-                "独立记录提交与送达状态，不触碰交易与计分。"
-            ),
-        ]
-    )
-    md_path.write_text("\n".join(lines) + "\n")
+    md_path.write_text(render_markdown(package, global_projection))
     return package
 
 
@@ -238,6 +382,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sealed", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--control", type=Path, default=None)
+    parser.add_argument("--watchlist", type=Path, default=None)
     args = parser.parse_args()
     sealed = args.sealed
     if not (sealed / "SEALED.json").is_file():
@@ -249,7 +395,12 @@ def main() -> None:
         if not candidates:
             raise SystemExit("SEALED_PACKAGE_NOT_FOUND")
         sealed = candidates[-1]
-    package = build(sealed, args.out / read(sealed / "SEALED.json")["result_date"])
+    package = build(
+        sealed,
+        args.out / read(sealed / "SEALED.json")["result_date"],
+        control=args.control,
+        watchlist=args.watchlist,
+    )
     print(
         json.dumps(
             {
@@ -267,3 +418,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

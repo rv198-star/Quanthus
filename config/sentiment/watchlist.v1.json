@@ -1,0 +1,6 @@
+{
+  "schema": "quanthus.sentiment.watchlist.v1",
+  "holdings": [],
+  "watchlist": [],
+  "notes": "Empty means unconfigured: the daily renders the holdings/watchlist section as unconfigured. Symbols are instrument codes or target ids such as 000300.SH or 512480."
+}

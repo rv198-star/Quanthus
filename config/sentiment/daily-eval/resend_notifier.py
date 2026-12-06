@@ -103,7 +103,14 @@ def _skip_receipt(
     return {"status": "not_ready", "reason": reason, "receipt": str(transport)}
 
 
-def send(sealed: Path, output: Path, expected_result_date: str | None = None) -> dict[str, object]:
+def send(
+    sealed: Path,
+    output: Path,
+    expected_result_date: str | None = None,
+    *,
+    control: Path | None = None,
+    watchlist: Path | None = None,
+) -> dict[str, object]:
     receipt_path = sealed / "SEALED.json"
     publication_path = sealed / "PUBLICATION.json"
     if not receipt_path.is_file() or not publication_path.is_file():
@@ -138,7 +145,7 @@ def send(sealed: Path, output: Path, expected_result_date: str | None = None) ->
                 "receipt": str(transport),
                 "idempotency_key": prior["idempotency_key"],
             }
-    build(sealed, package_dir)
+    build(sealed, package_dir, control=control, watchlist=watchlist)
     draft = json.loads((package_dir / "EMAIL-PACKAGE.json").read_bytes())
     api_key, sender, api_url, recipient = _settings()
     idempotency_key = f"p11-759-sealed:{result_date}:{package_sha}"
@@ -265,13 +272,21 @@ def main() -> None:
     parser.add_argument("--sealed", type=Path, required=True)
     parser.add_argument("--result-date", required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--control", type=Path, default=None)
+    parser.add_argument("--watchlist", type=Path, default=None)
     args = parser.parse_args()
     sealed = args.sealed
     if not (sealed / "SEALED.json").is_file():
         sealed = sealed / args.result_date
     print(
         json.dumps(
-            send(sealed, args.out, expected_result_date=args.result_date),
+            send(
+                sealed,
+                args.out,
+                expected_result_date=args.result_date,
+                control=args.control,
+                watchlist=args.watchlist,
+            ),
             ensure_ascii=False,
             sort_keys=True,
         )

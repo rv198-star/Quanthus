@@ -87,12 +87,17 @@ def _fixture(tmp_path):
                         "id": "5254805",
                         "key": "k" * 64,
                         "matter_evidence": {"document": ["sina-7x24", "5254805"]},
+                    },
+                    {
+                        "id": "9999999",
+                        "key": "m" * 64,
+                        "matter_evidence": {"document": ["sina-7x24", "9999999"]},
                     }
                 ]
             }
         },
     )
-    _write(sealed / "MATTERS.json", {"policy": {}, "items": {"k" * 64: "matter-1"}})
+    _write(sealed / "MATTERS.json", {"policy": {}, "items": {"k" * 64: "matter-1", "m" * 64: "matter-2"}})
     receipt = {
         "result_date": "2026-12-01",
         "frozen_at": "2026-12-01T09:29:59+08:00",

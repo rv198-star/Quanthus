@@ -23,6 +23,7 @@ TITLES = {
     "fed-event": "美联储官员暗示12月降息概率上升，美股三大指数收涨",
     "policy-event": "央行开展5000亿元MLF操作，维护流动性合理充裕",
     "index-event": "沪指缩量调整失守3900点，两市成交额跌破万亿",
+    "gold-event": "花旗下调黄金目标价至3700美元，金价承压回落",
 }
 
 
@@ -46,9 +47,10 @@ def test_keyword_routing_places_events_in_fixed_perspectives():
     result = build_global_projection(
         [
             _card("quantum-event", "HEADWIND", "515880"),
-            _card("fed-event", "TAILWIND", "000300.SH"),
+            _card("fed-event", "TAILWIND", "000300.SH", score="0.9"),
             _card("policy-event", "TAILWIND", "000300.SH"),
             _card("index-event", "HEADWIND", "000300.SH"),
+            _card("gold-event", "HEADWIND", "518880"),
         ],
         result_date="2026-12-04",
         titles=TITLES,
@@ -59,6 +61,7 @@ def test_keyword_routing_places_events_in_fixed_perspectives():
     assert cards["external_cross_asset"]["status"] == "READY"
     assert cards["macro_policy"]["status"] == "READY"
     assert cards["market_temperature"]["status"] == "PARTIAL"
+    assert result["dynamic_lead_card"]["title"] == TITLES["fed-event"]
 
 
 def test_empty_inputs_render_unavailable_placeholders():
@@ -80,7 +83,10 @@ def test_hard_risk_lists_headwind_events_separately():
 
 def test_chinese_output_carries_no_english_enums_or_probabilities():
     result = build_global_projection(
-        [_card("quantum-event", "HEADWIND", "515880")],
+        [
+            _card("quantum-event", "HEADWIND", "515880", score="0.5"),
+            _card("policy-event", "TAILWIND", "000300.SH", score="0.9"),
+        ],
         result_date="2026-12-04",
         titles=TITLES,
     )
@@ -96,7 +102,11 @@ def test_chinese_output_carries_no_english_enums_or_probabilities():
 def test_conflict_direction_when_versions_disagree():
     card = _card("quantum-event", "HEADWIND", "515880")
     card["direction"]["v2.6.15"] = "TAILWIND"
-    result = build_global_projection([card], result_date="2026-12-04", titles=TITLES)
+    result = build_global_projection(
+        [card, _card("policy-event", "TAILWIND", "000300.SH", score="0.95")],
+        result_date="2026-12-04",
+        titles=TITLES,
+    )
     events = result["fixed_global_cards"][2]["events"]
     assert events[0]["direction_label"] == "多空冲突"
 

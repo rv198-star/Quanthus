@@ -61,7 +61,7 @@ W1 首个交付必须先给出包含全部板块的完整真实日报样张，�
 
 1. 每个交易日 09:29 后核对新路径 `sealed/<日期>/SEALED.json`、`PUBLICATION.json`、`BRIEF-CARDS.json` 和 `operator-mail/<日期>/TRANSPORT-RECEIPT.json`，绑定版本、输入窗口、封存时间和邮件状态。
 2. 读取整份日报，按七个板块记录内容状态、缺失板块和 Owner 点名漏报。向 Owner 请求一行“可用 / 部分可用 / 不可用 + 漏掉的大事”，收到后写入每日判定表。
-3. 只有日报和 Owner 判定完成后，才把当天计入 5 个交易日。当前 12-07 仍为待验收日。
+3. 5 日验收从部署后的第一封完整日报开始计数。第一封完整日报和 Owner 判定是第 1 天，随后每个交易日追加一天，累计到第 5 天后作总裁定。当前 12-07 尚未到 09:29，验收尚未开始。
 4. W2 下一动作绑定同一新交易日：取得 `SEALED.json`、`MATTERS.json`、`BRIEF-CARDS.json` 和独立 Owner point-event list，使用既有冻结输入、route ledger、`scripts/p11_dag_flash_compare.py` 和 `scripts/p11_flash_screen.py` 重跑一次，重新评估 DAG 证伪条件。缺任一绑定时记录阻塞，不用候选数量替代。
 5. 若 Owner 点名“输入里有但未入卡”，按板块先判定是路由、晋升、排序或呈现问题，再派一项最小修复。一个工作日内板块状态没有前进就停止该项并改路线。
 

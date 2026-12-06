@@ -39,7 +39,7 @@ W1 首个交付必须先给出包含全部板块的完整真实日报样张，�
 
 ## Current recovery checkpoint
 
-- 时间：2026-12-06，里程碑 `M5-R2-AUDIT-PASSED-OWNER-APPROVAL_PENDING`。
+- 时间：2026-12-07，里程碑 `M6-R2-DEPLOYED-MVP-ACCEPTANCE_PENDING`。
 - 已完成：读取治理约定、现状梳理和维护教训；确认 `codex/p11-mvp` 从 `fd4ebf88` 起步且工作区干净；建立本状态文档。
 - 已完成：提交并推送本文件，创建 W1 与 W2 独立 Codex 会话，并将第 4 条变更通知发送给两个 Worker。W1 负责先交整份可读中文日报样张，再交 5+1 固定版本、部署包与回退方案。W2 负责先按板块归因，再按四类标签归因输入内漏报并给出最小修复清单。
 - 决议第 4 条已追加到治理约定并推送为 `17e41072`。W1/W2 brief 已发送，下一轮工作须遵守 Mac 不执行、CN02 隔离和整份日报优先；PM 先接收完整样张，再按板块缺口验收归因。
@@ -51,7 +51,10 @@ W1 首个交付必须先给出包含全部板块的完整真实日报样张，�
 - W1 审计结论：固定版本 `9bb4c8c3729634d2d228dcaab9dc9e23b09e80cf` 不通过。审计席在 CN02 `/srv/quanthus/work/p11-mvp-audit-20261206/` 独立再生四天样张，哈希与交付一致，聚焦测试 17/17 通过，代码范围合规。阻断项为：12-02 量子/密码与 MiniMax 输入内入卡为 0；12-07 样张为部分输入且缺少证据强度说明；READY 未翻译；BRIEF 的 grade 未透传导致证据等级未知；动态主导事件按 model_confidence 最大值排序并排除后量子密码公告。另有未决风险：部署方案仍使用 `/srv/agentdock/`，control 文件缺失会使发信中断，owner return 路径需确认。完整审计记录位于审计席分支 `codex/p11-mvp-audit@5a7ff1ab` 的 `docs/work-items/p11-mvp-audit-w1-9bb4c8c3.md`。
 - W1 第二轮固定版本已交付：`codex/p11-mvp-w1@e63291ca3949c974584cecba50946b7891cc81c0`，CN02 检出 `/srv/quanthus/work/p11-mvp-w1-r2-20261206/code`。R2 修复 READY 中文化、grade 封存透传、动态卡固定晋升规则、输入窗口证据段、首次部署 `/srv/quanthus/p11-daily/` 与 control 缺失降级。CN02 聚焦测试 22/22，通过失败条件核查四天样张全部 PASS，sentiment 全量 251/252，唯一失败为既有 `test_isolation` 基线失败。样张根目录 `/srv/quanthus/work/p11-mvp-w1-r2-20261206/run1/`，回执为 `run1/SAMPLE-RECEIPT.json`。量子/MiniMax 冒烟仍未满足，宏观与市场温度多数 `UNAVAILABLE`，持仓/观察清单未配置，归 W2 或后续产品缺口。
 - W1 R2 审计已通过部署前口径：审计绑定 commit `e63291ca3949c974584cecba50946b7891cc81c0`、tree `6a209e08be056e478b4e939af1585b44dbbfae52`、CN02 检出和四天样张哈希；审计席在 `/srv/quanthus/work/p11-mvp-audit-r2-20261206/` 独立再生，带 control 与不带 control 均逐字节一致，聚焦测试 24/24 通过。量子/MiniMax 冒烟仍阻断 MVP 验收，不阻断该固定版本的部署前审计。审计完整记录位于审计席分支 `codex/p11-mvp-audit@77dd4fff` 的 `docs/work-items/p11-mvp-audit-w1-r2-e63291ca.md`。
-- 下一恢复动作：向 Owner 提交 R2 生产切换申请，等待明确批准。批准后首次部署使用 `/srv/quanthus/p11-daily/`，旧 `/srv/agentdock/quanthus-ops/p11-759-daily-eval` 只读保留作回退，显式设置 `QUANTHUS_759_DAILY_ROOT`，并在切换前核对 `/srv/agentdock/.config/quanthus-p10/operational-mail.env` 读取依赖和 owner return seal 时刻可读性。W2 继续处理量子/MiniMax 路由晋升，MVP 结论仍待其修复或形成可判定的阻断结论。任何 CN02 运行均由 Worker 或审计席在 `/srv/quanthus/` 隔离目录完成，PM 本机不运行代码或检查。
+- 下一恢复动作：等待 09:29 seal 及首个正式邮件回执，收集 Owner 每个交易日一行判定。W2 继续补齐同一新交易日的 SEALED、最终卡片和独立 Owner point-event list，复评 DAG 证伪条件。任何 CN02 运行均由 Worker 或审计席在 `/srv/quanthus/` 隔离目录完成，PM 本机不运行代码或检查。
+
+- R2 已获 Owner 批准并于 2026-12-07 00:01 Asia/Shanghai 切换到 CN02 `/srv/quanthus/p11-daily/`。部署版本为 `e63291ca3949c974584cecba50946b7891cc81c0`，cron 三行均显式设置 `QUANTHUS_759_DAILY_ROOT=/srv/quanthus/p11-daily`，旧 `/srv/agentdock/quanthus-ops/p11-759-daily-eval` 已递归设为只读。首次 rolling 因复制配置仍绑定旧 `PRE-RUN.json` 路径而失败，已在新目录修正 `REGISTRATION/PRE-RUN/sentinels` 迁移绑定，随后 rolling 成功并生成 12-07 `INPUTS.json` 与 `TITLES.json`。部署回执为 `/srv/quanthus/receipts/p11-mvp-r2-deployment-20261207.json`，SHA256 `32d37493622c315b5e501440d40aa122f721098d5aa1efda9b06872ea293bf43`。09:29 seal 保持 cron 调度，未手动触发。
+- W2 R2 固定交付已收到：隔离修复 commit `882a647177d3f29d127250874c4cd7cab5346b00`，根目录 `/srv/quanthus/work/p11-mvp-w2-r2-20261206/`。冻结 replay 的行业、外部市场与宏观板块均出现晋升路径前进，42 个 Flash 聚类仍未重新计数。全量 420 条 ledger 的隔离修复计数为 `FILTERED_LOW_VALUE=130`、`JUDGED_NOT_CARDED=9`、`PROMOTED_DYNAMIC_EVENT=20`、`PROMOTED_FIXED_VIEW=115`、`RETAINED_EVENT_POOL=146`、`LINK_EVIDENCE_MISSING=0`。新交易日复跑仍阻塞，因为 12-07 缺 `SEALED.json`、`MATTERS.json`、`BRIEF-CARDS.json` 和独立 Owner point-event list，因此尚未重新评估 DAG 证伪条件。报告为 `/srv/quanthus/work/p11-mvp-w2-r2-20261206/R2-REPAIR-REPORT.md`，回执 SHA256 `81f0512ceef5bd3edc1f86e880f3bbfe439f37236f1391164a359ee0b3f66e5f`。
 
 ## R2 部署申请（待 Owner 批准）
 
@@ -92,15 +95,15 @@ W2 只修已归因的路由与晋升板块缺口：保留量子/后量子/加密
 | M0 状态与派发 | 仅改 P11 状态和治理约定决议记录，未触碰生产；Mac 不执行 | W1/W2 brief 绑定板块缺口、5+1 缺口和已归因漏报 | 状态文档作为唯一恢复记录 | 进行中 |
 | W1 固定版本 | 仅限 P11 自有目录和 CN02 `/srv/quanthus/work/` 隔离目录 | R2 已修展示与部署边界；量子/MiniMax 仍为输入/晋升缺口 | R2 固定 revision、完整样张、部署包与回退证据、独立审计已交 | 审计通过，待 Owner 批准 |
 | W2 漏报归因 | 仅读输入和自有脚本/文档范围，先按板块归因 | 已完成板块优先归因和四类标签对照；Owner 点名清单仍未绑定 | 板块报告、逐条事件清单、冻结绑定和最小修复清单已交 | 已交付，待第二轮派发 |
-| 审计席 | 只读固定版本与样张 | 已完成 `e63291ca` 独立复审并通过部署前口径 | 审计结论绑定固定版本 | 已通过，等待部署批准 |
-| Owner 批准与上线 | 未获批准前不改生产 | 以审计通过、隔离样张和回退方案为前提 | 变更清单与生效时间入部署申请 | 待审计后 |
+| 审计席 | 只读固定版本与样张 | 已完成 `e63291ca` 独立复审并通过部署前口径 | 审计结论绑定固定版本 | 已通过 |
+| Owner 批准与上线 | Owner 已批准，生产已切换到规范目录；旧路径只读回退 | R2 展示与运行边界通过；W2 新交易日复跑仍阻塞 | 部署回执、回退 crontab、rolling 证据已留存 | 已部署，待 seal 与 MVP 验收 |
 | 5 个交易日验收 | 生产切换仍受 Owner 批准边界约束 | 每日收集 Owner 判定，按 3/5 与漏入卡条件裁定 | 每日记录留在本文件，结果至 2026-12-18 | 待上线后 |
 
 ## 任务交接索引
 
 - W1：会话 `01a24bad-5758-7581-91c1-e820de73c611`，worktree `/Users/william/.codex/worktrees/5596/Quanthus`，分支 `codex/p11-mvp-w1`，模型 `devin/swe-2-1 · high`。已交付 R2 固定版本 `e63291ca3949c974584cecba50946b7891cc81c0`，等待审计复审。
 - W2：会话 `01a24bae-058c-7e43-bacb-25aa91292c97`，worktree `/Users/william/.codex/worktrees/b68b/Quanthus`，分支 `codex/p11-mvp-w2`，模型 `auto/gpt-6.2-sol · high`。第一轮归因已交付，第二轮修复与复评已派发；不接触生产切换。
-- 审计席：已完成 `9bb4c8c3` 独立审查并判定不通过，只审查 PM 发来的固定版本与样张，不读取 W1 会话或中间提交，不修改实现。
+- 审计席：已完成 `e63291ca` 独立复审并通过部署前口径，只审查 PM 发来的固定版本与样张，不读取 W1 会话或中间提交，不修改实现。
 
 ## 维护方法记录
 

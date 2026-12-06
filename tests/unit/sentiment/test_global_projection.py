@@ -81,14 +81,14 @@ def test_empty_inputs_render_unavailable_placeholders():
     assert result["hard_risk_alerts"] == []
 
 
-def test_hard_risk_lists_headwind_events_separately():
+def test_hard_risk_without_topic_config_is_empty():
+    """Without the versioned topic families, hard risk stays empty - fail closed."""
     result = build_global_projection(
         [_card("quantum-event", "HEADWIND", "515880")],
         result_date="2026-12-04",
         titles=TITLES,
     )
-    assert len(result["hard_risk_alerts"]) == 1
-    assert "量子" in result["hard_risk_alerts"][0]["title"]
+    assert result["hard_risk_alerts"] == []
 
 
 def test_chinese_output_carries_no_english_enums_or_probabilities():
@@ -110,13 +110,13 @@ def test_chinese_output_carries_no_english_enums_or_probabilities():
 
 
 def test_dynamic_lead_uses_promotion_rule_not_model_confidence():
-    weak_confidence = _card("quantum-event", "HEADWIND", "000300.SH", score="0.1")
-    strong_confidence = _card("fed-event", "NEUTRAL_OR_UNCLEAR", "515880", score="0.99")
+    broad_low_confidence = _card("quantum-event", "HEADWIND", "000300.SH", score="0.1")
+    sector_high_confidence = _card("fed-event", "NEUTRAL_OR_UNCLEAR", "515880", score="0.99")
     result = build_global_projection(
         [],
         result_date="2026-12-04",
         titles=TITLES,
-        dynamic_pool=[strong_confidence, weak_confidence],
+        dynamic_pool=[sector_high_confidence, broad_low_confidence],
     )
     lead = result["dynamic_lead_card"]
     assert lead["title"] == TITLES["quantum-event"]

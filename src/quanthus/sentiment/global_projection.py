@@ -146,7 +146,7 @@ def _impact_labels(card: dict[str, Any]) -> list[str]:
 
 
 def _route(title: str) -> str | None:
-    order = ("external_cross_asset", "industry_supply_chain", "macro_policy", "market_temperature")
+    order = ("industry_supply_chain", "external_cross_asset", "macro_policy", "market_temperature")
     for key in order:
         keywords = next(item[2] for item in PERSPECTIVES if item[0] == key)
         lowered = title.lower()

@@ -94,7 +94,7 @@ def _project_card(version: str, card: dict[str, Any]) -> dict[str, Any]:
         "confidence": _model_confidence(card),
         "model_confidence": _model_confidence(card),
         "data_confidence": _evidence_confidence(card),
-        "evidence_time": _value(card, ("cutoff", "received_at", "first_seen"), "UNAVAILABLE"),
+        "evidence_time": _value(card, ("first_seen", "received_at", "cutoff"), "UNAVAILABLE"),
         "source_arrival_at": _value(
             card, ("received_at", "body_available_at", "first_seen"), "UNAVAILABLE"
         ),
@@ -343,7 +343,8 @@ def build(
         f"今日入卡事件 {len(cards)} 条；"
         "四个固定视角中"
         + "、".join(
-            f"{card['title']}{card['status']}" for card in global_projection["fixed_global_cards"]
+            f"{card['title']}{STATUS_LABELS.get(card['status'], card['status'])}"
+            for card in global_projection["fixed_global_cards"]
         )
         + "。"
     )

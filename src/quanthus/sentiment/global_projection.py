@@ -44,7 +44,7 @@ PERSPECTIVES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
             "储能", "汽车", "医药", "创新药", "疫苗", "白酒", "银行", "券商", "保险",
             "地产", "稀土", "有色", "铜", "铝", "锂", "煤炭", "钢铁", "化工",
             "军工", "船舶", "航空", "电力", "电网", "通信", "5G", "6G", "卫星",
-            "半导体设备", "存储", "游戏", "影视", "消费", "家电", "农业", "猪",
+            "半导体设备", "存储", "游戏", "影视", "家电", "农业", "猪",
         ),
         "具体行业或产业链环节的供需、成本与预期变化。",
     ),
@@ -139,6 +139,8 @@ def consensus_direction(card: dict[str, Any]) -> str:
 def _impact_labels(card: dict[str, Any]) -> list[str]:
     labels = []
     for scope in card.get("impact_scope", []):
+        if str(scope) in ("UNAVAILABLE", "None", ""):
+            continue
         labels.append(TARGET_LABELS.get(str(scope), INSTRUMENT_LABELS.get(str(scope), str(scope))))
     return labels or ["未映射对象"]
 
@@ -273,45 +275,42 @@ def build_global_projection(
         merged.setdefault("event", card.get("event", "UNAVAILABLE"))
         entries.append((card, _event_entry(card, titles)))
 
+    dynamic = None
+    dynamic_event_id: str | None = None
+    if entries:
+        _card, lead = sorted(
+            entries, key=lambda pair: (-Decimal(pair[1]["score"]), pair[1]["event_id"])
+        )[0]
+        dynamic_event_id = lead["event_id"]
+        dynamic = {
+            "title": lead["title"],
+            "direction_label": lead["direction_label"],
+            "impact": "、".join(lead["impact_labels"]),
+            "fact_summary": f"{lead['title']}（{lead['direction_label']}）",
+            "why_matters": "该事件是今日入卡事件中影响评分最高的主导事件，单列以便与固定视角对照。",
+            "reliability": lead["reliability"],
+            "watch": lead["watch"],
+            "title_missing": lead["title_missing"],
+            "evidence_time": lead["evidence_time"],
+            "direction": lead["direction"],
+            "impact_scope": lead["impact_scope"],
+        }
+
     routed: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {
         key: [] for key, _, _, _ in PERSPECTIVES
     }
-    pool = []
     for card, entry in entries:
+        if entry["event_id"] == dynamic_event_id:
+            continue
         key = _route(entry["title"]) if not entry["title_missing"] else None
         if key is not None:
             routed[key].append((card, entry))
-        else:
-            pool.append((card, entry))
 
     fixed = []
-    used_events: set[str] = set()
     for key, _title, _k, _r in PERSPECTIVES:
         ranked = sorted(routed[key], key=lambda pair: (-Decimal(pair[1]["score"]), pair[1]["event_id"]))
         chosen_entries = [entry for _card, entry in ranked[:3]]
-        for entry in chosen_entries:
-            used_events.add(entry["event_id"])
         fixed.append(_fixed_card(key, result_date, chosen_entries))
-
-    dynamic_candidates = [pair for pair in pool + routed_flat(routed) if pair[1]["event_id"] not in used_events]
-    dynamic = None
-    if dynamic_candidates:
-        _card, entry = sorted(
-            dynamic_candidates, key=lambda pair: (-Decimal(pair[1]["score"]), pair[1]["event_id"])
-        )[0]
-        dynamic = {
-            "title": entry["title"],
-            "direction_label": entry["direction_label"],
-            "impact": "、".join(entry["impact_labels"]),
-            "fact_summary": f"{entry['title']}（{entry['direction_label']}）",
-            "why_matters": "该事件是今日入卡事件中影响评分最高且未被固定视角覆盖的主导事件。",
-            "reliability": entry["reliability"],
-            "watch": entry["watch"],
-            "title_missing": entry["title_missing"],
-            "evidence_time": entry["evidence_time"],
-            "direction": entry["direction"],
-            "impact_scope": entry["impact_scope"],
-        }
 
     hard_risk = []
     for card, entry in entries:
@@ -363,8 +362,4 @@ def build_global_projection(
         "event_card_count": len(event_cards),
         "title_missing_count": sum(1 for _c, e in entries if e["title_missing"]),
     }
-
-
-def routed_flat(routed: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    return [pair for pairs in routed.values() for pair in pairs]
 

@@ -323,7 +323,8 @@ def build_global_projection(
 
     def rank_key(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[int, int, int, int, str]:
         entry = pair[1]
-        scope_rank = 0 if "BROAD_MARKET" in entry["impact_scope"] else (2 if entry["impact_labels"] == ["未映射对象"] else 1)
+        broad = {"BROAD_MARKET", "000300.SH"} & set(entry["impact_scope"])
+        scope_rank = 0 if broad else (2 if entry["impact_labels"] == ["未映射对象"] else 1)
         surprise_rank = -int(entry.get("ordinal_max") or 0)
         persistence_rank = -int(entry.get("document_count") or 1)
         quality_rank = {"official": 0, "attributed": 1}.get(entry.get("grade"), 2)

@@ -50,6 +50,7 @@ W1 首个交付必须先给出包含全部板块的完整真实日报样张，�
 - W2 板块结论：宏观与政策 2 个有效聚类均低价值路由；行业与产业链 27 个有效聚类中 20 个低价值路由、7 个匹配未入卡；外部市场与跨资产 13 个有效聚类中 9 个低价值路由、4 个匹配未入卡；市场温度与宽基本窗口无可独立审计的有效 Flash 聚类，保持 `UNAVAILABLE`。报告为 `/srv/quanthus/work/p11-mvp-w2-20261206/ATTRIBUTION-REPORT.md`。最小修复方向是保留量子/后量子/加密、能源/原油、汇率/外汇和主要指数主题，补固定视角/动态主导事件晋升条件，把 `LINK_EVIDENCE_MISSING` 设为阻断状态，并在未参与本次筛选的新交易日复评。
 - W1 审计结论：固定版本 `9bb4c8c3729634d2d228dcaab9dc9e23b09e80cf` 不通过。审计席在 CN02 `/srv/quanthus/work/p11-mvp-audit-20261206/` 独立再生四天样张，哈希与交付一致，聚焦测试 17/17 通过，代码范围合规。阻断项为：12-02 量子/密码与 MiniMax 输入内入卡为 0；12-07 样张为部分输入且缺少证据强度说明；READY 未翻译；BRIEF 的 grade 未透传导致证据等级未知；动态主导事件按 model_confidence 最大值排序并排除后量子密码公告。另有未决风险：部署方案仍使用 `/srv/agentdock/`，control 文件缺失会使发信中断，owner return 路径需确认。完整审计记录位于审计席分支 `codex/p11-mvp-audit@5a7ff1ab` 的 `docs/work-items/p11-mvp-audit-w1-9bb4c8c3.md`。
 - 下一恢复动作：按审计阻断项派发第二轮 W1 展示与运行边界修复、W2 路由/晋升修复。新版本须在 CN02 `/srv/quanthus/work/` 生成完整样张并重新绑定证据，之后再送审计席复审。审计通过前不整理生产批准申请。任何 CN02 运行均由 Worker 或审计席在 `/srv/quanthus/` 隔离目录完成，PM 本机不运行代码或检查。
+- 第二轮已派发：W1 修展示、grade、动态卡排序、部分窗口说明、规范部署路径和 control 缺失策略；W2 修已归因板块路由/晋升并补新交易日与独立 Owner 点名绑定。两项均沿原会话一次性固定版本或真实阻塞交付，审计席待新固定版本后复审。
 
 ## 第二轮修复边界
 
@@ -85,8 +86,8 @@ W2 只修已归因的路由与晋升板块缺口：保留量子/后量子/加密
 
 ## 任务交接索引
 
-- W1：会话 `01a24bad-5758-7581-91c1-e820de73c611`，worktree `/Users/william/.codex/worktrees/5596/Quanthus`，分支 `codex/p11-mvp-w1`，模型 `devin/swe-2-1 · high`。已一次性交付固定版本 `9bb4c8c3729634d2d228dcaab9dc9e23b09e80cf`，现停止待命。
-- W2：会话 `01a24bae-058c-7e43-bacb-25aa91292c97`，worktree `/Users/william/.codex/worktrees/b68b/Quanthus`，分支 `codex/p11-mvp-w2`，模型 `auto/gpt-6.2-sol · high`。已一次性交付固定归因结果，现停止待命；不接触生产切换。
+- W1：会话 `01a24bad-5758-7581-91c1-e820de73c611`，worktree `/Users/william/.codex/worktrees/5596/Quanthus`，分支 `codex/p11-mvp-w1`，模型 `devin/swe-2-1 · high`。第一轮固定版本不通过，第二轮修复已派发。
+- W2：会话 `01a24bae-058c-7e43-bacb-25aa91292c97`，worktree `/Users/william/.codex/worktrees/b68b/Quanthus`，分支 `codex/p11-mvp-w2`，模型 `auto/gpt-6.2-sol · high`。第一轮归因已交付，第二轮修复与复评已派发；不接触生产切换。
 - 审计席：已完成 `9bb4c8c3` 独立审查并判定不通过，只审查 PM 发来的固定版本与样张，不读取 W1 会话或中间提交，不修改实现。
 
 ## 维护方法记录

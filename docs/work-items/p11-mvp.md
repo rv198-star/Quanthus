@@ -55,6 +55,15 @@ W1 首个交付必须先给出包含全部板块的完整真实日报样张，�
 
 - R2 已获 Owner 批准并于 2026-12-07 00:01 Asia/Shanghai 切换到 CN02 `/srv/quanthus/p11-daily/`。部署版本为 `e63291ca3949c974584cecba50946b7891cc81c0`，cron 三行均显式设置 `QUANTHUS_759_DAILY_ROOT=/srv/quanthus/p11-daily`，旧 `/srv/agentdock/quanthus-ops/p11-759-daily-eval` 已递归设为只读。首次 rolling 因复制配置仍绑定旧 `PRE-RUN.json` 路径而失败，已在新目录修正 `REGISTRATION/PRE-RUN/sentinels` 迁移绑定，随后 rolling 成功并生成 12-07 `INPUTS.json` 与 `TITLES.json`。部署回执为 `/srv/quanthus/receipts/p11-mvp-r2-deployment-20261207.json`，SHA256 `32d37493622c315b5e501440d40aa122f721098d5aa1efda9b06872ea293bf43`。09:29 seal 保持 cron 调度，未手动触发。
 - W2 R2 固定交付已收到：隔离修复 commit `882a647177d3f29d127250874c4cd7cab5346b00`，根目录 `/srv/quanthus/work/p11-mvp-w2-r2-20261206/`。冻结 replay 的行业、外部市场与宏观板块均出现晋升路径前进，42 个 Flash 聚类仍未重新计数。全量 420 条 ledger 的隔离修复计数为 `FILTERED_LOW_VALUE=130`、`JUDGED_NOT_CARDED=9`、`PROMOTED_DYNAMIC_EVENT=20`、`PROMOTED_FIXED_VIEW=115`、`RETAINED_EVENT_POOL=146`、`LINK_EVIDENCE_MISSING=0`。新交易日复跑仍阻塞，因为 12-07 缺 `SEALED.json`、`MATTERS.json`、`BRIEF-CARDS.json` 和独立 Owner point-event list，因此尚未重新评估 DAG 证伪条件。报告为 `/srv/quanthus/work/p11-mvp-w2-r2-20261206/R2-REPAIR-REPORT.md`，回执 SHA256 `81f0512ceef5bd3edc1f86e880f3bbfe439f37236f1391164a359ee0b3f66e5f`。
+- 2026-12-07 日常验收预检：截至 00:54，cron 三行仍指向 `/srv/quanthus/p11-daily`，R2 revision 为 `e63291ca`，rolling 连续成功，12-07 `INPUTS.json` 与 `TITLES.json` 已更新。09:29 seal、邮件回执和 Owner 一行判定尚未产生，当前不计入 5 个交易日验收。
+
+## PM 日常验收与任务拆解
+
+1. 每个交易日 09:29 后核对新路径 `sealed/<日期>/SEALED.json`、`PUBLICATION.json`、`BRIEF-CARDS.json` 和 `operator-mail/<日期>/TRANSPORT-RECEIPT.json`，绑定版本、输入窗口、封存时间和邮件状态。
+2. 读取整份日报，按七个板块记录内容状态、缺失板块和 Owner 点名漏报。向 Owner 请求一行“可用 / 部分可用 / 不可用 + 漏掉的大事”，收到后写入每日判定表。
+3. 只有日报和 Owner 判定完成后，才把当天计入 5 个交易日。当前 12-07 仍为待验收日。
+4. W2 下一动作绑定同一新交易日：取得 `SEALED.json`、`MATTERS.json`、`BRIEF-CARDS.json` 和独立 Owner point-event list，使用既有冻结输入、route ledger、`scripts/p11_dag_flash_compare.py` 和 `scripts/p11_flash_screen.py` 重跑一次，重新评估 DAG 证伪条件。缺任一绑定时记录阻塞，不用候选数量替代。
+5. 若 Owner 点名“输入里有但未入卡”，按板块先判定是路由、晋升、排序或呈现问题，再派一项最小修复。一个工作日内板块状态没有前进就停止该项并改路线。
 
 ## R2 部署申请（待 Owner 批准）
 
@@ -81,7 +90,7 @@ W2 只修已归因的路由与晋升板块缺口：保留量子/后量子/加密
 
 | 交易日 | Owner 判定 | Owner 点名漏掉的大事 | 归因/处理 | 证据位置 |
 |---|---|---|---|---|
-| 2026-12-07 | 待日报送达后收集 | 待 Owner 提供 | 旧代码样本，按治理约定不做生产变更 | CN02 `sealed/` 与 `operator-mail/` |
+| 2026-12-07 | 待 09:29 seal 与邮件 | 待 Owner 提供 | 00:54 生产预检通过；R2 rolling 成功，等待完整日报和 Owner 判定 | CN02 `/srv/quanthus/p11-daily/sealed/` 与 `operator-mail/` |
 | 2026-12-08 | 待上线后收集 | 待 Owner 提供 | 待记录 W1 固定版本首日结果 | 待补 |
 | 2026-12-09 | 待上线后收集 | 待 Owner 提供 | 待记录 | 待补 |
 | 2026-12-10 | 待上线后收集 | 待 Owner 提供 | 待记录 | 待补 |

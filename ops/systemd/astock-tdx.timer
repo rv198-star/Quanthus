@@ -1,0 +1,11 @@
+[Unit]
+Description=Download the CN01 TDX daily presence package
+
+[Timer]
+OnCalendar=*-*-* 16:23:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=false
+Unit=astock-tdx@scheduled.service
+
+[Install]
+WantedBy=timers.target

@@ -61,6 +61,7 @@ W1 首个交付必须先给出包含全部板块的完整真实日报样张，�
 - R3 目录申请必须给出 `/srv/quanthus/p11-daily/` 到规范 `code/`、`run/<service>/`、`logs/`、`receipts/`、`data/` 的映射，规范没有位置的事项先向 Owner 要决定。邮件 env `/srv/agentdock/.config/quanthus-p10/operational-mail.env` 登记为共享遗留例外，不由 P11 迁移。
 - 第 6 条之后 PM 只做协调、阅读编辑和 Git 推送，不运行 Python、测试、脚本、回放或数据处理。第 4 条前遗留的 `scripts/__pycache__` 痕迹只作记录。
 - Owner 已决定：持仓/观察清单沿用现有 `watchlist.v1.json`；市场温度与宽基视角接入现有数据产品。R3 需绑定现有数据产品的输入合同和证据路径，不新增 provider，P11 不自行采集。
+- 现有数据产品核对结果：CN01 `/srv/quanthus/data/daily/current` 与 `/srv/quanthus/data/dwd/daily` 只有 README/chang.log；OCI-US 仅有历史 `/srv/quanthus/data/daily/2026-12-04/2026-12-04-full-20261205T0045Z/` 包和 manifest，没有当前指针。R3 不得把历史包冒充当日输入，市场温度与宽基在没有正式当前指针时必须显式 `UNAVAILABLE` 或记录真实阻塞。
 
 ## PM 日常验收与任务拆解
 

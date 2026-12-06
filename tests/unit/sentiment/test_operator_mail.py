@@ -45,6 +45,39 @@ def _fixture(tmp_path):
         for version in operator_mail.VERSIONS
     }
     brief_bytes = _write(sealed / "BRIEF-CARDS.json", brief)
+    forecasts = {
+        version: [
+            {
+                "id": "5254805",
+                "matter": "matter-1",
+                "instrument": "512480",
+                "business_direction": "TAILWIND",
+                "first_seen": "2026-11-30T10:00:00+08:00",
+                "state": "JUDGED",
+                "ordinal": 3,
+            },
+            {
+                "id": "9999999",
+                "matter": "matter-2",
+                "instrument": "000300.SH",
+                "business_direction": "HEADWIND",
+                "first_seen": "2026-11-30T22:00:00+08:00",
+                "state": "JUDGED",
+                "ordinal": 3,
+            },
+        ]
+        for version in operator_mail.VERSIONS
+    }
+    forecasts_bytes = _write(sealed / "FORECASTS.json", forecasts)
+    titles_payload = {
+        "5254805": {"title": TITLE, "grade": "attributed", "source_id": "sina-7x24"},
+        "9999999": {
+            "title": "美联储官员暗示12月降息概率上升，美股三大指数收涨",
+            "grade": "attributed",
+            "source_id": "sina-7x24",
+        },
+    }
+    titles_bytes = _write(sealed / "TITLES.json", titles_payload)
     _write(
         sealed / "INPUTS.json",
         {
@@ -64,12 +97,21 @@ def _fixture(tmp_path):
         "result_date": "2026-12-01",
         "frozen_at": "2026-12-01T09:29:59+08:00",
         "sealed_at": "2026-12-01T09:29:58+08:00",
-        "members": {"BRIEF-CARDS.json": hashlib.sha256(brief_bytes).hexdigest()},
+        "members": {
+            "BRIEF-CARDS.json": hashlib.sha256(brief_bytes).hexdigest(),
+            "FORECASTS.json": hashlib.sha256(forecasts_bytes).hexdigest(),
+            "TITLES.json": hashlib.sha256(titles_bytes).hexdigest(),
+        },
         "counts": {
             version: {"JUDGED": 1, "FILTERED": 0, "MISSING": 0}
             for version in operator_mail.VERSIONS
         },
         "model_condition": "UNCHANGED",
+        "slots": {
+            "20261130T0900": {"accepted": 42, "status": "READY"},
+            "20261130T1000": {"accepted": 0, "status": "EMPTY"},
+        },
+        "missing_windows": [["2026-12-01T04:00:00+08:00", "2026-12-01T05:00:00+08:00"]],
     }
     receipt_bytes = _write(sealed / "SEALED.json", receipt)
     publication = {
@@ -152,14 +194,37 @@ def test_chinese_draft_is_complete_five_plus_one_layout(tmp_path):
         "买入",
         "卖出",
         "加仓",
+        "READY",
+        "来源等级未知",
     ):
         assert forbidden not in draft
     assert "偏利好" in draft
     assert "半导体" in draft
+    assert "媒体署名快讯" in draft
+    assert "输入窗口证据强度" in draft
+
+
+def test_dynamic_lead_comes_from_ordinal3_pool(tmp_path):
+    sealed = _fixture(tmp_path)
+    package = operator_mail.build(sealed, tmp_path / "mail")
+    lead = package["global_projection"]["dynamic_lead_card"]
+    assert lead is not None
+    assert "美联储" in lead["title"]
+    assert lead["promotion_source"] in ("high_impact_pool", "high_impact_pool_shared")
+
+
+def test_titles_digest_mismatch_rejected(tmp_path):
+    sealed = _fixture(tmp_path)
+    payload = json.loads((sealed / "TITLES.json").read_text())
+    payload["5254805"]["title"] = "被篡改标题"
+    (sealed / "TITLES.json").write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="TITLES_DIGEST_MISMATCH"):
+        operator_mail.build(sealed, tmp_path / "mail")
 
 
 def test_missing_control_keeps_placeholder_and_title_gap(tmp_path):
     sealed = _fixture(tmp_path)
+    (sealed / "TITLES.json").unlink()
     package = operator_mail.build(sealed, tmp_path / "mail")
     projection = package["global_projection"]
     assert projection["title_missing_count"] == 1
@@ -177,6 +242,7 @@ def test_rejects_unbound_brief(tmp_path):
 
 def test_rejects_owner_digest_mismatch(tmp_path):
     sealed = _fixture(tmp_path)
+    (sealed / "TITLES.json").unlink()
     control = _control(tmp_path)
     owner_path = tmp_path / "owner" / "P10-OWNER-RETURN.json"
     payload = json.loads(owner_path.read_text())

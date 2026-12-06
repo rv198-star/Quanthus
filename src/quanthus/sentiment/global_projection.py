@@ -7,10 +7,9 @@ probabilities never enter the projection output.
 
 from __future__ import annotations
 
-from decimal import Decimal
 from typing import Any
 
-SCHEMA = "quanthus.sentiment.global-projection.v2"
+SCHEMA = "quanthus.sentiment.global-projection.v3"
 
 PERSPECTIVES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     (
@@ -108,22 +107,11 @@ DIRECTION_WATCH = {
 }
 
 GRADE_LABELS = {
-    "official": "官方或一手来源",
+    "official": "官方或一手披露",
+    "attributed": "媒体署名快讯",
     "media": "媒体报道",
-    "UNKNOWN": "来源等级未知",
+    "UNGRADED": "来源等级缺失，按低可信处理",
 }
-
-
-def _max_probability(card: dict[str, Any]) -> Decimal:
-    values = [
-        value
-        for value in card.get("model_confidence", {}).values()
-        if value not in (None, "")
-    ]
-    try:
-        return max((Decimal(str(value)) for value in values), default=Decimal("0"))
-    except ArithmeticError:
-        return Decimal("0")
 
 
 def consensus_direction(card: dict[str, Any]) -> str:
@@ -155,44 +143,47 @@ def _route(title: str) -> str | None:
     return None
 
 
-def _evidence_reliability(card: dict[str, Any]) -> str:
-    grades = {str(v) for v in card.get("data_confidence", {}).values() if v}
+def _evidence_reliability(card: dict[str, Any], grade: str) -> str:
     parts = []
-    if grades == {"official"}:
-        parts.append("来源为官方或一手渠道")
-    elif "official" in grades:
-        parts.append("来源以官方渠道为主、混有媒体")
-    elif grades:
-        parts.append(GRADE_LABELS.get(sorted(grades)[0], "来源等级未知"))
-    else:
-        parts.append("来源等级未知")
+    parts.append(GRADE_LABELS.get(grade, GRADE_LABELS["UNGRADED"]))
     direction = consensus_direction(card)
     if direction == "CONFLICT":
         parts.append("三个版本判断不一致，证据分歧大")
     elif direction in ("TAILWIND", "HEADWIND"):
         parts.append("三个版本方向一致" if len(set(card.get("direction", {}).values())) == 1 else "版本判断基本一致")
+    else:
+        parts.append("方向未判定")
     times = sorted(t for t in card.get("evidence_time", []) if t not in (None, "UNAVAILABLE"))
     if times:
         parts.append(f"证据时点 {times[0][:16].replace('T', ' ')}")
     return "；".join(parts)
 
 
-def _event_entry(card: dict[str, Any], titles: dict[str, str]) -> dict[str, Any]:
+def _title_record(value: Any) -> dict[str, str]:
+    if isinstance(value, dict):
+        return {
+            "title": str(value.get("title") or ""),
+            "grade": str(value.get("grade") or "UNGRADED"),
+        }
+    return {"title": str(value or ""), "grade": "UNGRADED"}
+
+
+def _event_entry(card: dict[str, Any], titles: dict[str, Any]) -> dict[str, Any]:
     event_id = str(card.get("event", "UNAVAILABLE"))
-    title = titles.get(event_id, "")
+    record = _title_record(titles.get(event_id))
     direction = consensus_direction(card)
     return {
         "event_id": event_id,
-        "title": title or "标题缺失",
-        "title_missing": not title,
+        "title": record["title"] or "标题缺失",
+        "title_missing": not record["title"],
+        "grade": record["grade"],
         "direction": direction,
         "direction_label": DIRECTION_LABELS.get(direction, "方向不明"),
         "impact_labels": _impact_labels(card),
         "impact_scope": card.get("impact_scope", []),
         "evidence_time": sorted(t for t in card.get("evidence_time", []) if t),
-        "reliability": _evidence_reliability(card),
+        "reliability": _evidence_reliability(card, record["grade"]),
         "watch": DIRECTION_WATCH.get(direction, DIRECTION_WATCH["ABSTAINED"]),
-        "score": str(_max_probability(card)),
     }
 
 
@@ -266,8 +257,15 @@ def build_global_projection(
     result_date: str,
     titles: dict[str, str] | None = None,
     watchlist: dict[str, list[str]] | None = None,
+    dynamic_pool: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Return the four fixed perspectives, dynamic lead, hard risk and watchlist."""
+    """Return the four fixed perspectives, dynamic lead, hard risk and watchlist.
+
+    Ordering uses the frozen deterministic promotion rule only: judged direction
+    over undecided, broad-market impact over single-sector, later first-seen
+    evidence over earlier, event id as the final tiebreak. Model confidence and
+    joint probabilities never participate in ordering or selection.
+    """
     titles = titles or {}
     entries = []
     for card in event_cards:
@@ -275,42 +273,66 @@ def build_global_projection(
         merged.setdefault("event", card.get("event", "UNAVAILABLE"))
         entries.append((card, _event_entry(card, titles)))
 
+    def rank_key(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[int, int, str, str]:
+        entry = pair[1]
+        directional = 0 if entry["direction"] in ("TAILWIND", "HEADWIND") else 1
+        broad = 0 if "BROAD_MARKET" in entry["impact_scope"] else 1
+        seen = max((str(t) for t in entry["evidence_time"] if t), default="")
+        inverted = "".join(chr(0x10FFFF - ord(c)) for c in seen)
+        return (directional, broad, inverted, entry["event_id"])
+
+    pool_entries = []
+    for card in dynamic_pool or []:
+        pool_entries.append((card, _event_entry(card, titles)))
+
+    routed: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {
+        key: [] for key, _, _, _ in PERSPECTIVES
+    }
+    for card, entry in entries:
+        key = _route(entry["title"]) if not entry["title_missing"] else None
+        if key is not None:
+            routed[key].append((card, entry))
+
+    fixed = []
+    used_events: set[str] = set()
+    for key, _title, _k, _r in PERSPECTIVES:
+        ranked = sorted(routed[key], key=rank_key)
+        chosen_entries = [entry for _card, entry in ranked[:3]]
+        for entry in chosen_entries:
+            used_events.add(entry["event_id"])
+        fixed.append(_fixed_card(key, result_date, chosen_entries))
+
     dynamic = None
-    dynamic_event_id: str | None = None
-    if entries:
-        _card, lead = sorted(
-            entries, key=lambda pair: (-Decimal(pair[1]["score"]), pair[1]["event_id"])
-        )[0]
-        dynamic_event_id = lead["event_id"]
+    lead_source = "none"
+    unused_pool = [pair for pair in pool_entries if pair[1]["event_id"] not in used_events]
+    candidates = sorted(unused_pool or pool_entries or entries, key=rank_key)
+    if unused_pool:
+        lead_source = "high_impact_pool"
+    elif pool_entries:
+        lead_source = "high_impact_pool_shared"
+    elif entries:
+        lead_source = "brief_fallback"
+    if candidates:
+        _card, lead = candidates[0]
         dynamic = {
             "title": lead["title"],
             "direction_label": lead["direction_label"],
             "impact": "、".join(lead["impact_labels"]),
             "fact_summary": f"{lead['title']}（{lead['direction_label']}）",
-            "why_matters": "该事件是今日入卡事件中影响评分最高的主导事件，单列以便与固定视角对照。",
+            "why_matters": (
+                "该事件来自高影响晋升池，按固定晋升规则（方向已判定优先、全市场影响优先、"
+                "证据首见时间晚者优先）列为主导事件，与固定视角对照。"
+                if lead_source.startswith("high_impact")
+                else "今日没有高影响晋升事件，该事件按同一固定规则从入卡事件中选出。"
+            ),
             "reliability": lead["reliability"],
             "watch": lead["watch"],
             "title_missing": lead["title_missing"],
             "evidence_time": lead["evidence_time"],
             "direction": lead["direction"],
             "impact_scope": lead["impact_scope"],
+            "promotion_source": lead_source,
         }
-
-    routed: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {
-        key: [] for key, _, _, _ in PERSPECTIVES
-    }
-    for card, entry in entries:
-        if entry["event_id"] == dynamic_event_id:
-            continue
-        key = _route(entry["title"]) if not entry["title_missing"] else None
-        if key is not None:
-            routed[key].append((card, entry))
-
-    fixed = []
-    for key, _title, _k, _r in PERSPECTIVES:
-        ranked = sorted(routed[key], key=lambda pair: (-Decimal(pair[1]["score"]), pair[1]["event_id"]))
-        chosen_entries = [entry for _card, entry in ranked[:3]]
-        fixed.append(_fixed_card(key, result_date, chosen_entries))
 
     hard_risk = []
     for card, entry in entries:

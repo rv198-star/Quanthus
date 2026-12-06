@@ -27,6 +27,8 @@ STATUS_LABELS = {
     "UNAVAILABLE": "不可用",
 }
 
+DISPLAY_STATUSES = {"UNAVAILABLE", "PARTIAL"}
+
 PUBLICATION_LABELS = {
     "ON_TIME": "按时封存",
     "LATE": "延迟封存",
@@ -138,9 +140,9 @@ def _merge(brief: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
 
 
 def load_titles(control: Path) -> dict[str, str]:
-    """Read plaintext titles from the digest-bound P10 owner returns."""
+    """Read plaintext titles and grades from digest-bound P10 owner returns."""
     descriptor = read(control)
-    titles: dict[str, str] = {}
+    titles: dict[str, dict[str, str]] = {}
     for name in sorted(descriptor.get("slots", {})):
         source = descriptor["slots"][name]
         owner_path = Path(source["owner_path"])
@@ -151,8 +153,36 @@ def load_titles(control: Path) -> dict[str, str]:
         for row in owner.get("window", {}).get("rows", []):
             title = str(row.get("title") or "").strip()
             if title:
-                titles.setdefault(str(row["source_document_id"]), title)
+                kind = str(row.get("kind") or "")
+                grade = "official" if kind == "announcement-extracted-markdown" else "attributed"
+                titles.setdefault(
+                    str(row["source_document_id"]),
+                    {"title": title, "grade": grade},
+                )
     return titles
+
+
+def load_sealed_titles(sealed: Path) -> dict[str, dict[str, str]]:
+    """Read the intake-time title artifact written into the sealed folder."""
+    path = sealed / "TITLES.json"
+    if not path.is_file():
+        return {}
+    members_path = sealed / "SEALED.json"
+    if members_path.is_file():
+        members = read(members_path).get("members", {})
+        bound = members.get("TITLES.json")
+        if bound is not None and bound != digest(path):
+            raise ValueError("TITLES_DIGEST_MISMATCH")
+    records = read(path)
+    result = {}
+    for document_id, record in records.items():
+        if isinstance(record, dict):
+            result[str(document_id)] = {
+                "title": str(record.get("title") or ""),
+                "grade": str(record.get("grade") or "UNGRADED"),
+                "source_id": str(record.get("source_id") or ""),
+            }
+    return result
 
 
 def load_watchlist(path: Path | None) -> dict[str, list[str]]:
@@ -196,20 +226,23 @@ def matter_documents(sealed: Path) -> dict[str, list[str]]:
 def resolve_titles(
     cards: list[dict[str, Any]],
     matter_ids: dict[str, list[str]],
-    id_titles: dict[str, str],
-) -> dict[str, str]:
+    id_titles: dict[str, dict[str, str]],
+) -> dict[str, dict[str, str]]:
     """Resolve one display title per merged event through its matter documents."""
-    resolved: dict[str, str] = {}
+    resolved: dict[str, dict[str, str]] = {}
     for card in cards:
         event = str(card.get("event", "UNAVAILABLE"))
         candidates = matter_ids.get(event, [])
         if not candidates:
             candidates = [event]
-        title = next((id_titles[doc] for doc in candidates if doc in id_titles), "")
-        if not title and event in id_titles:
-            title = id_titles[event]
-        if title:
-            resolved[event] = title
+        record = next(
+            (id_titles[doc] for doc in candidates if doc in id_titles and id_titles[doc].get("title")),
+            None,
+        )
+        if record is None and event in id_titles:
+            record = id_titles[event]
+        if record is not None and record.get("title"):
+            resolved[event] = record
     return resolved
 
 
@@ -240,7 +273,10 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
     for card in projection["fixed_global_cards"]:
         status = card["status"]
         label = STATUS_LABELS.get(status, status)
-        lines.append(f"【{card['title']}】状态：{status}（{label}）")
+        if status in DISPLAY_STATUSES:
+            lines.append(f"【{card['title']}】状态：{status}（{label}）")
+        else:
+            lines.append(f"【{card['title']}】状态：{label}")
         lines.append(f"　{card['fact_summary']}")
         if card["missing_items"]:
             lines.append("　缺少输入：" + "、".join(card["missing_items"]))
@@ -279,11 +315,20 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
                 lines.append(f"- 【{kind}】{entry['label']}：今日无相关入卡事件。")
         lines.append("")
     lines.extend(["五、数据缺口与限制", ""])
+    slot_status = package.get("slot_status") or {}
+    admitted = sum(1 for slot in slot_status.values() if slot.get("accepted"))
+    empty = sum(1 for slot in slot_status.values() if slot.get("status") == "EMPTY")
+    total = len(slot_status)
     gaps = package.get("missing_windows") or []
-    if gaps:
-        lines.append(f"- 输入窗口缺口 {len(gaps)} 段，最早一段起于 {_clock(gaps[0][0])}。")
-    else:
-        lines.append("- 输入窗口无已知缺口。")
+    strength = "完整" if not gaps and admitted else ("不足" if not admitted else "部分")
+    lines.append(
+        f"- 输入窗口证据强度：{strength}。已准入 {admitted}/{total} 个窗口，"
+        f"空窗口 {empty} 个，缺失窗口段 {len(gaps)} 段。"
+    )
+    for left, right in gaps[:6]:
+        lines.append(f"　缺失段：{_clock(left)} 至 {_clock(right)}")
+    if len(gaps) > 6:
+        lines.append(f"　另有 {len(gaps) - 6} 段未列出，详见封存回执。")
     missing = projection.get("title_missing_count", 0)
     if missing:
         lines.append(f"- {missing} 张入卡事件未能从输入解析出标题，相应位置标为标题缺失。")
@@ -326,15 +371,33 @@ def build(
         raise ValueError("BRIEF_DIGEST_MISMATCH")
     brief = read(brief_path)
     cards = _merge(brief)
-    id_titles = load_titles(control) if control is not None else {}
+    id_titles = load_sealed_titles(sealed)
+    if not id_titles and control is not None:
+        id_titles = load_titles(control)
     matter_ids = matter_documents(sealed)
-    titles = resolve_titles(cards, matter_ids, id_titles)
     configured = load_watchlist(watchlist)
+    dynamic_pool: list[dict[str, Any]] = []
+    forecasts_path = sealed / "FORECASTS.json"
+    if forecasts_path.is_file():
+        bound = members.get("FORECASTS.json")
+        if bound is not None and bound != digest(forecasts_path):
+            raise ValueError("FORECASTS_DIGEST_MISMATCH")
+        forecasts = read(forecasts_path)
+        pool_brief: dict[str, list[dict[str, Any]]] = {}
+        for version in VERSIONS:
+            pool_brief[version] = [
+                row
+                for row in forecasts.get(version, [])
+                if row.get("state") == "JUDGED" and row.get("ordinal") == 3
+            ]
+        dynamic_pool = _merge(pool_brief)
+    titles = resolve_titles(cards + dynamic_pool, matter_ids, id_titles)
     global_projection = build_global_projection(
         cards,
         result_date=receipt["result_date"],
         titles=titles,
         watchlist=configured,
+        dynamic_pool=dynamic_pool,
     )
     counts = receipt.get("counts", {})
     status_label = PUBLICATION_LABELS.get(publication["status"], publication["status"])
@@ -363,6 +426,7 @@ def build(
         "publication_status": publication["status"],
         "counts": counts,
         "missing_windows": receipt.get("missing_windows", []),
+        "slot_status": receipt.get("slots", {}),
         "model_condition": receipt.get("model_condition"),
     }
     output.mkdir(mode=0o700, parents=True, exist_ok=True)

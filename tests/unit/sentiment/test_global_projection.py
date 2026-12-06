@@ -99,6 +99,41 @@ def test_chinese_output_carries_no_english_enums_or_probabilities():
     assert event["direction_label"] == "偏利空"
 
 
+def test_dynamic_lead_uses_promotion_rule_not_model_confidence():
+    weak_confidence = _card("quantum-event", "HEADWIND", "000300.SH", score="0.1")
+    strong_confidence = _card("fed-event", "NEUTRAL_OR_UNCLEAR", "515880", score="0.99")
+    result = build_global_projection(
+        [],
+        result_date="2026-12-04",
+        titles=TITLES,
+        dynamic_pool=[strong_confidence, weak_confidence],
+    )
+    lead = result["dynamic_lead_card"]
+    assert lead["title"] == TITLES["quantum-event"]
+    assert lead["promotion_source"] in ("high_impact_pool", "high_impact_pool_shared")
+
+
+def test_dynamic_lead_prefers_broad_market_then_recency():
+    sector = _card("quantum-event", "HEADWIND", "515880")
+    broad = _card("fed-event", "HEADWIND", "000300.SH")
+    result = build_global_projection(
+        [], result_date="2026-12-04", titles=TITLES, dynamic_pool=[sector, broad]
+    )
+    assert result["dynamic_lead_card"]["title"] == TITLES["fed-event"]
+
+
+def test_dynamic_lead_empty_pool_shows_none():
+    result = build_global_projection(
+        [_card("quantum-event", "HEADWIND", "515880")],
+        result_date="2026-12-04",
+        titles=TITLES,
+        dynamic_pool=[],
+    )
+    lead = result["dynamic_lead_card"]
+    assert lead is not None
+    assert lead["promotion_source"] == "brief_fallback"
+
+
 def test_conflict_direction_when_versions_disagree():
     card = _card("quantum-event", "HEADWIND", "515880")
     card["direction"]["v2.6.15"] = "TAILWIND"

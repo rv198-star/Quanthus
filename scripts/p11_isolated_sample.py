@@ -50,6 +50,28 @@ def replay_day(
     shutil.copytree(source, target)
     control_path = control_dir / f"{day}.json"
     control = json.loads(control_path.read_text())
+    titles_path = target / "TITLES.json"
+    if not titles_path.is_file():
+        titles: dict[str, dict[str, str]] = {}
+        for name in sorted(control.get("slots", {})):
+            slot = control["slots"][name]
+            owner_path = Path(slot["owner_path"])
+            expected = slot.get("owner_sha256")
+            if expected and sha256(owner_path) != expected:
+                raise ValueError("OWNER_RETURN_DIGEST_MISMATCH")
+            owner = json.loads(owner_path.read_text())
+            for row in owner.get("window", {}).get("rows", []):
+                title = str(row.get("title") or "").strip()
+                if title:
+                    kind = str(row.get("kind") or "")
+                    grade = "official" if kind == "announcement-extracted-markdown" else "attributed"
+                    titles.setdefault(
+                        str(row["source_document_id"]),
+                        {"title": title, "grade": grade, "source_id": str(row.get("source") or "")},
+                    )
+        titles_path.write_text(
+            json.dumps(titles, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        )
     resealed = False
     if not (target / "SEALED.json").is_file():
         session = json.loads((target / "SESSION.json").read_text())

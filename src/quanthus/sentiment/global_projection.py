@@ -233,16 +233,16 @@ def _why_matters(perspective_key: str, entry: dict[str, Any]) -> str:
     if direction == "TAILWIND":
         return (
             f"{anchor}若兑现，{scope}的供需、成本或政策环境改善，"
-            f"其幅度取决于{entry.get('watch_condition', '后续事实')}能否落地。"
+            f"其幅度看{entry.get('watch_condition', '后续事实')}。"
         )
     if direction == "HEADWIND":
         return (
             f"{anchor}若成立，{scope}的基本面或风险偏好承压，"
-            f"压力大小取决于{entry.get('watch_condition', '后续事实')}是否扩散到关联环节。"
+            f"压力大小看{entry.get('watch_condition', '后续事实')}及是否扩散到关联环节。"
         )
     return (
         f"{anchor}对{scope}的方向影响未定：现有证据同时支持多空解读，"
-        f"定性取决于{entry.get('watch_condition', '后续事实')}。"
+        f"定性看{entry.get('watch_condition', '后续事实')}。"
     )
 
 
@@ -260,7 +260,7 @@ def _anchor_and_condition(title: str) -> tuple[str, str]:
     speaker = ""
     if "：" in clean:
         speaker = clean.split("：", 1)[0].strip()
-    numbers = re.findall(r"\d+(?:\.\d+)?%?", clean)
+    numbers = re.findall(r"\d+(?:\.\d+)?(?:%|万亿|亿|万|个基点)?", clean)
     anchor = clean[:36]
     if speaker and len(speaker) <= 24:
         if numbers:
@@ -296,10 +296,9 @@ def _fixed_card(
     if not entries:
         missing = {
             "macro_policy": "合格宏观政策输入",
-            "market_temperature": "当日无可用的市场行情与广度数据",
             "industry_supply_chain": "可归因行业事件输入",
             "external_cross_asset": "合格外部市场与跨资产输入",
-        }[perspective_key]
+        }.get(perspective_key)
         return {
             "card_id": f"{result_date}:{perspective_key}",
             "perspective": perspective_key,
@@ -310,7 +309,7 @@ def _fixed_card(
                 if perspective_key == "market_temperature"
                 else "今日输入中没有可归入本视角的合格事件，保留资料缺口。"
             ),
-            "missing_items": [missing],
+            "missing_items": [missing] if missing else [],
             "events": [],
         }
     status = "READY"

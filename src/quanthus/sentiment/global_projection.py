@@ -99,14 +99,15 @@ DIRECTION_LABELS = {
     "UNAVAILABLE": "缺失",
 }
 
-def _watch(entry_direction: str, impact: str, condition: str) -> str:
+def _watch(entry_direction: str, impact: str, condition: str, subject: str) -> str:
+    topic = subject if subject else f"影响{impact}的该事件"
     if entry_direction == "TAILWIND":
-        return f"观察{condition}；若兑现且{impact}的资金反应同向，则预期修正成立，否则按噪音处理。"
+        return f"围绕{topic}观察：{condition}；若兑现且{impact}的资金反应同向，则预期修正成立，否则按短期噪音处理。"
     if entry_direction == "HEADWIND":
-        return f"观察{condition}；若利空扩散到{impact}的关联环节则压力确立，出现证伪数据或对冲政策则解除。"
+        return f"围绕{topic}观察：{condition}；若利空扩散到{impact}的关联环节则压力确立，出现证伪数据或对冲政策则解除。"
     if entry_direction == "CONFLICT":
-        return f"观察{condition}；多空分歧需要更明确的单一事实落地，此前不对{impact}定性。"
-    return f"观察{condition}；出现可判定方向的新事实时再评估{impact}，此前保持观察。"
+        return f"围绕{topic}观察：{condition}；多空分歧需要更明确的单一事实落地，此前不对{impact}定性。"
+    return f"围绕{topic}观察：{condition}；出现可判定方向的新事实时再评估{impact}，此前保持观察。"
 
 GRADE_LABELS = {
     "official": "官方或一手披露",
@@ -220,7 +221,7 @@ def _event_entry(card: dict[str, Any], titles: dict[str, Any]) -> dict[str, Any]
         "impact_scope": card.get("impact_scope", []),
         "evidence_time": sorted(t for t in card.get("evidence_time", []) if t),
         "reliability": _evidence_reliability(card, record["grade"]),
-        "watch": _watch(direction, "、".join(_impact_labels(card)), condition),
+        "watch": _watch(direction, "、".join(_impact_labels(card)), condition, anchor),
         "ordinal_max": max(ordinals) if ordinals else 0,
         "document_count": int(card.get("document_count") or 1),
     }
@@ -229,19 +230,34 @@ def _event_entry(card: dict[str, Any], titles: dict[str, Any]) -> dict[str, Any]
 def _why_matters(perspective_key: str, entry: dict[str, Any]) -> str:
     direction = entry["direction"]
     scope = "、".join(entry["impact_labels"])
-    anchor = entry.get("anchor", "")
+    anchor = entry.get("anchor")
     if direction == "TAILWIND":
+        if anchor:
+            return (
+                f"{anchor}若兑现，{scope}的供需、成本或政策环境改善，"
+                f"其幅度看{entry.get('watch_condition', '后续事实')}。"
+            )
         return (
-            f"{anchor}若兑现，{scope}的供需、成本或政策环境改善，"
-            f"其幅度看{entry.get('watch_condition', '后续事实')}。"
+            f"{scope}因该事件获得正向预期：传导链条是事件事实改善{scope}的供需、"
+            f"成本或政策环境，幅度看{entry.get('watch_condition', '后续事实')}。"
         )
     if direction == "HEADWIND":
+        if anchor:
+            return (
+                f"{anchor}若成立，{scope}的基本面或风险偏好承压，"
+                f"压力大小看{entry.get('watch_condition', '后续事实')}及是否扩散到关联环节。"
+            )
         return (
-            f"{anchor}若成立，{scope}的基本面或风险偏好承压，"
+            f"{scope}因该事件承压：事件事实削弱{scope}的基本面或风险偏好，"
             f"压力大小看{entry.get('watch_condition', '后续事实')}及是否扩散到关联环节。"
         )
+    if anchor:
+        return (
+            f"{anchor}对{scope}的方向影响未定：现有证据同时支持多空解读，"
+            f"定性看{entry.get('watch_condition', '后续事实')}。"
+        )
     return (
-        f"{anchor}对{scope}的方向影响未定：现有证据同时支持多空解读，"
+        f"该事件对{scope}的方向影响未定：现有证据同时支持多空解读，"
         f"定性看{entry.get('watch_condition', '后续事实')}。"
     )
 
@@ -260,7 +276,16 @@ def _anchor_and_condition(title: str) -> tuple[str, str]:
     speaker = ""
     if "：" in clean:
         speaker = clean.split("：", 1)[0].strip()
-    numbers = re.findall(r"\d+(?:\.\d+)?(?:%|万亿|亿|万|个基点)?", clean)
+    raw_numbers = re.findall(r"\d+(?:\.\d+)?(?:%|万亿|亿|万|个基点|bp)?", clean)
+    numbers = []
+    for number in raw_numbers:
+        digits = number.rstrip("%万亿个基点bp")
+        if re.fullmatch(r"(19|20)\d{2}", digits):
+            continue
+        if re.fullmatch(r"\d{1,2}", digits) and not re.search(r"[%亿万]|基点|bp", number):
+            continue
+        numbers.append(number)
+    numbers = numbers[:1]
     anchor = clean[:36]
     if speaker and len(speaker) <= 24:
         if numbers:
@@ -268,23 +293,20 @@ def _anchor_and_condition(title: str) -> tuple[str, str]:
         else:
             anchor = f"{speaker}的表态"
     elif numbers:
-        anchor = f"涉及{numbers[0]}的{first_clause[:24]}"
+        anchor = f"{first_clause[:18]}中{numbers[0]}这一量化事实"
     else:
-        anchor = first_clause[:30]
-    conditions = []
-    if re.search(r"央行|美联储|降准|降息|加息|利率|MLF|LPR", clean):
-        conditions.append("后续官方操作与数据公布")
+        anchor = ""
+    if re.search(r"战争|冲突|触雷|袭击|军演|导弹|开火", clean):
+        return anchor, "局势是否升级及航运与能源价格反应"
+    if re.search(r"央行|美联储|降准|降息|加息|利率|MLF|LPR|国债收益率", clean):
+        return anchor, "后续议息与公开市场操作、关键数据公布"
     if re.search(r"关税|制裁|出口管制|贸易", clean):
-        conditions.append("正式文件签署与执行细则")
-    if re.search(r"出口|营收|出货|订单|产量|销量|价格", clean):
-        conditions.append("下周期发布的同类数据是否延续")
-    if re.search(r"战|冲突|触雷|袭击|军演", clean):
-        conditions.append("局势是否升级及航运与能源价格反应")
-    if re.search(r"政策|监管|新规|试点|批复", clean):
-        conditions.append("配套细则与首批落地名单")
-    if not conditions:
-        conditions.append("事件主体或官方渠道的后续确认")
-    return anchor, "、".join(conditions[:2])
+        return anchor, "正式文件签署、执行细则与受影响方反制"
+    if re.search(r"出口|营收|出货|订单|产量|销量|价格|市场规模", clean):
+        return anchor, "下一周期同类数据是否延续该趋势"
+    if re.search(r"政策|监管|新规|试点|批复|产业政策", clean):
+        return anchor, "配套细则、首批落地名单与执行进度"
+    return anchor, "事件主体的后续披露是否证实或修正该说法"
 
 
 def _fixed_card(

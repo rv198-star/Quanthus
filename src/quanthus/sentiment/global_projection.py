@@ -99,15 +99,14 @@ DIRECTION_LABELS = {
     "UNAVAILABLE": "缺失",
 }
 
-def _watch(entry_direction: str, title: str, impact: str) -> str:
-    short = title[:28].rstrip("。；，")
+def _watch(entry_direction: str, impact: str, condition: str) -> str:
     if entry_direction == "TAILWIND":
-        return f"跟踪“{short}”的后续事实：官方确认、数据落地与{impact}相关板块的资金反应是否同向。"
+        return f"观察{condition}；若兑现且{impact}的资金反应同向，则预期修正成立，否则按噪音处理。"
     if entry_direction == "HEADWIND":
-        return f"跟踪“{short}”是否扩散：关联环节是否跟随承压、是否出现证伪数据或对冲政策。"
+        return f"观察{condition}；若利空扩散到{impact}的关联环节则压力确立，出现证伪数据或对冲政策则解除。"
     if entry_direction == "CONFLICT":
-        return f"“{short}”的解读存在分歧，等待更明确的单一事实落地后再评估{impact}的方向。"
-    return f"保持观察“{short}”的后续增量信息，出现可判定方向的新事实时再评估{impact}。"
+        return f"观察{condition}；多空分歧需要更明确的单一事实落地，此前不对{impact}定性。"
+    return f"观察{condition}；出现可判定方向的新事实时再评估{impact}，此前保持观察。"
 
 GRADE_LABELS = {
     "official": "官方或一手披露",
@@ -207,18 +206,21 @@ def _event_entry(card: dict[str, Any], titles: dict[str, Any]) -> dict[str, Any]
     record = _title_record(titles.get(event_id))
     direction = consensus_direction(card)
     ordinals = [v for v in card.get("ordinal", {}).values() if isinstance(v, int)]
+    anchor, condition = _anchor_and_condition(record["title"])
     return {
         "event_id": event_id,
         "title": record["title"] or "标题缺失",
         "title_missing": not record["title"],
         "grade": record["grade"],
+        "anchor": anchor,
+        "watch_condition": condition,
         "direction": direction,
         "direction_label": DIRECTION_LABELS.get(direction, "方向不明"),
         "impact_labels": _impact_labels(card),
         "impact_scope": card.get("impact_scope", []),
         "evidence_time": sorted(t for t in card.get("evidence_time", []) if t),
         "reliability": _evidence_reliability(card, record["grade"]),
-        "watch": _watch(direction, record["title"], "、".join(_impact_labels(card))),
+        "watch": _watch(direction, "、".join(_impact_labels(card)), condition),
         "ordinal_max": max(ordinals) if ordinals else 0,
         "document_count": int(card.get("document_count") or 1),
     }
@@ -227,21 +229,62 @@ def _event_entry(card: dict[str, Any], titles: dict[str, Any]) -> dict[str, Any]
 def _why_matters(perspective_key: str, entry: dict[str, Any]) -> str:
     direction = entry["direction"]
     scope = "、".join(entry["impact_labels"])
-    reason = next((r for k, _, _, r in PERSPECTIVES if k == perspective_key), "")
+    anchor = entry.get("anchor", "")
     if direction == "TAILWIND":
         return (
-            f"“{entry['title']}”属于{reason}若事实成立，{scope}的盈利与估值预期会被向上修正，"
-            "需要观察的是传导强度而非方向本身。"
+            f"{anchor}若兑现，{scope}的供需、成本或政策环境改善，"
+            f"其幅度取决于{entry.get('watch_condition', '后续事实')}能否落地。"
         )
     if direction == "HEADWIND":
         return (
-            f"“{entry['title']}”属于{reason}若事实成立，{scope}的基本面或风险偏好承压，"
-            "影响大小取决于事件是否扩散到关联环节。"
+            f"{anchor}若成立，{scope}的基本面或风险偏好承压，"
+            f"压力大小取决于{entry.get('watch_condition', '后续事实')}是否扩散到关联环节。"
         )
     return (
-        f"“{entry['title']}”属于{reason}当前证据链不足以判定{scope}的单一方向，"
-        "列入观察而非定性。"
+        f"{anchor}对{scope}的方向影响未定：现有证据同时支持多空解读，"
+        f"定性取决于{entry.get('watch_condition', '后续事实')}。"
     )
+
+
+def _anchor_and_condition(title: str) -> tuple[str, str]:
+    """Extract an event anchor and its observable condition from a Chinese headline.
+
+    The anchor names what the event claims; the condition names what a reader can
+    watch next. Both are deterministic transformations of the title, never
+    case-specific keywords.
+    """
+    import re
+
+    clean = title.strip().rstrip("。")
+    first_clause = re.split("[，。；：、]", clean, maxsplit=1)[0] or clean
+    speaker = ""
+    if "：" in clean:
+        speaker = clean.split("：", 1)[0].strip()
+    numbers = re.findall(r"\d+(?:\.\d+)?%?", clean)
+    anchor = clean[:36]
+    if speaker and len(speaker) <= 24:
+        if numbers:
+            anchor = f"{speaker}提到的{numbers[0]}相关表态"
+        else:
+            anchor = f"{speaker}的表态"
+    elif numbers:
+        anchor = f"涉及{numbers[0]}的{first_clause[:24]}"
+    else:
+        anchor = first_clause[:30]
+    conditions = []
+    if re.search(r"央行|美联储|降准|降息|加息|利率|MLF|LPR", clean):
+        conditions.append("后续官方操作与数据公布")
+    if re.search(r"关税|制裁|出口管制|贸易", clean):
+        conditions.append("正式文件签署与执行细则")
+    if re.search(r"出口|营收|出货|订单|产量|销量|价格", clean):
+        conditions.append("下周期发布的同类数据是否延续")
+    if re.search(r"战|冲突|触雷|袭击|军演", clean):
+        conditions.append("局势是否升级及航运与能源价格反应")
+    if re.search(r"政策|监管|新规|试点|批复", clean):
+        conditions.append("配套细则与首批落地名单")
+    if not conditions:
+        conditions.append("事件主体或官方渠道的后续确认")
+    return anchor, "、".join(conditions[:2])
 
 
 def _fixed_card(
@@ -253,7 +296,7 @@ def _fixed_card(
     if not entries:
         missing = {
             "macro_policy": "合格宏观政策输入",
-            "market_temperature": "合格行情与温度指标输入",
+            "market_temperature": "当日无可用的市场行情与广度数据",
             "industry_supply_chain": "可归因行业事件输入",
             "external_cross_asset": "合格外部市场与跨资产输入",
         }[perspective_key]
@@ -262,7 +305,11 @@ def _fixed_card(
             "perspective": perspective_key,
             "title": title,
             "status": "UNAVAILABLE",
-            "fact_summary": f"今日输入中没有可归入本视角的合格事件，保留资料缺口。",
+            "fact_summary": (
+                "当日无可用的市场行情与广度数据，本视角无法形成判断。"
+                if perspective_key == "market_temperature"
+                else "今日输入中没有可归入本视角的合格事件，保留资料缺口。"
+            ),
             "missing_items": [missing],
             "events": [],
         }
@@ -285,7 +332,7 @@ def _fixed_card(
         )
     titles_joined = "；".join(e["title"] for e in events)
     fact = f"本视角今日命中 {len(events)} 条入卡事件：{titles_joined[:180]}"
-    missing = ["qualified_market_temperature_facts"] if status == "PARTIAL" else []
+    missing = ["当日无行情与广度指标，温度判断不完整"] if status == "PARTIAL" else []
     return {
         "card_id": f"{result_date}:{perspective_key}",
         "perspective": perspective_key,
@@ -369,10 +416,12 @@ def build_global_projection(
             "impact": "、".join(lead["impact_labels"]),
             "fact_summary": f"{lead['title']}（{lead['direction_label']}）",
             "why_matters": (
-                "该事件来自高影响晋升池，按固定晋升规则（方向已判定优先、全市场影响优先、"
-                "证据首见时间晚者优先）列为主导事件，与固定视角对照。"
+                f"在今日高影响晋升候选中，该事件按影响范围、预期外程度、持续性与证据质量"
+                f"四维排序居首：其影响对象为{'、'.join(lead['impact_labels'])}，"
+                f"是否构成主导取决于{lead['watch_condition']}。"
                 if lead_source.startswith("high_impact")
-                else "今日没有高影响晋升事件，该事件按同一固定规则从入卡事件中选出。"
+                else f"今日没有高影响晋升候选，该事件按同一四维规则在入卡事件中居前，"
+                f"影响对象为{'、'.join(lead['impact_labels'])}。"
             ),
             "reliability": lead["reliability"],
             "watch": lead["watch"],

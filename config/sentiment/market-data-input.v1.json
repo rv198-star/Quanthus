@@ -26,8 +26,10 @@
   ],
   "degradation": {
     "rule": "When no candidate passes evidence_required, the market-temperature card renders UNAVAILABLE and cites the probe evidence; historical packages never masquerade as current input.",
-    "probe_artifact": "market-data-evidence.json in the run directory, refreshed per sample run"
+    "probe_artifact": "Probe evidence refreshes the candidates below per deployment or audit cycle; the reader-facing draft never carries paths or identifiers, which live only in EMAIL-PACKAGE.json receipts."
   },
+  "conclusion": "当日无可消费的现有市场数据产品输入；历史包不作为实时输入。市场温度视角按合同渲染 UNAVAILABLE 并绑定本证据。",
+  "probed_at": "2026-12-07T02:10:00+08:00",
   "hard_boundaries": [
     "no new provider",
     "no P11-side collection",

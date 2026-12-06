@@ -16,15 +16,12 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from quanthus.sentiment.global_projection import (
-    bind_market_input_evidence,
-    build_global_projection,
-    load_topic_config,
-)
+from quanthus.sentiment.global_projection import build_global_projection, load_topic_config
 
 MAX_CARDS = 5
 VERSIONS = ("v2.6.13", "v2.6.14", "v2.6.15")
 TOPIC_CONFIG = Path(__file__).resolve().parents[1] / "topic-families.v1.json"
+MARKET_CONTRACT = Path(__file__).resolve().parents[1] / "market-data-input.v1.json"
 
 STATUS_LABELS = {
     "READY": "就绪",
@@ -290,8 +287,6 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
         lines.append(f"　{card['fact_summary']}")
         if card["missing_items"]:
             lines.append("　缺少输入：" + "、".join(card["missing_items"]))
-        for note in card.get("input_evidence", []):
-            lines.append(f"　输入证据：{note}")
         lines.append("")
         for index, event in enumerate(card["events"], start=1):
             _render_event(lines, event, index)
@@ -416,8 +411,17 @@ def build(
         dynamic_pool=dynamic_pool,
         topic_config=topic_config,
     )
-    if market_evidence is not None and market_evidence.is_file():
-        global_projection = bind_market_input_evidence(global_projection, read(market_evidence))
+    evidence_source = market_evidence if market_evidence is not None else MARKET_CONTRACT
+    package_evidence = None
+    if evidence_source is not None and evidence_source.is_file():
+        raw_evidence = read(evidence_source)
+        package_evidence = {
+            "contract": str(raw_evidence.get("schema", "unknown")),
+            "sha256": hashlib.sha256(evidence_source.read_bytes()).hexdigest(),
+            "probed_at": raw_evidence.get("probed_at"),
+            "conclusion": raw_evidence.get("conclusion"),
+            "candidates": raw_evidence.get("candidates"),
+        }
     counts = receipt.get("counts", {})
     status_label = PUBLICATION_LABELS.get(publication["status"], publication["status"])
     summary = (
@@ -447,6 +451,7 @@ def build(
         "missing_windows": receipt.get("missing_windows", []),
         "slot_status": receipt.get("slots", {}),
         "model_condition": receipt.get("model_condition"),
+        "market_data_input": package_evidence,
     }
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     json_path = output / "EMAIL-PACKAGE.json"

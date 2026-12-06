@@ -60,6 +60,7 @@ W1 首个交付必须先给出包含全部板块的完整真实日报样张，�
 - 决议第 6 条已原样追加并推送为 `3c770182`。R3 主线现在推进：把 W2 路由/晋升修复集成到 W1 R2，补硬风险与动态主导事件语义，完成 CN02 隔离验证、审计和 Owner 批准，目标 12-09 09:29 前上线。R2 每日判定继续收集，但只作为反馈，不计入 R3 的 5 日总验收。
 - R3 目录申请必须给出 `/srv/quanthus/p11-daily/` 到规范 `code/`、`run/<service>/`、`logs/`、`receipts/`、`data/` 的映射，规范没有位置的事项先向 Owner 要决定。邮件 env `/srv/agentdock/.config/quanthus-p10/operational-mail.env` 登记为共享遗留例外，不由 P11 迁移。
 - 第 6 条之后 PM 只做协调、阅读编辑和 Git 推送，不运行 Python、测试、脚本、回放或数据处理。第 4 条前遗留的 `scripts/__pycache__` 痕迹只作记录。
+- Owner 已决定：持仓/观察清单沿用现有 `watchlist.v1.json`；市场温度与宽基视角接入现有数据产品。R3 需绑定现有数据产品的输入合同和证据路径，不新增 provider，P11 不自行采集。
 
 ## PM 日常验收与任务拆解
 

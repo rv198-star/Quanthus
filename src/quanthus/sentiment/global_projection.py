@@ -52,7 +52,7 @@ PERSPECTIVES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
         "external_cross_asset",
         "外部市场与跨资产",
         (
-            "美股", "道指", "纳指", "标普", "纳斯达克", "美联储", "降息预期", "美元",
+            "美股", "道指", "纳指", "标普", "纳斯达克", "美联储", "美元",
             "美债", "日元", "欧元", "英镑", "人民币", "汇率", "离岸", "在岸", "港元",
             "港股", "恒生", "黄金", "金价", "白银", "原油", "油价", "布伦特", "WTI",
             "期货", "大宗", "铜价", "中概股", "比特币", "加密货币", "欧股", "日经",
@@ -144,7 +144,9 @@ def _impact_labels(card: dict[str, Any]) -> list[str]:
 
 
 def _route(title: str) -> str | None:
-    for key, _, keywords, _ in PERSPECTIVES:
+    order = ("external_cross_asset", "industry_supply_chain", "macro_policy", "market_temperature")
+    for key in order:
+        keywords = next(item[2] for item in PERSPECTIVES if item[0] == key)
         lowered = title.lower()
         if any(keyword.lower() in lowered for keyword in keywords):
             return key

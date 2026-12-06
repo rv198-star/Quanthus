@@ -16,10 +16,15 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from quanthus.sentiment.global_projection import build_global_projection
+from quanthus.sentiment.global_projection import (
+    bind_market_input_evidence,
+    build_global_projection,
+    load_topic_config,
+)
 
 MAX_CARDS = 5
 VERSIONS = ("v2.6.13", "v2.6.14", "v2.6.15")
+TOPIC_CONFIG = Path(__file__).resolve().parents[1] / "topic-families.v1.json"
 
 STATUS_LABELS = {
     "READY": "就绪",
@@ -114,10 +119,15 @@ def _merge(brief: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
             grouped.setdefault(_card_key(card), []).append(_project_card(version, card))
     merged = []
     for event, rows in grouped.items():
+        ordinals = {}
+        for row in rows:
+            if isinstance(row.get("ordinal"), int):
+                ordinals[row["version"]] = row["ordinal"]
         merged.append(
             {
                 "event": event,
                 "impact_scope": sorted({str(row["impact_scope"]) for row in rows}),
+                "ordinal": ordinals,
                 "direction": {row["version"]: row["direction"] for row in rows},
                 "confidence": {row["version"]: row["confidence"] for row in rows},
                 "model_confidence": {row["version"]: row["model_confidence"] for row in rows},
@@ -280,6 +290,8 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
         lines.append(f"　{card['fact_summary']}")
         if card["missing_items"]:
             lines.append("　缺少输入：" + "、".join(card["missing_items"]))
+        for note in card.get("input_evidence", []):
+            lines.append(f"　输入证据：{note}")
         lines.append("")
         for index, event in enumerate(card["events"], start=1):
             _render_event(lines, event, index)
@@ -350,6 +362,7 @@ def build(
     *,
     control: Path | None = None,
     watchlist: Path | None = None,
+    market_evidence: Path | None = None,
 ) -> dict[str, Any]:
     publication_path = sealed / "PUBLICATION.json"
     receipt_path = sealed / "SEALED.json"
@@ -392,13 +405,19 @@ def build(
             ]
         dynamic_pool = _merge(pool_brief)
     titles = resolve_titles(cards + dynamic_pool, matter_ids, id_titles)
+    for merged in (*cards, *dynamic_pool):
+        merged["document_count"] = len(matter_ids.get(str(merged.get("event", "")), [])) or 1
+    topic_config = load_topic_config(TOPIC_CONFIG) if TOPIC_CONFIG.is_file() else None
     global_projection = build_global_projection(
         cards,
         result_date=receipt["result_date"],
         titles=titles,
         watchlist=configured,
         dynamic_pool=dynamic_pool,
+        topic_config=topic_config,
     )
+    if market_evidence is not None and market_evidence.is_file():
+        global_projection = bind_market_input_evidence(global_projection, read(market_evidence))
     counts = receipt.get("counts", {})
     status_label = PUBLICATION_LABELS.get(publication["status"], publication["status"])
     summary = (
@@ -449,6 +468,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--control", type=Path, default=None)
     parser.add_argument("--watchlist", type=Path, default=None)
+    parser.add_argument("--market-evidence", type=Path, default=None)
     args = parser.parse_args()
     sealed = args.sealed
     if not (sealed / "SEALED.json").is_file():
@@ -465,6 +485,7 @@ def main() -> None:
         args.out / read(sealed / "SEALED.json")["result_date"],
         control=args.control,
         watchlist=args.watchlist,
+        market_evidence=args.market_evidence,
     )
     print(
         json.dumps(

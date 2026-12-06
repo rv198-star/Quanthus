@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-SCHEMA = "quanthus.sentiment.global-projection.v3"
+SCHEMA = "quanthus.sentiment.global-projection.v4"
 
 PERSPECTIVES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
     (
@@ -99,12 +99,15 @@ DIRECTION_LABELS = {
     "UNAVAILABLE": "缺失",
 }
 
-DIRECTION_WATCH = {
-    "TAILWIND": "关注该方向能否获得后续事实与资金的持续验证，警惕情绪透支后的回吐。",
-    "HEADWIND": "关注利空是否扩散到关联环节，以及是否出现官方回应、对冲政策或数据证伪。",
-    "CONFLICT": "同一事件不同解读方向冲突，等待更明确的单一事实落地再评估。",
-    "ABSTAINED": "保持观察，等待可判定方向的新事实。",
-}
+def _watch(entry_direction: str, title: str, impact: str) -> str:
+    short = title[:28].rstrip("。；，")
+    if entry_direction == "TAILWIND":
+        return f"跟踪“{short}”的后续事实：官方确认、数据落地与{impact}相关板块的资金反应是否同向。"
+    if entry_direction == "HEADWIND":
+        return f"跟踪“{short}”是否扩散：关联环节是否跟随承压、是否出现证伪数据或对冲政策。"
+    if entry_direction == "CONFLICT":
+        return f"“{short}”的解读存在分歧，等待更明确的单一事实落地后再评估{impact}的方向。"
+    return f"保持观察“{short}”的后续增量信息，出现可判定方向的新事实时再评估{impact}。"
 
 GRADE_LABELS = {
     "official": "官方或一手披露",
@@ -133,13 +136,44 @@ def _impact_labels(card: dict[str, Any]) -> list[str]:
     return labels or ["未映射对象"]
 
 
-def _route(title: str) -> str | None:
+def _flatten_families(config: dict[str, Any]) -> dict[str, list[tuple[str, str, str]]]:
+    """Return perspective key -> ordered (family, label, keywords-list-joined) matchers."""
+    result: dict[str, list[tuple[str, str, list[str]]]] = {}
+    for perspective in config.get("perspectives", []):
+        result[perspective["key"]] = [
+            (family["family"], family["label"], list(family["keywords"]))
+            for family in perspective.get("families", [])
+        ]
+    return result
+
+
+def load_topic_config(path: Any) -> dict[str, Any]:
+    import json
+
+    return json.loads(path.read_bytes())
+
+
+def _route(title: str, families: dict[str, list[tuple[str, str, list[str]]]] | None = None) -> str | None:
     order = ("industry_supply_chain", "external_cross_asset", "macro_policy", "market_temperature")
+    lowered = title.lower()
+    if families:
+        for key in order:
+            for _family, _label, keywords in families.get(key, []):
+                if any(keyword.lower() in lowered for keyword in keywords):
+                    return key
+        return None
     for key in order:
         keywords = next(item[2] for item in PERSPECTIVES if item[0] == key)
-        lowered = title.lower()
         if any(keyword.lower() in lowered for keyword in keywords):
             return key
+    return None
+
+
+def match_hard_risk_family(title: str, config: dict[str, Any]) -> str | None:
+    lowered = title.lower()
+    for family in config.get("hard_risk_families", []):
+        if any(keyword.lower() in lowered for keyword in family["keywords"]):
+            return str(family["label"])
     return None
 
 
@@ -172,6 +206,7 @@ def _event_entry(card: dict[str, Any], titles: dict[str, Any]) -> dict[str, Any]
     event_id = str(card.get("event", "UNAVAILABLE"))
     record = _title_record(titles.get(event_id))
     direction = consensus_direction(card)
+    ordinals = [v for v in card.get("ordinal", {}).values() if isinstance(v, int)]
     return {
         "event_id": event_id,
         "title": record["title"] or "标题缺失",
@@ -183,7 +218,9 @@ def _event_entry(card: dict[str, Any], titles: dict[str, Any]) -> dict[str, Any]
         "impact_scope": card.get("impact_scope", []),
         "evidence_time": sorted(t for t in card.get("evidence_time", []) if t),
         "reliability": _evidence_reliability(card, record["grade"]),
-        "watch": DIRECTION_WATCH.get(direction, DIRECTION_WATCH["ABSTAINED"]),
+        "watch": _watch(direction, record["title"], "、".join(_impact_labels(card))),
+        "ordinal_max": max(ordinals) if ordinals else 0,
+        "document_count": int(card.get("document_count") or 1),
     }
 
 
@@ -192,10 +229,19 @@ def _why_matters(perspective_key: str, entry: dict[str, Any]) -> str:
     scope = "、".join(entry["impact_labels"])
     reason = next((r for k, _, _, r in PERSPECTIVES if k == perspective_key), "")
     if direction == "TAILWIND":
-        return f"该事件属于{reason}若属实，对{scope}方向偏利好，会改变对应板块的预期。"
+        return (
+            f"“{entry['title']}”属于{reason}若事实成立，{scope}的盈利与估值预期会被向上修正，"
+            "需要观察的是传导强度而非方向本身。"
+        )
     if direction == "HEADWIND":
-        return f"该事件属于{reason}若属实，对{scope}方向偏利空，会压制对应板块的预期。"
-    return f"该事件属于{reason}当前证据不足以确定单一方向，列入观察。"
+        return (
+            f"“{entry['title']}”属于{reason}若事实成立，{scope}的基本面或风险偏好承压，"
+            "影响大小取决于事件是否扩散到关联环节。"
+        )
+    return (
+        f"“{entry['title']}”属于{reason}当前证据链不足以判定{scope}的单一方向，"
+        "列入观察而非定性。"
+    )
 
 
 def _fixed_card(
@@ -258,28 +304,30 @@ def build_global_projection(
     titles: dict[str, str] | None = None,
     watchlist: dict[str, list[str]] | None = None,
     dynamic_pool: list[dict[str, Any]] | None = None,
+    topic_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return the four fixed perspectives, dynamic lead, hard risk and watchlist.
 
-    Ordering uses the frozen deterministic promotion rule only: judged direction
-    over undecided, broad-market impact over single-sector, later first-seen
-    evidence over earlier, event id as the final tiebreak. Model confidence and
-    joint probabilities never participate in ordering or selection.
+    The dynamic lead ranks on impact scope, surprise, persistence and evidence
+    quality only - never on direction or evidence recency. Hard risk only
+    lists delisting, suspension, restructuring, major regulatory action,
+    major litigation and default events matched by versioned topic families.
     """
     titles = titles or {}
+    families = _flatten_families(topic_config) if topic_config else None
     entries = []
     for card in event_cards:
         merged = dict(card)
         merged.setdefault("event", card.get("event", "UNAVAILABLE"))
         entries.append((card, _event_entry(card, titles)))
 
-    def rank_key(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[int, int, str, str]:
+    def rank_key(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[int, int, int, int, str]:
         entry = pair[1]
-        directional = 0 if entry["direction"] in ("TAILWIND", "HEADWIND") else 1
-        broad = 0 if "BROAD_MARKET" in entry["impact_scope"] else 1
-        seen = max((str(t) for t in entry["evidence_time"] if t), default="")
-        inverted = "".join(chr(0x10FFFF - ord(c)) for c in seen)
-        return (directional, broad, inverted, entry["event_id"])
+        scope_rank = 0 if "BROAD_MARKET" in entry["impact_scope"] else (2 if entry["impact_labels"] == ["未映射对象"] else 1)
+        surprise_rank = -int(entry.get("ordinal_max") or 0)
+        persistence_rank = -int(entry.get("document_count") or 1)
+        quality_rank = {"official": 0, "attributed": 1}.get(entry.get("grade"), 2)
+        return (scope_rank, surprise_rank, persistence_rank, quality_rank, entry["event_id"])
 
     pool_entries = []
     for card in dynamic_pool or []:
@@ -289,7 +337,7 @@ def build_global_projection(
         key: [] for key, _, _, _ in PERSPECTIVES
     }
     for card, entry in entries:
-        key = _route(entry["title"]) if not entry["title_missing"] else None
+        key = _route(entry["title"], families) if not entry["title_missing"] else None
         if key is not None:
             routed[key].append((card, entry))
 
@@ -336,14 +384,17 @@ def build_global_projection(
 
     hard_risk = []
     for card, entry in entries:
-        if entry["direction"] in ("HEADWIND", "CONFLICT") and (
-            "BROAD_MARKET" in entry["impact_scope"] or entry["direction"] == "HEADWIND"
-        ):
+        risk_family = None
+        if not entry["title_missing"]:
+            if topic_config:
+                risk_family = match_hard_risk_family(entry["title"], topic_config)
+        if risk_family:
             hard_risk.append(
                 {
                     "title": entry["title"],
                     "direction_label": entry["direction_label"],
                     "impact": "、".join(entry["impact_labels"]),
+                    "risk_family": risk_family,
                     "reliability": entry["reliability"],
                     "watch": entry["watch"],
                     "title_missing": entry["title_missing"],
@@ -384,4 +435,31 @@ def build_global_projection(
         "event_card_count": len(event_cards),
         "title_missing_count": sum(1 for _c, e in entries if e["title_missing"]),
     }
+
+
+def bind_market_input_evidence(
+    projection: dict[str, Any],
+    evidence: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Attach governed-market-product probe evidence to the temperature card.
+
+    The card stays UNAVAILABLE when no current governed input exists; historical
+    packages are cited as evidence, never consumed as live input.
+    """
+    if not evidence:
+        return projection
+    notes = []
+    for candidate in evidence.get("candidates", []):
+        notes.append(
+            f"{candidate.get('product', '?')}（{candidate.get('location', '?')}）：{candidate.get('observed', '?')}"
+        )
+    if evidence.get("conclusion"):
+        notes.append(str(evidence["conclusion"]))
+    for card in projection.get("fixed_global_cards", []):
+        if card.get("perspective") == "market_temperature":
+            card = dict(card)
+            card["input_evidence"] = notes
+            cards = [c if c.get("perspective") != "market_temperature" else card for c in projection["fixed_global_cards"]]
+            return {**projection, "fixed_global_cards": cards}
+    return projection
 

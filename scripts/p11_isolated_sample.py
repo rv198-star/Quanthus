@@ -85,11 +85,14 @@ def replay_day(
         resealed = True
     operator_mail = load_operator_mail(code_root)
     out_root = isolated_root / "operator-mail"
+    evidence_path = isolated_root / "market-data-evidence.json"
+    market_evidence = evidence_path if evidence_path.is_file() else None
     package = operator_mail.build(
         target,
         out_root / day,
         control=control_path,
         watchlist=watchlist,
+        market_evidence=market_evidence,
     )
     draft = out_root / day / "EMAIL-DRAFT.md"
     bundle = out_root / day / "EMAIL-PACKAGE.json"

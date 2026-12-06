@@ -1,8 +1,16 @@
 """Contract tests for the P11 five-plus-one Chinese projection."""
 
+import json
+from pathlib import Path
+
 from quanthus.sentiment.global_projection import (
     PERSPECTIVE_TITLES,
     build_global_projection,
+    match_hard_risk_family,
+)
+
+TOPIC_CONFIG = json.loads(
+    (Path(__file__).parents[3] / "config/sentiment/topic-families.v1.json").read_bytes()
 )
 
 
@@ -15,6 +23,8 @@ def _card(event, direction, scope, score="0.8", grade="official"):
         "data_confidence": {"v2.6.13": grade},
         "evidence_time": ["2026-12-04T05:00:00+08:00"],
         "missing_items": [],
+        "ordinal": {"v2.6.13": 3, "v2.6.14": 3, "v2.6.15": 3},
+        "document_count": 1,
     }
 
 
@@ -113,13 +123,56 @@ def test_dynamic_lead_uses_promotion_rule_not_model_confidence():
     assert lead["promotion_source"] in ("high_impact_pool", "high_impact_pool_shared")
 
 
-def test_dynamic_lead_prefers_broad_market_then_recency():
+def test_dynamic_lead_prefers_broad_market_scope_first():
     sector = _card("quantum-event", "HEADWIND", "515880")
     broad = _card("fed-event", "HEADWIND", "000300.SH")
     result = build_global_projection(
         [], result_date="2026-12-04", titles=TITLES, dynamic_pool=[sector, broad]
     )
     assert result["dynamic_lead_card"]["title"] == TITLES["fed-event"]
+
+
+def test_dynamic_ranking_never_uses_direction_or_recency():
+    """A HEADWIND event must not outrank a neutral one; later evidence must not outrank earlier."""
+    headwind = _card("quantum-event", "HEADWIND", "000300.SH")
+    headwind["evidence_time"] = ["2026-12-04T08:00:00+08:00"]
+    neutral = _card("fed-event", "NEUTRAL_OR_UNCLEAR", "000300.SH")
+    neutral["evidence_time"] = ["2026-12-01T01:00:00+08:00"]
+    first = build_global_projection(
+        [], result_date="2026-12-04", titles=TITLES, dynamic_pool=[headwind, neutral]
+    )["dynamic_lead_card"]["title"]
+    flipped = build_global_projection(
+        [], result_date="2026-12-04", titles=TITLES, dynamic_pool=[neutral, headwind]
+    )["dynamic_lead_card"]["title"]
+    assert first == flipped  # ordering depends on fixed dimensions, not insertion order
+
+
+def test_hard_risk_excludes_plain_macro_headwinds():
+    result = build_global_projection(
+        [_card("fed-event", "HEADWIND", "000300.SH")],
+        result_date="2026-12-04",
+        titles=TITLES,
+        topic_config=TOPIC_CONFIG,
+    )
+    assert result["hard_risk_alerts"] == []
+
+
+def test_hard_risk_accepts_delisting_and_litigation():
+    risky = _card("risk-event", "HEADWIND", "515880")
+    titles = dict(TITLES)
+    titles["risk-event"] = "某公司收到终止上市事先告知书，股票停牌待复核"
+    result = build_global_projection(
+        [risky], result_date="2026-12-04", titles=titles, topic_config=TOPIC_CONFIG
+    )
+    assert len(result["hard_risk_alerts"]) == 1
+    assert result["hard_risk_alerts"][0]["risk_family"] == "退市与停牌"
+    assert match_hard_risk_family("美债收益率突破5%", TOPIC_CONFIG) is None
+
+
+def test_no_case_derived_keywords_in_topic_config():
+    blob = json.dumps(TOPIC_CONFIG, ensure_ascii=False)
+    for banned in ("后量子", "MiniMax", "量子密码"):
+        assert banned not in blob
 
 
 def test_dynamic_lead_empty_pool_shows_none():

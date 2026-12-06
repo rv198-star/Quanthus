@@ -1,0 +1,132 @@
+{
+  "schema": "quanthus.sentiment.topic-families.v1",
+  "description": "Perspective routing by named topic families. Rules are versioned here, not hardcoded per known case; smoke cases never add keywords.",
+  "perspectives": [
+    {
+      "key": "macro_policy",
+      "title": "宏观与政策",
+      "reason": "国内外宏观政策与监管动向，影响全市场的政策预期",
+      "families": [
+        {
+          "family": "domestic_monetary_fiscal",
+          "label": "国内货币与财政政策",
+          "keywords": ["央行", "货币政策", "降准", "逆回购", "MLF", "LPR", "财政", "国务院", "发改委", "化债", "特别国债", "赤字"]
+        },
+        {
+          "family": "market_regulation",
+          "label": "资本市场监管",
+          "keywords": ["证监会", "交易所", "监管", "退市", "停牌", "立案", "政治局", "两会"]
+        },
+        {
+          "family": "trade_policy",
+          "label": "贸易与关税政策",
+          "keywords": ["关税", "出口管制", "制裁", "贸易代表"]
+        }
+      ]
+    },
+    {
+      "key": "market_temperature",
+      "title": "市场温度与宽基",
+      "reason": "A 股整体行情、成交与资金温度",
+      "families": [
+        {
+          "family": "index_breadth",
+          "label": "指数与市场广度",
+          "keywords": ["沪指", "上证", "深成指", "创业板", "科创", "北证", "沪深300", "沪深 300", "A股", "A 股", "两市", "成交额", "涨停", "跌停", "大盘", "指数"]
+        },
+        {
+          "family": "capital_flows",
+          "label": "资金与情绪",
+          "keywords": ["融资", "两融", "新开户", "汇金增持", "回购", "增持", "ETF 资金", "牛市"]
+        }
+      ]
+    },
+    {
+      "key": "industry_supply_chain",
+      "title": "行业与产业链",
+      "reason": "具体行业或产业链环节的供需、成本与预期变化",
+      "families": [
+        {
+          "family": "tech_compute",
+          "label": "科技与算力链",
+          "keywords": ["半导体", "芯片", "算力", "服务器", "光模块", "AI", "人工智能", "大模型", "机器人", "通信", "5G", "6G", "卫星", "存储"]
+        },
+        {
+          "family": "energy_materials",
+          "label": "能源与材料链",
+          "keywords": ["新能源", "锂电", "光伏", "储能", "稀土", "有色", "铜", "铝", "锂", "煤炭", "钢铁", "化工", "电力", "电网"]
+        },
+        {
+          "family": "autos_transport",
+          "label": "汽车与运输链",
+          "keywords": ["汽车", "电动车", "电池", "车联网", "自动驾驶"]
+        },
+        {
+          "family": "pharma_consumption",
+          "label": "医药与消费链",
+          "keywords": ["医药", "创新药", "疫苗", "白酒", "家电", "农业", "猪"]
+        },
+        {
+          "family": "finance_property",
+          "label": "金融与地产链",
+          "keywords": ["银行", "券商", "保险", "地产", "房地产", "收储"]
+        },
+        {
+          "family": "defense_industrials",
+          "label": "军工与制造链",
+          "keywords": ["军工", "船舶", "航空"]
+        }
+      ]
+    },
+    {
+      "key": "external_cross_asset",
+      "title": "外部市场与跨资产",
+      "reason": "海外市场、汇率、利率与大宗商品的传导线索",
+      "families": [
+        {
+          "family": "us_markets_rates",
+          "label": "美国市场与利率",
+          "keywords": ["美股", "道指", "纳指", "标普", "纳斯达克", "美联储", "美元", "美债", "中概股"]
+        },
+        {
+          "family": "fx_asia",
+          "label": "汇率与亚太市场",
+          "keywords": ["日元", "欧元", "英镑", "人民币", "汇率", "离岸", "在岸", "港元", "港股", "恒生", "日经", "韩国", "新兴市场"]
+        },
+        {
+          "family": "commodities_crypto",
+          "label": "大宗与加密资产",
+          "keywords": ["黄金", "金价", "白银", "原油", "油价", "布伦特", "WTI", "期货", "大宗", "铜价", "比特币", "加密货币", "欧股"]
+        },
+        {
+          "family": "us_megacap",
+          "label": "海外龙头公司",
+          "keywords": ["特斯拉", "英伟达", "苹果", "微软", "谷歌", "亚马逊"]
+        }
+      ]
+    }
+  ],
+  "hard_risk_families": [
+    {
+      "family": "delisting_suspension",
+      "label": "退市与停牌",
+      "keywords": ["退市", "停牌", "终止上市", "摘牌"]
+    },
+    {
+      "family": "restructuring_default",
+      "label": "重整与违约",
+      "keywords": ["重整", "破产", "违约", "债务逾期", "兑付"]
+    },
+    {
+      "family": "major_regulatory",
+      "label": "重大监管事项",
+      "keywords": ["立案调查", "行政处罚", "重大违法", "监管函", "责令"]
+    },
+    {
+      "family": "major_litigation",
+      "label": "重大诉讼",
+      "keywords": ["重大诉讼", "重大仲裁", "被起诉", "索赔"]
+    }
+  ]
+}
+

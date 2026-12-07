@@ -16,6 +16,7 @@ from quanthus.pipelines.securities_warehouse.base22_bounded import BoundedError
 from quanthus.pipelines.securities_warehouse.base_build_inputs import file_sha
 
 LOCK = Path("ops/data/base-build-environment.v1.json")
+ARM64_LOCK = Path("ops/data/base-build-environment.arm64.v1.json")
 
 
 def wheel_fixture(tmp_path, monkeypatch):
@@ -70,6 +71,17 @@ def test_changed_lock_is_rejected_before_platform_or_package_checks(tmp_path):
         environment.load_lock(bad)
 
 
+def test_arm64_lock_is_a_separate_explicitly_registered_platform(tmp_path, monkeypatch):
+    configuration = environment.load_lock(ARM64_LOCK)
+    assert configuration["platform"]["machine"] == "aarch64"
+    assert environment.file_sha(ARM64_LOCK) == environment.LOCK_SHA_ARM64
+
+    # Cross-using the ARM64 bytes on the x86_64 observation remains fail-closed.
+    monkeypatch.setattr(environment, "observations", baseline)
+    with pytest.raises(BoundedError, match="BUILD_ENVIRONMENT_PLATFORM_UNSUPPORTED"):
+        environment.check_environment(lock=ARM64_LOCK, wheelhouse=tmp_path)
+
+
 def baseline():
     return {"system": "Linux", "machine": "x86_64", "implementation": "CPython",
             "python": "3.10.12", "libc": "glibc", "libc_version": "2.35",
@@ -99,6 +111,7 @@ def test_receipt_separates_environment_evidence_from_data_acceptance(tmp_path, m
     result = environment.check_environment(lock=LOCK, wheelhouse=tmp_path, include_restore=False)
     assert result["data_acceptance"] is False
     assert result["status"] == "OFFLINE_ENVIRONMENT_VERIFIED"
+    assert result["lock_sha256"] == environment.LOCK_SHA
     assert len(result["installed_wheel_payloads"]) == 3
     assert result["restore_decoder"] is None
 

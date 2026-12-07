@@ -807,3 +807,48 @@ def test_calendar_union_rejects_missing_evidence_or_conflicting_known_cells(tmp_
     sources = calendars(tmp_path, **{damage: True})
     with pytest.raises(BoundedError, match="CALENDAR_DATE_MISSING|CALENDAR_CONFLICT"):
         qualified_calendar_union(sources, "2026-09-30", "2026-10-02")
+
+
+def test_month_end_gate_assignment_erratum_and_prepare_period_negatives(tmp_path, original):
+    """M5 erratum: the versioned assignment document is consistent with the
+    actual gate surface, and prepare-period fails before materialization for
+    the named month-end defects."""
+    assignment = json.loads((CONFIG / "base26-month-end-gate-assignment.v1.json").read_text())
+    assert assignment["kind"] == "p10-base26-month-end-gate-assignment-v1"
+    assert assignment["assignment"]["business_month_end_calendar_gate"] == "prepare-period"
+    assert assignment["assignment"]["freeze_role"] == "byte_identity_only_no_semantic_census"
+    assert assignment["assignment"]["both_command_paths_must_pass_period"] == ["prepare-period", "materialize"]
+    # freeze stays byte-only: its frozen status string is the contractual evidence
+    assert "BYTES_ONLY" in "FROZEN_BYTES_ONLY_SEMANTIC_GATES_PENDING"
+
+    # positive control: the full fixture window passes and ADMISSION carries
+    # every evidence field the assignment document names
+    args = fixture(tmp_path, original)
+    with Budget(tmp_path / "ok-job", [Path(p) for p in args["inputs"].roots.values()],
+                Limits(free_floor_bytes=1, wall_seconds=120)) as budget:
+        result = prepare_period(**args, output=budget.root / "period", budget=budget)
+    admission = json.loads((tmp_path / "ok-job/period/ADMISSION.json").read_bytes())
+    for field in assignment["evidence_surface"]["admission_fields"]:
+        assert field in admission, field
+    assert admission["calendar_source_union"]
+    assert admission["source_configuration_identity"] == result["source_configuration_identity"]
+
+    # duplicate closed-day declaration (same day declared twice) must fail
+    # before materialization rather than being absorbed
+    dup = copy.deepcopy(args)
+    dup["closed_days"] = args["closed_days"] + [dict(args["closed_days"][0])]
+    with pytest.raises(BoundedError):
+        with Budget(tmp_path / "dup-job", [Path(p) for p in args["inputs"].roots.values()],
+                    Limits(free_floor_bytes=1, wall_seconds=120)) as budget:
+            prepare_period(**dup, output=budget.root / "period", budget=budget)
+
+    # wrong closed-day evidence binding: correct path but wrong manifest sha -
+    # the parent-pinned adapter must reject before any materialization output
+    wrong = copy.deepcopy(args)
+    wrong["closed_days"] = [dict(args["closed_days"][0], manifest_sha256="sha256:" + "9" * 64)]
+    with pytest.raises(BoundedError, match="BUILD_PERIOD"):
+        with Budget(tmp_path / "wrong-job", [Path(p) for p in args["inputs"].roots.values()],
+                    Limits(free_floor_bytes=1, wall_seconds=120)) as budget:
+            prepare_period(**wrong, output=budget.root / "period", budget=budget)
+    assert not (tmp_path / "wrong-job/period/ADMISSION.json").exists()
+

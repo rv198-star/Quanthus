@@ -1,0 +1,7 @@
+# The dedicated build-image context contains only versioned runtime locks.
+**
+!ops/data/base-build-runtime.lock
+!ops/data/base-build-runtime.arm64.lock
+!ops/data/base-build-environment.v1.json
+!ops/data/base-build-environment.arm64.v1.json
+!ops/data/base-build-image/Dockerfile

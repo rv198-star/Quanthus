@@ -1,0 +1,32 @@
+{
+  "kind": "p10-base26-month-end-gate-assignment-v1",
+  "version": 1,
+  "erratum_of": {
+    "document": "615-phase-a-v3.1/CONTRACT-CANDIDATE.json",
+    "document_sha256": "2512e2cdb62b140b4155eba48141ecb5fe0083c1df1b6370bd5d88f46de15be2",
+    "superseded_clause": "freeze stage includes month-end census re-verification of all November days",
+    "reason": "freeze/cold_verify is byte-only input identity by design and closed_days is job configuration, not part of the input closure; implementing the business census inside freeze would duplicate prepare-period's delivery-body inspection, violating the no-redundant-prerequisite rule"
+  },
+  "assignment": {
+    "business_month_end_calendar_gate": "prepare-period",
+    "gate_receipt": "period/ADMISSION.json",
+    "shared_once_per_job": true,
+    "applies_to_lanes": ["1d", "5m"],
+    "freeze_role": "byte_identity_only_no_semantic_census",
+    "both_command_paths_must_pass_period": ["prepare-period", "materialize"]
+  },
+  "gate_requirements": [
+    "every calendar day in (predecessor_through, through_date] has exactly one authoritative delivery: trading days from the observed-calendar union of selected Daily deliveries, closed days from the versioned closed_days job configuration",
+    "a missing trading-day delivery fails input selection/freeze before materialization",
+    "a duplicate closed-day declaration for a day already covered fails before materialization",
+    "a closed-day evidence binding pointing at wrong release bytes or wrong day fails before materialization",
+    "cutoff closed day evidence is required exactly when the final calendar day is closed",
+    "tail-day additions invalidate dependent stages through the existing StageRunner binding; adjacent short-window tests keep their own versioned configuration"
+  ],
+  "evidence_surface": {
+    "admission_fields": ["binding", "calendar_sha256", "calendar_source_union", "daily", "delta_identity", "source_configuration_identity"],
+    "diagnostic_projection": "census_projection (diagnostic-only, never a second gate)"
+  },
+  "recorded_note": "erratum written per Owner direction OWNER-CONTRACT-DIRECTIONS.json sha256 3137f44425f8765e8140f61e40d5ae0621eaefd4f65858765ebe20cb5fbe320a; original phase-A document preserved byte-identical"
+}
+

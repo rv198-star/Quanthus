@@ -48,6 +48,7 @@ JOB_KEYS = {
     "limits",
 }
 JOB_REAUDIT_KEYS = JOB_KEYS | {"materialization_revision"}
+JOB_FREQUENCY_KEY = "frequency_scope"
 AUDIT_JOB = "p10-standard-base-pair-audit-job-v1"
 AUDIT_KEYS = {
     "contract",
@@ -194,7 +195,8 @@ def run_audit(*, job: dict[str, Any], contract: dict[str, Any]) -> dict[str, Any
 
 def validate_job(job: dict[str, Any]) -> None:
     if (
-        set(job) not in (JOB_KEYS, JOB_REAUDIT_KEYS)
+        set(job) not in (JOB_KEYS, JOB_REAUDIT_KEYS, JOB_KEYS | {JOB_FREQUENCY_KEY},
+                         JOB_REAUDIT_KEYS | {JOB_FREQUENCY_KEY})
         or job["contract"] != JOB
         or not re.fullmatch(r"[0-9a-f]{40}", str(job["builder_revision"]))
         or (
@@ -203,6 +205,39 @@ def validate_job(job: dict[str, Any]) -> None:
         )
     ):
         raise BoundedError("BUILD_JOB_SCHEMA_OR_REVISION_INVALID")
+    if JOB_FREQUENCY_KEY in job:
+        from .base26_frequency import FREQUENCY_VALUES, validate_frequency_view
+
+        scope = job[JOB_FREQUENCY_KEY]
+        if not isinstance(scope, dict):
+            raise BoundedError("BUILD_JOB_FREQUENCY_SCOPE_SCHEMA")
+        keys = set(scope)
+        if keys == {"frequency", "view"}:
+            if scope.get("frequency") not in FREQUENCY_VALUES:
+                raise BoundedError("BUILD_JOB_FREQUENCY_SCOPE_SCHEMA")
+            # The view is validated structurally here; equality with the actual
+            # frozen-input identity is enforced after verification, before any
+            # stage is constructed or executed.
+            validate_frequency_view(scope["view"], scope["frequency"])
+        elif keys == {"frequencies", "views", "ods_classification"}:
+            frequencies = scope["frequencies"]
+            views = scope["views"]
+            if (
+                not isinstance(frequencies, list)
+                or len(frequencies) < 1
+                or sorted(set(frequencies)) != sorted(frequencies)
+                or any(f not in FREQUENCY_VALUES for f in frequencies)
+                or not isinstance(views, dict)
+                or set(views) != set(frequencies)
+            ):
+                raise BoundedError("BUILD_JOB_FREQUENCY_SCOPE_SCHEMA")
+            for f in frequencies:
+                validate_frequency_view(views[f], f)
+            from .base26_frequency import validate_ods_classification
+
+            validate_ods_classification(scope["ods_classification"])
+        else:
+            raise BoundedError("BUILD_JOB_FREQUENCY_SCOPE_SCHEMA")
     for key in (
         "selection",
         "frozen",
@@ -269,6 +304,173 @@ def _preflight_paths(roots: dict[str, str], work_root: Path, limits: Limits, day
         raise BoundedError("BUILD_WORK_SPACE_RESERVE_INSUFFICIENT")
     if fs.f_favail < 4000 + days * 500:
         raise BoundedError("BUILD_WORK_INODE_RESERVE_INSUFFICIENT")
+
+
+def materialize_stage_selection(
+    *,
+    inputs: VerifiedInputs,
+    binding: dict[str, Any],
+    contract: dict[str, Any],
+    selection: dict[str, Any],
+    config_root: Path,
+    limits: Limits,
+    job_root: Path,
+    frequency_scope: dict[str, Any] | None = None,
+) -> list[Stage]:
+    """The exact stage list the materialize action runs, in one testable seam.
+
+    Default entry behavior is byte-for-byte the existing construction: the
+    shared dual-frequency DWD stage.  When the versioned job declares
+    frequency_scope, the DWD stage - and only that stage - is replaced by the
+    lane-pure stage at the same DAG position; period/windows/ODS remain single
+    shared TMP materializations.  The lane view must re-prove both the
+    canonical selection bytes and the verified frozen-input identity of THIS
+    job before any stage exists.
+    """
+    standard = materialization_stages(
+        inputs=inputs,
+        binding=binding,
+        contract=contract,
+        config_root=config_root,
+        limits=limits,
+        job_root=job_root,
+    )
+    if frequency_scope is None:
+        return standard
+    from .base26_frequency import lane_dwd_stage_builder, validate_frequency_view
+
+    if (
+        not isinstance(frequency_scope, dict)
+        or set(frequency_scope) not in ({"frequency", "view"}, {"frequencies", "views", "ods_classification"})
+    ):
+        raise BoundedError("BUILD_JOB_FREQUENCY_SCOPE_SCHEMA")
+    if set(frequency_scope) == {"frequency", "view"}:
+        view = frequency_scope["view"]
+        validate_frequency_view(view, frequency_scope["frequency"])
+        if (
+            view.get("verified_input_identity") != inputs.verified_identity
+            or view.get("selection_identity") != identity(selection)
+        ):
+            raise BoundedError("BUILD_JOB_FREQUENCY_VIEW_INPUT_MISMATCH")
+        lane = lane_dwd_stage_builder(
+            frequency=frequency_scope["frequency"],
+            view=view,
+            inputs=inputs,
+            binding=binding,
+            contract=contract,
+            config_root=config_root,
+            limits=limits,
+        )
+        replaced = [lane if stage.name == "dwd" else stage for stage in standard]
+        if [stage.name for stage in replaced] != [stage.name for stage in standard]:
+            raise BoundedError("BUILD_JOB_LANE_STAGE_SUBSTITUTION_FAILED")
+        if sum(1 for stage in replaced if stage.name == "dwd") != 1:
+            raise BoundedError("BUILD_JOB_LANE_STAGE_SUBSTITUTION_FAILED")
+        return replaced
+    # dual/multi-frequency form: one lane DWD stage per declared frequency,
+    # all sharing the same period/windows/ODS prerequisites.
+    from .base26_frequency import validate_ods_classification
+
+    validate_ods_classification(frequency_scope["ods_classification"])
+    frequencies = frequency_scope["frequencies"]
+    views = frequency_scope["views"]
+    lanes = []
+    for f in frequencies:
+        view = views[f]
+        validate_frequency_view(view, f)
+        if (
+            view.get("verified_input_identity") != inputs.verified_identity
+            or view.get("selection_identity") != identity(selection)
+        ):
+            raise BoundedError("BUILD_JOB_FREQUENCY_VIEW_INPUT_MISMATCH")
+        lane = lane_dwd_stage_builder(
+            frequency=f,
+            view=view,
+            inputs=inputs,
+            binding=binding,
+            contract=contract,
+            config_root=config_root,
+            limits=limits,
+        )
+        if len(frequencies) > 1:
+            lane = Stage(
+                "dwd-" + f,
+                lane.dependencies,
+                lane.run,
+                lane.verify,
+                configuration=lane.configuration,
+            )
+        lanes.append(lane)
+    # Lane ODS product stages: input-closure-only members projection with
+    # recovery manifest.  They share the frozen inputs once (no extra physical
+    # pass) and depend on nothing else in the DAG; their classification is
+    # part of the stage configuration, so a reclassified member or changed
+    # closure byte invalidates exactly these stages through the existing
+    # StageRunner path.
+    from .base26_frequency import (
+        materialize_lane_ods,
+        ods_classification_identity,
+        verify_ods_recovery,
+    )
+
+    ods_stages = []
+    for f in frequencies:
+        classification = frequency_scope["ods_classification"]
+        classification_id = ods_classification_identity(classification)
+
+        def lane_ods_build(output, dependencies, *, _f=f, _classification=classification):
+            with Budget(output, sources_from(inputs), limits) as budget:
+                record = materialize_lane_ods(
+                    inputs=inputs,
+                    classification=_classification,
+                    frequency=_f,
+                    output=output / "ODS",
+                    budget=budget,
+                )
+            return {
+                "materialization_sha256": file_sha(output / "ODS/MATERIALIZATION.json"),
+                "recovery_manifest_sha256": record["recovery_manifest_sha256"],
+                "physical_members": record["counts"]["physical"],
+                "formal_READY": False,
+                "lane_frequency": _f,
+                "resources": dict(budget.peak),
+            }
+
+        def lane_ods_verify(output, result, *, _f=f):
+            import json as _json
+
+            root = member(output, "ODS")
+            if (root / "READY").exists() or (root / "manifest.json").exists():
+                raise BoundedError("BUILD_PAIR_UNSEALED_STAGE_CHANGED")
+            record = _json.loads((root / "MATERIALIZATION.json").read_bytes())
+            if file_sha(root / "MATERIALIZATION.json") != result["materialization_sha256"]:
+                raise BoundedError("BUILD_PAIR_UNSEALED_STAGE_CHANGED")
+            manifest = _json.loads((root / "RECOVERY-MANIFEST.json").read_bytes())
+            verified = verify_ods_recovery(root, manifest)
+            if (
+                verified["physical_members_verified"] != result["physical_members"]
+                or not verified["restore_without_opposite_tree"]
+            ):
+                raise BoundedError("BASE26_LANE_ODS_RECOVERY_VERIFICATION_CHANGED")
+
+        ods_stages.append(Stage(
+            "ods-" + f if len(frequencies) > 1 else "ods-lane",
+            (),
+            lane_ods_build,
+            lane_ods_verify,
+            configuration={
+                "frequency_scope": {"frequency": f, "verified_input_identity": inputs.verified_identity},
+                "ods_classification_identity": classification_id,
+            },
+        ))
+    shared = [stage for stage in standard if stage.name != "dwd"]
+    if len(frequencies) == 1:
+        return [*shared, lanes[0], *ods_stages]
+    return [*shared, *lanes, *ods_stages]
+
+
+def sources_from(inputs: VerifiedInputs) -> list[Path]:
+    return [Path(p) for p in inputs.roots.values()]
 
 
 def run(
@@ -389,13 +591,15 @@ def run(
     stages = [Stage("period", (), build, verify, configuration=stage_configuration)]
     if action == "materialize":
         stages.extend(
-            materialization_stages(
+            materialize_stage_selection(
                 inputs=inputs,
                 binding=binding,
                 contract=contract,
+                selection=selection,
                 config_root=config,
                 limits=limits,
                 job_root=Path(job["work_root"]),
+                frequency_scope=job.get(JOB_FREQUENCY_KEY),
             )
         )
     runner = StageRunner(

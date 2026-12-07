@@ -220,7 +220,7 @@ def test_dynamic_lead_comes_from_high_ordinal_promotion_pool(tmp_path):
     lead = package["global_projection"]["dynamic_lead_card"]
     assert lead is not None
     assert "美联储" in lead["title"]
-    assert lead["promotion_source"] in ("high_impact_pool", "high_impact_pool_shared")
+    assert lead["promotion_source"] in ("high_impact_pool", "repair_promoted_dynamic")
 
 
 def test_route_promotion_repair_is_bound_to_sealed_forecasts(tmp_path):
@@ -284,9 +284,11 @@ def test_fixed_perspective_uses_ordinal2_promotion_candidate(tmp_path):
     package = operator_mail.build(sealed, tmp_path / "mail")
     cards = {card["perspective"]: card for card in package["global_projection"]["fixed_global_cards"]}
     external_titles = [event["title"] for event in cards["external_cross_asset"]["events"]]
-    assert any("美联储" in title for title in external_titles)
+    fixed_titles = [event["title"] for card in cards.values() for event in card["events"]]
     lead = package["global_projection"]["dynamic_lead_card"]
     assert lead is not None
+    assert "美联储" in lead["title"]
+    assert all("美联储" not in title for title in fixed_titles)
 
 
 def test_configured_empty_watchlist_collapses_to_no_material_change(tmp_path):

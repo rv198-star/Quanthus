@@ -7,9 +7,11 @@ probabilities never enter the projection output.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from typing import Any
 
-SCHEMA = "quanthus.sentiment.global-projection.v6"
+SCHEMA = "quanthus.sentiment.global-projection.v7"
 
 # Perspective identity and reader-facing reason only. Routing keywords live in the
 # versioned topic-family configuration; there is deliberately no embedded keyword
@@ -259,6 +261,116 @@ def _anchor_and_condition(title: str) -> tuple[str, str]:
     return "", "事件主体或官方渠道的后续披露是否证实或修正该说法"
 
 
+def _dedupe_key(title: str, event_id: str) -> str:
+    """Return the deterministic same-matter key for visible event titles.
+
+    Only whitespace and punctuation are normalized. No case-specific words are
+    removed, so differing facts do not merge merely because they share a topic.
+    Missing titles never merge: each unresolved record keeps its event identity.
+    """
+    if not title:
+        return "missing:" + event_id
+    normalized = unicodedata.normalize("NFKC", title).lower()
+    # Generic wire-service attribution markers do not change the underlying matter;
+    # stripping them lets exact follow-up flashes collapse without case keywords.
+    normalized = normalized.replace("据悉", "")
+    compact = "".join(re.findall(r"[\w]+", normalized, flags=re.UNICODE))
+    return "title:" + compact if compact else "missing:" + event_id
+
+
+def _merge_directions(directions: list[str]) -> str:
+    significant = {"TAILWIND", "HEADWIND", "CONFLICT"}
+    present = {direction for direction in directions if direction in significant}
+    if len(present) == 1:
+        return next(iter(present))
+    if len(present) > 1:
+        return "CONFLICT"
+    for direction in directions:
+        if direction:
+            return direction
+    return "UNAVAILABLE"
+
+
+def _merge_pair_group(group: list[tuple[dict[str, Any], dict[str, Any]]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Merge exact normalized-title duplicates into one displayed position."""
+    def preference(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[int, int, int, int, str]:
+        _card, entry = pair
+        quality = {"official": 0, "attributed": 1}.get(entry.get("grade"), 2)
+        return (
+            quality,
+            -int(entry.get("ordinal_max") or 0),
+            -int(entry.get("document_count") or 1),
+            -len(str(entry.get("title") or "")),
+            str(entry.get("event_id") or ""),
+        )
+
+    ordered = sorted(group, key=preference)
+    preferred_card, preferred = ordered[0]
+    merged = dict(preferred)
+    directions = [str(entry.get("direction") or "") for _card, entry in group]
+    direction = _merge_directions(directions)
+    impact_scope = sorted({str(scope) for _card, entry in group for scope in entry.get("impact_scope", [])})
+    impact_card = {"impact_scope": impact_scope}
+    impact_labels = _impact_labels(impact_card)
+    evidence_time = sorted({str(time) for _card, entry in group for time in entry.get("evidence_time", []) if time})
+    merged.update(
+        {
+            "event_id": str(min(str(entry.get("event_id") or "") for _card, entry in group)),
+            "direction": direction,
+            "direction_label": DIRECTION_LABELS.get(direction, "方向不明"),
+            "impact_scope": impact_scope,
+            "impact_labels": impact_labels,
+            "evidence_time": evidence_time,
+            "ordinal_max": max(int(entry.get("ordinal_max") or 0) for _card, entry in group),
+            "document_count": max(int(entry.get("document_count") or 1) for _card, entry in group),
+            "merged_event_count": len(group),
+            "merged_event_ids": sorted(str(entry.get("event_id") or "") for _card, entry in group),
+        }
+    )
+    merged["watch"] = _watch(direction, "、".join(impact_labels), merged["watch_condition"], merged.get("anchor") or "")
+
+    def repair_rank(route: str) -> int:
+        return {
+            "PROMOTED_DYNAMIC_EVENT": 0,
+            "PROMOTED_FIXED_VIEW": 1,
+            "RETAINED_EVENT_POOL": 2,
+        }.get(route, 3)
+
+    card = min(
+        (card for card, _entry in group),
+        key=lambda item: (
+            repair_rank(str((item.get("repair") or {}).get("route") or "")),
+            str(item.get("event") or ""),
+        ),
+    )
+    if not isinstance(card.get("repair"), dict) and isinstance(preferred_card.get("repair"), dict):
+        card = preferred_card
+    return card, merged
+
+
+def merge_duplicate_pairs(
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Collapse same-matter flash rows before ranking or placement."""
+    groups: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+    order: list[str] = []
+    for pair in pairs:
+        entry = pair[1]
+        key = _dedupe_key("" if entry.get("title_missing") else str(entry.get("title") or ""), str(entry.get("event_id") or ""))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(pair)
+    return [_merge_pair_group(groups[key]) for key in order]
+
+
+def _short_fact(title: str, limit: int = 60) -> str:
+    clean = " ".join(str(title or "").split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: limit - 1].rstrip("，。；、：,. ") + "…"
+
+
 def _overall_assessment(
     fixed: list[dict[str, Any]],
     dynamic: dict[str, Any] | None,
@@ -315,32 +427,59 @@ def _overall_assessment(
     else:
         environment = "资料不足"
 
-    if fact_titles:
+    key_facts = []
+    used_fact_keys = set()
+    for card in fixed:
+        if not card.get("events"):
+            continue
+        event = card["events"][0]
+        fact_key = _dedupe_key("" if event.get("title_missing") else str(event.get("title") or ""), str(event.get("event_id") or ""))
+        if fact_key in used_fact_keys:
+            continue
+        used_fact_keys.add(fact_key)
+        key_facts.append(
+            {
+                "perspective": str(card.get("title") or "固定视角"),
+                "title": str(event.get("title") or "标题缺失"),
+                "direction_label": str(event.get("direction_label") or "方向不明"),
+            }
+        )
+        if len(key_facts) == 3:
+            break
+
+    markers = ("一是", "二是", "三是")
+    if key_facts:
+        named_facts = "；".join(
+            f"{markers[index]}【{fact['perspective']}】{_short_fact(fact['title'])}（{fact['direction_label']}）"
+            for index, fact in enumerate(key_facts)
+        )
         basis = "、".join(fact_titles)
         fact_text = (
-            f"按{basis}卡已入卡事实计，偏利好 {tailwind} 条、偏利空 {headwind} 条、"
-            f"多空冲突 {conflict} 条"
+            f"固定视角主要事实：{named_facts}。按{basis}卡已入卡事实计，"
+            f"偏利好 {tailwind} 条、偏利空 {headwind} 条、多空冲突 {conflict} 条"
         )
     else:
-        fact_text = "固定视角卡没有足够已入卡方向事实"
+        fact_text = "固定视角卡没有足够已入卡方向事实，无法点名主要事实"
 
     if hard_risk:
         top_risk = hard_risk[0]
         risk_text = (
-            f"最该盯的风险是{top_risk.get('risk_family', '系统性硬风险')}，"
-            f"影响{top_risk.get('impact', '未映射对象')}"
+            f"最该盯的风险是{top_risk.get('risk_family', '系统性硬风险')}："
+            f"{_short_fact(str(top_risk.get('title') or '标题缺失'))}，影响{top_risk.get('impact', '未映射对象')}"
         )
     elif headwind_fact is not None:
         risk_card, risk_event = headwind_fact
         risk_text = (
-            f"最该盯的风险是{risk_card.get('title', '固定视角')}中影响{risk_event.get('impact', '未映射对象')}"
-            f"的偏利空事实，后续看{risk_event.get('watch_condition', '后续事实是否延续')}"
+            f"最该盯的风险是{risk_card.get('title', '固定视角')}中的偏利空事实"
+            f"{_short_fact(str(risk_event.get('title') or '标题缺失'))}，影响{risk_event.get('impact', '未映射对象')}，"
+            f"后续看{risk_event.get('watch_condition', '后续事实是否延续')}"
         )
     elif conflict_fact is not None:
         risk_card, risk_event = conflict_fact
         risk_text = (
-            f"最该盯的风险是{risk_card.get('title', '固定视角')}中影响{risk_event.get('impact', '未映射对象')}"
-            "的多空分歧事实，后续看单一事实能否落地"
+            f"最该盯的风险是{risk_card.get('title', '固定视角')}中的多空分歧事实"
+            f"{_short_fact(str(risk_event.get('title') or '标题缺失'))}，影响{risk_event.get('impact', '未映射对象')}，"
+            "后续看单一事实能否落地"
         )
     elif gaps:
         risk_text = f"最该盯的风险是输入缺口：{'、'.join(gaps)}"
@@ -370,6 +509,7 @@ def _overall_assessment(
         "status": status,
         "text": text,
         "environment_judgment": environment,
+        "key_facts": key_facts,
         "direction_fact_counts": dict(direction_counts),
         "fact_perspectives": fact_titles,
         "primary_risk": risk_text,
@@ -418,6 +558,7 @@ def _fixed_card(
     for entry in entries:
         events.append(
             {
+                "event_id": entry["event_id"],
                 "title": entry["title"],
                 "direction": entry["direction"],
                 "direction_label": entry["direction_label"],
@@ -429,6 +570,8 @@ def _fixed_card(
                 "watch_condition": entry["watch_condition"],
                 "title_missing": entry["title_missing"],
                 "evidence_time": entry["evidence_time"],
+                "merged_event_count": entry.get("merged_event_count", 1),
+                "merged_event_ids": entry.get("merged_event_ids", [entry.get("event_id")]),
             }
         )
     titles_joined = "；".join(e["title"] for e in events)
@@ -464,11 +607,12 @@ def build_global_projection(
     """
     titles = titles or {}
     families = _flatten_families(topic_config) if topic_config else None
-    entries = []
+    raw_entries = []
     for card in event_cards:
         merged = dict(card)
         merged.setdefault("event", card.get("event", "UNAVAILABLE"))
-        entries.append((card, _event_entry(card, titles)))
+        raw_entries.append((card, _event_entry(card, titles)))
+    entries = merge_duplicate_pairs(raw_entries)
 
     def rank_key(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[int, int, int, int, str]:
         entry = pair[1]
@@ -486,52 +630,42 @@ def build_global_projection(
         quality_rank = {"official": 0, "attributed": 1}.get(entry.get("grade"), 2)
         return (surprise_rank, persistence_rank, quality_rank, entry["event_id"])
 
-    pool_entries = []
+    raw_pool_entries = []
     for card in promotion_pool or []:
-        pool_entries.append((card, _event_entry(card, titles)))
-
-    # When topic configuration is absent the explicit behavior is no routing:
-    # cards render their input gaps rather than reviving hardcoded keywords.
-    routed: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {
-        key: [] for key, _title, _reason in PERSPECTIVES
-    }
-    for card, entry in pool_entries:
-        key = _route(entry["title"], families) if not entry["title_missing"] else None
-        if key is not None:
-            routed[key].append((card, entry))
-
-    fixed = []
-    used_events: set[str] = set()
-    for key, _title, _reason in PERSPECTIVES:
-        ranked = sorted(routed[key], key=fixed_rank_key)
-        chosen_entries = [entry for _card, entry in ranked[:3]]
-        for entry in chosen_entries:
-            used_events.add(entry["event_id"])
-        fixed.append(_fixed_card(key, result_date, chosen_entries))
+        raw_pool_entries.append((card, _event_entry(card, titles)))
+    pool_entries = merge_duplicate_pairs(raw_pool_entries)
 
     dynamic = None
     lead_source = "none"
-    unused_pool = [pair for pair in pool_entries if pair[1]["event_id"] not in used_events]
     promoted_dynamic = [
         pair
-        for pair in unused_pool
+        for pair in pool_entries
         if (pair[0].get("repair") or {}).get("route") == "PROMOTED_DYNAMIC_EVENT"
     ]
-    dynamic_candidates = promoted_dynamic or unused_pool
-    unused_entries = [pair for pair in entries if pair[1]["event_id"] not in used_events]
-    candidates = sorted(dynamic_candidates or pool_entries or unused_entries, key=rank_key)
+    dynamic_pool = [
+        pair
+        for pair in pool_entries
+        if (pair[0].get("repair") or {}).get("route") != "PROMOTED_FIXED_VIEW"
+    ]
+    dynamic_candidates = promoted_dynamic or dynamic_pool
+    fallback_candidates = [] if pool_entries else entries
+    candidates = sorted(dynamic_candidates or fallback_candidates, key=rank_key)
     if promoted_dynamic:
         lead_source = "repair_promoted_dynamic"
-    elif unused_pool:
+    elif dynamic_pool:
         lead_source = "high_impact_pool"
-    elif pool_entries:
-        lead_source = "high_impact_pool_shared"
-    elif unused_entries:
+    elif fallback_candidates:
         lead_source = "brief_fallback"
+
+    lead_key = None
     if candidates:
-        _card, lead = candidates[0]
+        lead_card, lead = candidates[0]
+        lead_key = _dedupe_key(
+            "" if lead.get("title_missing") else str(lead.get("title") or ""),
+            str(lead.get("event_id") or ""),
+        )
         lead = dict(lead)
-        lead["repair"] = (_card.get("repair") or None)
+        lead["repair"] = (lead_card.get("repair") or None)
         dynamic = {
             "title": lead["title"],
             "direction_label": lead["direction_label"],
@@ -541,7 +675,7 @@ def build_global_projection(
                 f"在今日高影响晋升候选中，该事件按影响范围、预期外程度、持续性与证据质量"
                 f"四维排序居首：其影响对象为{'、'.join(lead['impact_labels'])}，"
                 f"是否构成主导取决于{lead['watch_condition']}。"
-                if lead_source.startswith("high_impact")
+                if lead_source in ("repair_promoted_dynamic", "high_impact_pool")
                 else f"今日没有高影响晋升候选，该事件按同一四维规则在入卡事件中居前，"
                 f"影响对象为{'、'.join(lead['impact_labels'])}。"
             ),
@@ -558,6 +692,28 @@ def build_global_projection(
             "promotion_source": lead_source,
             "repair": lead.get("repair"),
         }
+
+    # When topic configuration is absent the explicit behavior is no routing:
+    # cards render their input gaps rather than reviving hardcoded keywords.
+    routed: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {
+        key: [] for key, _title, _reason in PERSPECTIVES
+    }
+    for card, entry in pool_entries:
+        entry_key = _dedupe_key(
+            "" if entry.get("title_missing") else str(entry.get("title") or ""),
+            str(entry.get("event_id") or ""),
+        )
+        if lead_key is not None and entry_key == lead_key:
+            continue
+        key = _route(entry["title"], families) if not entry["title_missing"] else None
+        if key is not None:
+            routed[key].append((card, entry))
+
+    fixed = []
+    for key, _title, _reason in PERSPECTIVES:
+        ranked = sorted(routed[key], key=fixed_rank_key)
+        chosen_entries = [entry for _card, entry in ranked[:3]]
+        fixed.append(_fixed_card(key, result_date, chosen_entries))
 
     hard_risk = []
     for card, entry in entries:

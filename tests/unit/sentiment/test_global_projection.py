@@ -93,10 +93,34 @@ def test_overall_assessment_judges_environment_from_fixed_facts_not_dynamic_titl
     assert result["dynamic_lead_card"]["title"] not in assessment["text"]
 
 
+def test_overall_assessment_names_key_facts_from_distinct_fixed_perspectives():
+    cards_input = [
+        _card("quantum-event", "HEADWIND", "515880"),
+        _card("fed-event", "TAILWIND", "000300.SH", score="0.9"),
+        _card("policy-event", "TAILWIND", "000300.SH"),
+        _card("gold-event", "HEADWIND", "518880"),
+    ]
+    result = build_global_projection(
+        cards_input,
+        result_date="2026-12-04",
+        titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
+    )
+    assessment = result["overall_assessment"]
+    assert len(assessment["key_facts"]) >= 2
+    assert len({fact["perspective"] for fact in assessment["key_facts"]}) == len(assessment["key_facts"])
+    assert "固定视角主要事实：一是【" in assessment["text"]
+    assert "二是【" in assessment["text"]
+    assert "最该盯的风险是" in assessment["text"]
+    assert result["dynamic_lead_card"]["title"] not in assessment["text"]
+
+
 def test_overall_assessment_is_divergent_when_fixed_facts_offset():
     cards_input = [
         _card("quantum-event", "HEADWIND", "515880"),
         _card("policy-event", "TAILWIND", "000300.SH"),
+        _card("index-event", "HEADWIND", "000300.SH"),
     ]
     result = build_global_projection(
         cards_input,
@@ -124,7 +148,10 @@ def test_overall_assessment_marks_input_gaps_without_direction_invention():
 
 
 def test_fixed_events_carry_one_explanation_sentence():
-    cards_input = [_card("quantum-event", "HEADWIND", "515880")]
+    cards_input = [
+        _card("fed-event", "TAILWIND", "000300.SH", score="0.9"),
+        _card("quantum-event", "HEADWIND", "515880"),
+    ]
     result = build_global_projection(
         cards_input,
         result_date="2026-12-04",
@@ -136,6 +163,82 @@ def test_fixed_events_carry_one_explanation_sentence():
     sentence = industry["events"][0]["explanation_sentence"]
     assert sentence.startswith("这条事件属于")
     assert sentence.endswith("证实该事实。")
+
+
+def test_same_matter_flash_updates_merge_to_one_position():
+    first = _card("same-event-a", "HEADWIND", "515880")
+    second = _card("same-event-b", "HEADWIND", "515880")
+    titles = dict(TITLES)
+    titles["same-event-a"] = "日本央行官员据悉认为12月加息的可能性很高"
+    titles["same-event-b"] = "日本央行官员认为12月加息的可能性很高。"
+    dynamic_blocker = _card("fed-event", "TAILWIND", "000300.SH", score="0.9")
+    result = build_global_projection(
+        [],
+        result_date="2026-12-04",
+        titles=titles,
+        promotion_pool=[dynamic_blocker, first, second],
+        topic_config=TOPIC_CONFIG,
+    )
+    all_titles = [
+        event["title"]
+        for card in result["fixed_global_cards"]
+        for event in card["events"]
+    ]
+    same_matter = [title for title in all_titles if "日本央行官员" in title]
+    assert len(same_matter) == 1
+    merged = [
+        event
+        for card in result["fixed_global_cards"]
+        for event in card["events"]
+        if "日本央行官员" in event["title"]
+    ][0]
+    assert merged["merged_event_count"] == 2
+    assert merged["merged_event_ids"] == ["same-event-a", "same-event-b"]
+
+
+def test_same_matter_merge_is_deterministic_across_input_order():
+    first = _card("same-event-a", "HEADWIND", "515880")
+    second = _card("same-event-b", "HEADWIND", "515880")
+    titles = dict(TITLES)
+    titles["same-event-a"] = "日本央行官员据悉认为12月加息的可能性很高"
+    titles["same-event-b"] = "日本央行官员认为12月加息的可能性很高。"
+    dynamic_blocker = _card("fed-event", "TAILWIND", "000300.SH", score="0.9")
+    ordered = build_global_projection(
+        [], result_date="2026-12-04", titles=titles,
+        promotion_pool=[dynamic_blocker, first, second], topic_config=TOPIC_CONFIG,
+    )
+    flipped = build_global_projection(
+        [], result_date="2026-12-04", titles=titles,
+        promotion_pool=[second, dynamic_blocker, first], topic_config=TOPIC_CONFIG,
+    )
+    assert json.dumps(ordered["fixed_global_cards"], ensure_ascii=False, sort_keys=True) == json.dumps(
+        flipped["fixed_global_cards"], ensure_ascii=False, sort_keys=True
+    )
+
+
+def test_dynamic_lead_never_repeats_inside_fixed_cards():
+    cards_input = [
+        _card("fed-event", "TAILWIND", "000300.SH", score="0.9"),
+        _card("quantum-event", "HEADWIND", "515880"),
+    ]
+    result = build_global_projection(
+        cards_input,
+        result_date="2026-12-04",
+        titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
+    )
+    lead = result["dynamic_lead_card"]
+    assert lead is not None
+    fixed_titles = [
+        event["title"]
+        for card in result["fixed_global_cards"]
+        for event in card["events"]
+    ]
+    assert lead["title"] not in fixed_titles
+    assert "high_impact_pool_shared" not in {
+        result["dynamic_lead_card"]["promotion_source"]
+    }
 
 
 def test_keyword_routing_places_events_in_fixed_perspectives():

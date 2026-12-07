@@ -1,4 +1,5 @@
 import json
+import hashlib
 import subprocess
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -183,14 +184,16 @@ def test_retry_reuses_verified_batch_and_preserves_failed_attempt(tmp_path, monk
             return subprocess.CompletedProcess(args, 1)
         path = tmp_path / batch
         requested = json.loads((path / "requests.json").read_bytes())
-        receipt = path / "evidence" / "verified.json"
-        receipt.write_bytes(b"fixture")
-        rows = [
-            {"request": item, "status": "EMPTY", "records": [],
-             "receipt": f"/job/{batch}/evidence/verified.json",
-             "receipt_sha256": daily.sha(receipt)}
-            for item in requested
-        ]
+        rows = []
+        for index, item in enumerate(requested):
+            receipt = path / "evidence" / f"{index:03d}-1" / "receipt.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            write_receipt(receipt, item, "EMPTY")
+            rows.append({
+                "request": item, "status": "EMPTY", "records": [],
+                "receipt": f"/job/{batch}/evidence/{index:03d}-1/receipt.json",
+                "receipt_sha256": daily.sha(receipt),
+            })
         stdout.write(json.dumps({"schema": "baostock-batch-output.v1", "results": rows}).encode())
         return subprocess.CompletedProcess(args, 0)
 
@@ -278,13 +281,44 @@ def test_failure_mail_reuses_delivery_receipt(tmp_path, monkeypatch, job_clock):
     assert len(calls) == 1 and "21:00" in calls[0]["text"]
 
 
+def receipt_canonical(request: dict) -> dict:
+    day_fields = [
+        "date", "code", "open", "high", "low", "close", "volume", "amount", "turn",
+        "pctChg", "tradestatus", "isST", "peTTM", "pbMRQ", "psTTM", "pcfNcfTTM",
+    ]
+    minute_fields = ["date", "time", "code", "open", "high", "low", "close", "volume", "amount"]
+    canonical = {
+        "provider": "baostock", "host": "public-api.baostock.com", "port": 10030,
+        "api": "query_history_k_data_plus", "frequency": request["frequency"],
+        "vendor_frequency": "d" if request["frequency"] == "1d" else "5",
+        "adjustflag": "3", "code": request["code"], "date": request["date"],
+        "timezone": "Asia/Shanghai",
+        "fields": day_fields if request["frequency"] == "1d" else minute_fields,
+        "first_page": 1, "page_size": 2000,
+    }
+    return canonical
+
+
+def write_receipt(path: Path, request: dict, status: str) -> str:
+    canonical = receipt_canonical(request)
+    identity = hashlib.sha256(
+        json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    ).hexdigest()
+    document = {
+        "schema": "baostock-receipt.v2", "request": canonical,
+        "request_identity_sha256": identity, "status": status,
+    }
+    path.write_text(json.dumps(document, sort_keys=True) + "\n")
+    return daily.sha(path)
+
+
 def batch_fixture(root: Path) -> tuple[Path, list[dict], dict]:
     directory = root / "batch-000"
     evidence = directory / "evidence"
     evidence.mkdir(parents=True)
     receipt = evidence / "receipt.json"
-    receipt.write_bytes(b'{"fixture":true}\n')
     requested = [{"code": "sz.000001", "date": "2026-12-04", "frequency": "1d"}]
+    write_receipt(receipt, requested[0], "SUCCESS")
     payload = {
         "schema": "baostock-batch-output.v1",
         "results": [{
@@ -314,6 +348,54 @@ def test_rejects_missing_duplicated_or_unbound_rows(tmp_path):
         output.write_text(json.dumps(dict(payload, results=invalid)))
         with pytest.raises(ValueError):
             daily.verify_batch(output, requests, tmp_path)
+
+
+def test_rejects_cross_batch_and_attempt_namespaced_receipts(tmp_path):
+    output, requests, payload = batch_fixture(tmp_path)
+    row = payload["results"][0]
+    other = tmp_path / "batch-001" / "evidence" / "000-1" / "receipt.json"
+    other.parent.mkdir(parents=True)
+    write_receipt(other, requests[0], "SUCCESS")
+    output.write_text(json.dumps(dict(payload, results=[dict(
+        row, receipt="/job/batch-001/evidence/000-1/receipt.json",
+        receipt_sha256=daily.sha(other),
+    )])))
+    with pytest.raises(ValueError, match="BATCH_RECEIPT_MISMATCH"):
+        daily.verify_batch(output, requests, tmp_path)
+
+    attempt = tmp_path / "attempts" / "round-02" / "batch-000" / "evidence" / "000-1" / "receipt.json"
+    attempt.parent.mkdir(parents=True)
+    write_receipt(attempt, requests[0], "SUCCESS")
+    output.write_text(json.dumps(dict(payload, results=[dict(
+        row, receipt="/job/attempts/round-02/batch-000/evidence/000-1/receipt.json",
+        receipt_sha256=daily.sha(attempt),
+    )])))
+    assert daily.verify_batch(output, requests, tmp_path)["SUCCESS"] == 1
+
+
+@pytest.mark.parametrize("mutate", ["code", "date", "frequency", "status", "identity"])
+def test_rejects_receipt_content_mismatch(tmp_path, mutate):
+    output, requests, payload = batch_fixture(tmp_path)
+    row = payload["results"][0]
+    receipt = tmp_path / row["receipt"].removeprefix("/job/")
+    document = json.loads(receipt.read_bytes())
+    if mutate == "identity":
+        document["request_identity_sha256"] = "0" * 64
+    elif mutate == "status":
+        document["status"] = "FAILED"
+    else:
+        document["request"][mutate] = {"code": "sh.600000", "date": "2026-12-03",
+                                       "frequency": "5m"}[mutate]
+        document["request_identity_sha256"] = hashlib.sha256(
+            json.dumps(document["request"], sort_keys=True, separators=(",", ":"),
+                       ensure_ascii=True).encode()
+        ).hexdigest()
+    receipt.write_text(json.dumps(document, sort_keys=True) + "\n")
+    output.write_text(json.dumps(dict(payload, results=[
+        dict(row, receipt_sha256=daily.sha(receipt)),
+    ])))
+    with pytest.raises(ValueError, match="BATCH_RECEIPT_MISMATCH"):
+        daily.verify_batch(output, requests, tmp_path)
 
 
 def test_release_paths_pointer_and_incomplete_run_are_separate(tmp_path):

@@ -1,4 +1,5 @@
 import json
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,30 @@ from unittest.mock import patch
 
 from quanthus import cn01_astock_daily as daily
 from quanthus.tdx_presence import TdxEvidence
+
+
+def write_receipt(path: Path, request: dict, status: str) -> str:
+    fields = ["date", "code", "open", "high", "low", "close", "volume", "amount"]
+    if request["frequency"] == "1d":
+        fields += ["turn", "pctChg", "tradestatus", "isST", "peTTM", "pbMRQ", "psTTM", "pcfNcfTTM"]
+    else:
+        fields.insert(1, "time")
+    canonical = {
+        "provider": "baostock", "host": "public-api.baostock.com", "port": 10030,
+        "api": "query_history_k_data_plus", "frequency": request["frequency"],
+        "vendor_frequency": "d" if request["frequency"] == "1d" else "5",
+        "adjustflag": "3", "code": request["code"], "date": request["date"],
+        "timezone": "Asia/Shanghai", "fields": fields, "first_page": 1, "page_size": 2000,
+    }
+    identity = hashlib.sha256(
+        json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    ).hexdigest()
+    document = {
+        "schema": "baostock-receipt.v2", "request": canonical,
+        "request_identity_sha256": identity, "status": status,
+    }
+    path.write_text(json.dumps(document, sort_keys=True) + "\n")
+    return daily.sha(path)
 
 
 class TdxRetryCollectorTests(unittest.TestCase):
@@ -20,11 +45,12 @@ class TdxRetryCollectorTests(unittest.TestCase):
                 evidence_path = Path(args[args.index("--evidence-dir") + 1].replace("/job", str(root)))
                 requests = json.loads(request_path.read_text())
                 evidence_path.mkdir(parents=True, exist_ok=True)
-                receipt = evidence_path / "receipt.json"
-                receipt.write_text('{"ok":true}\n')
                 rows = []
-                for request in requests:
+                for index, request in enumerate(requests):
                     status = "SUCCESS" if request["frequency"] == "5m" or calls else "EMPTY"
+                    receipt = evidence_path / f"{index:03d}-1" / "receipt.json"
+                    receipt.parent.mkdir(parents=True, exist_ok=True)
+                    write_receipt(receipt, request, status)
                     rows.append({
                         "request": request, "status": status,
                         "records": [{"close": "1"}] if status == "SUCCESS" else [],

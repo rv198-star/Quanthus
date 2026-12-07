@@ -61,6 +61,39 @@ class TdxPresenceTests(unittest.TestCase):
         self.assertTrue(tdx_presence.should_retry("sh.600002", "1d", "FAILED", evidence))
         self.assertTrue(tdx_presence.should_retry("sh.600000", "5m", "FAILED", evidence))
 
+    def test_rounds_past_normal_budget_only_cover_tdx_positive_daily_rows(self):
+        evidence = tdx_presence.TdxEvidence(
+            "2026-12-04", "a" * 64, 1,
+            {"sh.600000": "PRESENT_PRICED", "sh.600001": "PRESENT_ZERO",
+             "sh.600002": "ABSENT", "sh.600003": "UNKNOWN"},
+        )
+        budget = {"round_number": 12, "normal_rounds": 11}
+        self.assertTrue(tdx_presence.should_retry(
+            "sh.600000", "1d", "FAILED", evidence, **budget))
+        self.assertTrue(tdx_presence.should_retry(
+            "sh.600000", "1d", "EMPTY", evidence, **budget))
+        self.assertTrue(tdx_presence.should_retry(
+            "sh.600000", "1d", None, evidence, **budget))
+        self.assertFalse(tdx_presence.should_retry(
+            "sh.600000", "5m", "FAILED", evidence, **budget))
+        self.assertFalse(tdx_presence.should_retry(
+            "sh.600000", "5m", "EMPTY", evidence, **budget))
+        self.assertFalse(tdx_presence.should_retry(
+            "sh.600002", "1d", "FAILED", evidence, **budget))
+        self.assertFalse(tdx_presence.should_retry(
+            "sh.600001", "1d", "FAILED", evidence, **budget))
+        self.assertFalse(tdx_presence.should_retry(
+            "sh.600003", "1d", "FAILED", evidence, **budget))
+        self.assertFalse(tdx_presence.should_retry(
+            "sh.600000", "1d", "SUCCESS", evidence, **budget))
+        normal = {"round_number": 11, "normal_rounds": 11}
+        self.assertTrue(tdx_presence.should_retry(
+            "sh.600000", "5m", "FAILED", evidence, **normal))
+        self.assertTrue(tdx_presence.should_retry(
+            "sh.600002", "1d", "FAILED", evidence, **normal))
+        self.assertFalse(tdx_presence.should_retry(
+            "sh.600000", "1d", None, None, round_number=12, normal_rounds=11))
+
 
 if __name__ == "__main__":
     unittest.main()

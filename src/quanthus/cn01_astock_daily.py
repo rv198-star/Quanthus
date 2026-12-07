@@ -123,6 +123,51 @@ def read_codes(roster: Path, expected_sha: str) -> tuple[str, ...]:
     return tuple(sorted(codes))
 
 
+def _receipt_identity_sha256(proof: dict) -> str:
+    # astock binds a receipt to the sha256 of its canonical request document
+    # serialized with sorted keys, compact separators and ASCII escaping.
+    data = json.dumps(proof, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def _bind_receipt(path: Path, row: dict, receipt: Path, root: Path) -> None:
+    """Bind one cited receipt to this batch's evidence namespace and request."""
+
+    batch = path.parent.name
+    if not re.fullmatch(r"batch-[0-9]{3}", batch):
+        raise ValueError("BATCH_RECEIPT_MISMATCH")
+    try:
+        rel = receipt.relative_to(root.resolve())
+    except ValueError:
+        raise ValueError("BATCH_RECEIPT_MISMATCH") from None
+    parts = rel.parts
+    in_batch = len(parts) >= 3 and parts[0] == batch and parts[1] == "evidence"
+    in_attempt = (
+        len(parts) >= 5 and parts[0] == "attempts" and re.fullmatch(r"round-[0-9]+", parts[1])
+        and parts[2] == batch and parts[3] == "evidence"
+    )
+    if not in_batch and not in_attempt:
+        raise ValueError("BATCH_RECEIPT_MISMATCH")
+    if not receipt.is_file() or receipt.stat().st_size > 64 * 1024:
+        raise ValueError("BATCH_RECEIPT_MISMATCH")
+    try:
+        proof = json.loads(receipt.read_bytes())
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise ValueError("BATCH_RECEIPT_MISMATCH") from None
+    want = row["request"]
+    proof_request = proof.get("request") if isinstance(proof, dict) else None
+    if (
+        proof.get("schema") != "baostock-receipt.v2"
+        or not isinstance(proof_request, dict)
+        or proof_request.get("provider") != "baostock"
+        or (proof_request.get("code"), proof_request.get("date"), proof_request.get("frequency"))
+        != (want["code"], want["date"], want["frequency"])
+        or proof.get("status") != row["status"]
+        or proof.get("request_identity_sha256") != _receipt_identity_sha256(proof_request)
+    ):
+        raise ValueError("BATCH_RECEIPT_MISMATCH")
+
+
 def verify_batch(path: Path, requested: list[dict], root: Path, *, allow_failed: bool = False) -> Counter:
     reply = json.loads(path.read_bytes())
     rows = reply.get("results")
@@ -149,6 +194,7 @@ def verify_batch(path: Path, requested: list[dict], root: Path, *, allow_failed:
         if (not receipt.is_relative_to(root.resolve())
                 or sha(receipt) != row["receipt_sha256"]):
             raise ValueError("BATCH_RECEIPT_MISMATCH")
+        _bind_receipt(path, row, receipt, root)
         counts[status] += 1
     if expected:
         raise ValueError("BATCH_MISSING_RESULTS")
@@ -324,10 +370,10 @@ def collect_pending(
             rows = _rows_from_verified(canonical, full_batch, root)
         pending = [
             request for request in full_batch
-            if _request_key(request) not in rows
-            or tdx_presence.should_retry(
+            if tdx_presence.should_retry(
                 request["code"], request["frequency"],
-                rows[_request_key(request)]["status"], evidence,
+                rows[_request_key(request)]["status"] if _request_key(request) in rows else None,
+                evidence, round_number=round_number, normal_rounds=_MAX_ROUNDS,
             )
         ]
         if pending:
@@ -368,10 +414,10 @@ def collect_pending(
         all_counts.update(row["status"] for row in rows.values())
         pending_count += sum(
             1 for request in full_batch
-            if _request_key(request) not in rows
-            or tdx_presence.should_retry(
+            if tdx_presence.should_retry(
                 request["code"], request["frequency"],
-                rows[_request_key(request)]["status"], evidence,
+                rows[_request_key(request)]["status"] if _request_key(request) in rows else None,
+                evidence, round_number=round_number, normal_rounds=_MAX_ROUNDS,
             )
         )
     all_counts["_PENDING"] = pending_count

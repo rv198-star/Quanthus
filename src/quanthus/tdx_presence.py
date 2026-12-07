@@ -60,14 +60,35 @@ def load(path: Path, package: Path, market_date: str, codes: tuple[str, ...]) ->
         return None
 
 
-def should_retry(code: str, frequency: str, status: str, evidence: TdxEvidence | None) -> bool:
-    """Return whether an unresolved BaoStock row should enter another round."""
+def should_retry(
+    code: str, frequency: str, status: str | None, evidence: TdxEvidence | None,
+    *, round_number: int = 1, normal_rounds: int = 11,
+) -> bool:
+    """Return whether an unresolved BaoStock row should enter another round.
+
+    A row absent from the verified results (status None) is unresolved. Rounds
+    beyond the normal budget amplify only TDX-positive daily rows; ABSENT rows
+    and every 5m row keep the ordinary budget.
+    """
 
     if status == "SUCCESS":
         return False
     classification = evidence.entries.get(code) if evidence is not None else None
+    if not in_round_budget(code, frequency, classification, round_number, normal_rounds):
+        return False
+    if status is None:
+        return True
     if frequency == "1d" and classification == "PRESENT_ZERO":
         return False
     if frequency == "1d" and status == "EMPTY" and classification != "PRESENT_PRICED":
         return False
     return status in {"FAILED", "EMPTY"}
+
+
+def in_round_budget(
+    code: str, frequency: str, classification: str | None, round_number: int, normal_rounds: int,
+) -> bool:
+    """Rounds past the normal budget are reserved for TDX-positive daily rows."""
+
+    return (round_number <= normal_rounds
+            or (frequency == "1d" and classification == "PRESENT_PRICED"))

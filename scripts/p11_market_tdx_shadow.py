@@ -100,7 +100,7 @@ def summarize_draft(path: Path) -> dict:
         "sha256": sha(path),
         "bytes": path.stat().st_size,
         "has_news_title": "半导体" in text or "事件编号：matter-1" in text,
-        "has_market_ready": "上涨 1534 家" in text and "TDX 日包" in text,
+        "has_market_ready": "市场温度与宽基表现：READY" in text and "TDX 日包" in text,
         "has_market_unavailable": "资料不足" in text and "TDX 日包" in text,
     }
 

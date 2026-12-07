@@ -231,3 +231,18 @@ def test_watchlist_matches_instrument_codes():
     assert sections["configured"] is True
     assert sections["entries"][0]["matched_titles"]
 
+
+def test_fixed_perspective_ranking_keeps_sector_material_over_unmapped_brief():
+    sector = _card("quantum-event", "HEADWIND", "515880")
+    unmapped = _card("policy-event", "TAILWIND", "NONE")
+    cards_input = [unmapped, sector]
+    result = build_global_projection(
+        [],
+        result_date="2026-12-04",
+        titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
+    )
+    industry = next(card for card in result["fixed_global_cards"] if card["perspective"] == "industry_supply_chain")
+    assert industry["events"][0]["title"] == TITLES["quantum-event"]
+

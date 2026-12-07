@@ -337,6 +337,13 @@ def build_global_projection(
         quality_rank = {"official": 0, "attributed": 1}.get(entry.get("grade"), 2)
         return (scope_rank, surprise_rank, persistence_rank, quality_rank, entry["event_id"])
 
+    def fixed_rank_key(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[int, int, int, str]:
+        entry = pair[1]
+        surprise_rank = -int(entry.get("ordinal_max") or 0)
+        persistence_rank = -int(entry.get("document_count") or 1)
+        quality_rank = {"official": 0, "attributed": 1}.get(entry.get("grade"), 2)
+        return (surprise_rank, persistence_rank, quality_rank, entry["event_id"])
+
     pool_entries = []
     for card in promotion_pool or []:
         pool_entries.append((card, _event_entry(card, titles)))
@@ -354,7 +361,7 @@ def build_global_projection(
     fixed = []
     used_events: set[str] = set()
     for key, _title, _reason in PERSPECTIVES:
-        ranked = sorted(routed[key], key=rank_key)
+        ranked = sorted(routed[key], key=fixed_rank_key)
         chosen_entries = [entry for _card, entry in ranked[:3]]
         for entry in chosen_entries:
             used_events.add(entry["event_id"])

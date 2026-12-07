@@ -3,6 +3,13 @@
   "description": "Input contract for the market-temperature perspective. P11 consumes existing governed data products only; no new providers, no P11 collection. When no current governed input exists, the perspective renders UNAVAILABLE with evidence.",
   "product_candidates": [
     {
+      "product": "astock_cli_0911_cn02",
+      "expected_location": "CN02:/srv/quanthus/code/current/astock/astock-container.sh",
+      "evidence_required": ["deployed immutable image digest", "existing governed output product or pointer", "same-session identity"],
+      "fields_required": ["index_close", "advance_decline_counts", "turnover"],
+      "status": "capability probe only: astock 0.9.11 image sha256:d69c82ec... is deployed and its registry advertises cn.daily_bars for SH+SZ+BJ equities/ETF/index plus key-free quote and post-close whole-market lanes; CN02 /srv/quanthus/data/daily/current remains empty, so there is no governed consumable T-day market product as of 2026-12-07 probe"
+    },
+    {
       "product": "astock_daily_release",
       "expected_location": "CN01:/srv/quanthus/data/daily/current/",
       "evidence_required": ["CURRENT or current-pointer", "release manifest with sha256", "same-session identity"],
@@ -28,7 +35,7 @@
     "rule": "When no candidate passes evidence_required, the market-temperature card renders UNAVAILABLE and cites the probe evidence; historical packages never masquerade as current input.",
     "probe_artifact": "Probe evidence refreshes the candidates below per deployment or audit cycle; the reader-facing draft never carries paths or identifiers, which live only in EMAIL-PACKAGE.json receipts."
   },
-  "conclusion": "当日无可消费的现有市场数据产品输入；历史包不作为实时输入。市场温度视角按合同渲染 UNAVAILABLE 并绑定本证据。",
+  "conclusion": "astock 0.9.11 的已部署能力登记显示可覆盖宽基指数日线及全市场行情的潜在计算原料，但 CN02 当日没有治理后的现有市场数据产品或当前指针；不把能力探测或历史包当作实时输入。市场温度视角按合同渲染 UNAVAILABLE 并绑定本证据。",
   "probed_at": "2026-12-07T02:10:00+08:00",
   "hard_boundaries": [
     "no new provider",

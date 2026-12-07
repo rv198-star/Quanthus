@@ -209,13 +209,51 @@ def test_chinese_draft_is_complete_five_plus_one_layout(tmp_path):
     assert "输入窗口证据强度" in draft
 
 
-def test_dynamic_lead_comes_from_ordinal3_pool(tmp_path):
+def test_dynamic_lead_comes_from_high_ordinal_promotion_pool(tmp_path):
     sealed = _fixture(tmp_path)
     package = operator_mail.build(sealed, tmp_path / "mail")
     lead = package["global_projection"]["dynamic_lead_card"]
     assert lead is not None
     assert "美联储" in lead["title"]
-    assert lead["promotion_source"] in ("high_impact_pool", "high_impact_pool_shared")
+    assert lead["promotion_source"] == "high_impact_pool"
+
+
+def test_fixed_perspective_uses_ordinal2_promotion_candidate(tmp_path):
+    sealed = _fixture(tmp_path)
+    forecasts = json.loads((sealed / "FORECASTS.json").read_text())
+    for version in operator_mail.VERSIONS:
+        for row in forecasts[version]:
+            if row["matter"] == "matter-2":
+                row["ordinal"] = 2
+    data = (json.dumps(forecasts, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    (sealed / "FORECASTS.json").write_bytes(data)
+    receipt = json.loads((sealed / "SEALED.json").read_text())
+    receipt["members"]["FORECASTS.json"] = hashlib.sha256(data).hexdigest()
+    receipt_bytes = (json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    (sealed / "SEALED.json").write_bytes(receipt_bytes)
+    publication = json.loads((sealed / "PUBLICATION.json").read_text())
+    publication["receipt_sha256"] = hashlib.sha256(receipt_bytes).hexdigest()
+    (sealed / "PUBLICATION.json").write_text(json.dumps(publication, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+
+    package = operator_mail.build(sealed, tmp_path / "mail")
+    cards = {card["perspective"]: card for card in package["global_projection"]["fixed_global_cards"]}
+    macro_titles = [event["title"] for event in cards["macro_policy"]["events"]]
+    assert any("美联储" in title for title in macro_titles)
+    lead = package["global_projection"]["dynamic_lead_card"]
+    assert lead is not None
+
+
+def test_configured_empty_watchlist_collapses_to_no_material_change(tmp_path):
+    sealed = _fixture(tmp_path)
+    watchlist = tmp_path / "watchlist.json"
+    watchlist.write_text(json.dumps({"schema": "quanthus.sentiment.watchlist.v1", "holdings": [], "watchlist": []}))
+    package = operator_mail.build(sealed, tmp_path / "mail", watchlist=watchlist)
+    sections = package["global_projection"]["watchlist_sections"]
+    assert sections["configured"] is True
+    assert sections["entries"] == []
+    draft = (tmp_path / "mail/EMAIL-DRAFT.md").read_text()
+    assert "无重大变化" in draft
+    assert "尚未配置" not in draft
 
 
 def test_titles_digest_mismatch_rejected(tmp_path):

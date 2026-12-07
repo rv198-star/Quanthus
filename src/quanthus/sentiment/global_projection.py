@@ -9,59 +9,35 @@ from __future__ import annotations
 
 from typing import Any
 
-SCHEMA = "quanthus.sentiment.global-projection.v4"
+SCHEMA = "quanthus.sentiment.global-projection.v5"
 
-PERSPECTIVES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
+# Perspective identity and reader-facing reason only. Routing keywords live in the
+# versioned topic-family configuration; there is deliberately no embedded keyword
+# fallback, because prior fallbacks accumulated case-derived terms.
+PERSPECTIVES: tuple[tuple[str, str, str], ...] = (
     (
         "macro_policy",
         "宏观与政策",
-        (
-            "央行", "货币政策", "降准", "降息", "利率", "逆回购", "MLF", "LPR",
-            "财政", "国务院", "发改委", "证监会", "交易所", "监管", "政策", "关税",
-            "政治局", "两会", "央行行长", "银保监", "金监", "汇金", "社保", "养老",
-            "房地产政策", "收储", "化债", "特别国债", "赤字",
-        ),
         "国内外宏观政策与监管动向，影响全市场的政策预期。",
     ),
     (
         "market_temperature",
         "市场温度与宽基",
-        (
-            "沪指", "上证", "深成指", "创业板", "科创", "北证", "沪深300", "沪深 300",
-            "A股", "A 股", "两市", "成交额", "涨停", "跌停", "涨跌", "个股", "牛市",
-            "指数", "大盘", "开盘", "收盘", "融资", "两融", "新开户", "ETF 资金",
-            "汇金增持", "回购", "增持",
-        ),
         "A 股整体行情、成交与资金温度。",
     ),
     (
         "industry_supply_chain",
         "行业与产业链",
-        (
-            "半导体", "芯片", "算力", "服务器", "光模块", "AI", "人工智能", "大模型",
-            "MiniMax", "量子", "加密", "密码", "机器人", "新能源", "锂电", "光伏",
-            "储能", "汽车", "医药", "创新药", "疫苗", "白酒", "银行", "券商", "保险",
-            "地产", "稀土", "有色", "铜", "铝", "锂", "煤炭", "钢铁", "化工",
-            "军工", "船舶", "航空", "电力", "电网", "通信", "5G", "6G", "卫星",
-            "半导体设备", "存储", "游戏", "影视", "家电", "农业", "猪",
-        ),
         "具体行业或产业链环节的供需、成本与预期变化。",
     ),
     (
         "external_cross_asset",
         "外部市场与跨资产",
-        (
-            "美股", "道指", "纳指", "标普", "纳斯达克", "美联储", "美元",
-            "美债", "日元", "欧元", "英镑", "人民币", "汇率", "离岸", "在岸", "港元",
-            "港股", "恒生", "黄金", "金价", "白银", "原油", "油价", "布伦特", "WTI",
-            "期货", "大宗", "铜价", "中概股", "比特币", "加密货币", "欧股", "日经",
-            "韩国", "新兴市场", "特斯拉", "英伟达", "苹果", "微软", "谷歌", "亚马逊",
-        ),
         "海外市场、汇率、利率与大宗商品的传导线索。",
     ),
 )
 
-PERSPECTIVE_TITLES = {key: title for key, title, _, _ in PERSPECTIVES}
+PERSPECTIVE_TITLES = {key: title for key, title, _reason in PERSPECTIVES}
 
 TARGET_LABELS = {
     "BROAD_MARKET": "全市场（沪深 300）",
@@ -161,11 +137,6 @@ def _route(title: str, families: dict[str, list[tuple[str, str, list[str]]]] | N
             for _family, _label, keywords in families.get(key, []):
                 if any(keyword.lower() in lowered for keyword in keywords):
                     return key
-        return None
-    for key in order:
-        keywords = next(item[2] for item in PERSPECTIVES if item[0] == key)
-        if any(keyword.lower() in lowered for keyword in keywords):
-            return key
     return None
 
 
@@ -263,50 +234,16 @@ def _why_matters(perspective_key: str, entry: dict[str, Any]) -> str:
 
 
 def _anchor_and_condition(title: str) -> tuple[str, str]:
-    """Extract an event anchor and its observable condition from a Chinese headline.
+    """Return the frozen object-driven explanation inputs.
 
-    The anchor names what the event claims; the condition names what a reader can
-    watch next. Both are deterministic transformations of the title, never
-    case-specific keywords.
+    R3 removes numeric-anchor sentence assembly and typed observation clauses:
+    both produced factual or mismatched reader-facing text in audit. The empty
+    anchor deliberately selects the already audited object-driven generic
+    wording in the explanation helpers. The remaining condition is one generic
+    observable that applies to every attributed or official event and does not
+    depend on case-specific title matching.
     """
-    import re
-
-    clean = title.strip().rstrip("。")
-    first_clause = re.split("[，。；：、]", clean, maxsplit=1)[0] or clean
-    speaker = ""
-    if "：" in clean:
-        speaker = clean.split("：", 1)[0].strip()
-    raw_numbers = re.findall(r"\d+(?:\.\d+)?(?:%|万亿|亿|万|个基点|bp)?", clean)
-    numbers = []
-    for number in raw_numbers:
-        digits = number.rstrip("%万亿个基点bp")
-        if re.fullmatch(r"(19|20)\d{2}", digits):
-            continue
-        if re.fullmatch(r"\d{1,2}", digits) and not re.search(r"[%亿万]|基点|bp", number):
-            continue
-        numbers.append(number)
-    numbers = numbers[:1]
-    anchor = clean[:36]
-    if speaker and len(speaker) <= 24:
-        if numbers:
-            anchor = f"{speaker}提到的{numbers[0]}相关表态"
-        else:
-            anchor = f"{speaker}的表态"
-    elif numbers:
-        anchor = f"{first_clause[:18]}中{numbers[0]}这一量化事实"
-    else:
-        anchor = ""
-    if re.search(r"战争|冲突|触雷|袭击|军演|导弹|开火", clean):
-        return anchor, "局势是否升级及航运与能源价格反应"
-    if re.search(r"央行|美联储|降准|降息|加息|利率|MLF|LPR|国债收益率", clean):
-        return anchor, "后续议息与公开市场操作、关键数据公布"
-    if re.search(r"关税|制裁|出口管制|贸易", clean):
-        return anchor, "正式文件签署、执行细则与受影响方反制"
-    if re.search(r"出口|营收|出货|订单|产量|销量|价格|市场规模", clean):
-        return anchor, "下一周期同类数据是否延续该趋势"
-    if re.search(r"政策|监管|新规|试点|批复|产业政策", clean):
-        return anchor, "配套细则、首批落地名单与执行进度"
-    return anchor, "事件主体的后续披露是否证实或修正该说法"
+    return "", "事件主体或官方渠道的后续披露是否证实或修正该说法"
 
 
 def _fixed_card(
@@ -314,7 +251,7 @@ def _fixed_card(
     result_date: str,
     entries: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    key, title, _, _reason = next(p for p in PERSPECTIVES if p[0] == perspective_key)
+    key, title, _reason = next(p for p in PERSPECTIVES if p[0] == perspective_key)
     if not entries:
         missing = {
             "macro_policy": "合格宏观政策输入",
@@ -371,15 +308,17 @@ def build_global_projection(
     result_date: str,
     titles: dict[str, str] | None = None,
     watchlist: dict[str, list[str]] | None = None,
-    dynamic_pool: list[dict[str, Any]] | None = None,
+    promotion_pool: list[dict[str, Any]] | None = None,
     topic_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return the four fixed perspectives, dynamic lead, hard risk and watchlist.
 
-    The dynamic lead ranks on impact scope, surprise, persistence and evidence
-    quality only - never on direction or evidence recency. Hard risk only
-    lists delisting, suspension, restructuring, major regulatory action,
-    major litigation and default events matched by versioned topic families.
+    Fixed perspectives consume their own promotion candidates from the merged
+    judged pool, not the five-card brief assignment. The dynamic lead ranks on
+    impact scope, surprise, persistence and evidence quality only - never on
+    direction or evidence recency. Hard risk only lists delisting, suspension,
+    restructuring, major regulatory action, major litigation and default events
+    matched by versioned topic families.
     """
     titles = titles or {}
     families = _flatten_families(topic_config) if topic_config else None
@@ -399,20 +338,22 @@ def build_global_projection(
         return (scope_rank, surprise_rank, persistence_rank, quality_rank, entry["event_id"])
 
     pool_entries = []
-    for card in dynamic_pool or []:
+    for card in promotion_pool or []:
         pool_entries.append((card, _event_entry(card, titles)))
 
+    # When topic configuration is absent the explicit behavior is no routing:
+    # cards render their input gaps rather than reviving hardcoded keywords.
     routed: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {
-        key: [] for key, _, _, _ in PERSPECTIVES
+        key: [] for key, _title, _reason in PERSPECTIVES
     }
-    for card, entry in entries:
+    for card, entry in pool_entries:
         key = _route(entry["title"], families) if not entry["title_missing"] else None
         if key is not None:
             routed[key].append((card, entry))
 
     fixed = []
     used_events: set[str] = set()
-    for key, _title, _k, _r in PERSPECTIVES:
+    for key, _title, _reason in PERSPECTIVES:
         ranked = sorted(routed[key], key=rank_key)
         chosen_entries = [entry for _card, entry in ranked[:3]]
         for entry in chosen_entries:
@@ -422,11 +363,9 @@ def build_global_projection(
     dynamic = None
     lead_source = "none"
     unused_pool = [pair for pair in pool_entries if pair[1]["event_id"] not in used_events]
-    candidates = sorted(unused_pool or pool_entries or entries, key=rank_key)
+    candidates = sorted(unused_pool or entries, key=rank_key)
     if unused_pool:
         lead_source = "high_impact_pool"
-    elif pool_entries:
-        lead_source = "high_impact_pool_shared"
     elif entries:
         lead_source = "brief_fallback"
     if candidates:
@@ -500,7 +439,7 @@ def build_global_projection(
         "dynamic_lead_card": dynamic,
         "hard_risk_alerts": hard_risk,
         "watchlist_sections": {
-            "configured": bool(watch_entries),
+            "configured": watchlist is not None,
             "entries": watch_entries,
         },
         "event_card_count": len(event_cards),

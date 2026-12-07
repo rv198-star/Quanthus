@@ -42,6 +42,7 @@ def test_projection_has_four_fixed_perspectives_plus_dynamic_slot():
         [_card("quantum-event", "HEADWIND", "515880")],
         result_date="2026-12-04",
         titles=TITLES,
+        topic_config=TOPIC_CONFIG,
     )
     assert [card["perspective"] for card in result["fixed_global_cards"]] == [
         "macro_policy",
@@ -54,16 +55,19 @@ def test_projection_has_four_fixed_perspectives_plus_dynamic_slot():
 
 
 def test_keyword_routing_places_events_in_fixed_perspectives():
+    cards_input = [
+        _card("quantum-event", "HEADWIND", "515880"),
+        _card("fed-event", "TAILWIND", "000300.SH", score="0.9"),
+        _card("policy-event", "TAILWIND", "000300.SH"),
+        _card("index-event", "HEADWIND", "000300.SH"),
+        _card("gold-event", "HEADWIND", "518880"),
+    ]
     result = build_global_projection(
-        [
-            _card("quantum-event", "HEADWIND", "515880"),
-            _card("fed-event", "TAILWIND", "000300.SH", score="0.9"),
-            _card("policy-event", "TAILWIND", "000300.SH"),
-            _card("index-event", "HEADWIND", "000300.SH"),
-            _card("gold-event", "HEADWIND", "518880"),
-        ],
+        cards_input,
         result_date="2026-12-04",
         titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
     )
     cards = {card["perspective"]: card for card in result["fixed_global_cards"]}
     assert cards["industry_supply_chain"]["status"] == "READY"
@@ -75,7 +79,7 @@ def test_keyword_routing_places_events_in_fixed_perspectives():
 
 
 def test_empty_inputs_render_unavailable_placeholders():
-    result = build_global_projection([], result_date="2026-12-04", titles={})
+    result = build_global_projection([], result_date="2026-12-04", titles={}, topic_config=TOPIC_CONFIG)
     assert all(card["status"] == "UNAVAILABLE" for card in result["fixed_global_cards"])
     assert result["dynamic_lead_card"] is None
     assert result["hard_risk_alerts"] == []
@@ -92,13 +96,16 @@ def test_hard_risk_without_topic_config_is_empty():
 
 
 def test_chinese_output_carries_no_english_enums_or_probabilities():
+    cards_input = [
+        _card("quantum-event", "HEADWIND", "515880", score="0.5"),
+        _card("policy-event", "TAILWIND", "000300.SH", score="0.9"),
+    ]
     result = build_global_projection(
-        [
-            _card("quantum-event", "HEADWIND", "515880", score="0.5"),
-            _card("policy-event", "TAILWIND", "000300.SH", score="0.9"),
-        ],
+        cards_input,
         result_date="2026-12-04",
         titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
     )
     card = result["fixed_global_cards"][2]
     event = card["events"][0]
@@ -116,18 +123,19 @@ def test_dynamic_lead_uses_promotion_rule_not_model_confidence():
         [],
         result_date="2026-12-04",
         titles=TITLES,
-        dynamic_pool=[sector_high_confidence, broad_low_confidence],
+        promotion_pool=[sector_high_confidence, broad_low_confidence],
+        topic_config=TOPIC_CONFIG,
     )
     lead = result["dynamic_lead_card"]
     assert lead["title"] == TITLES["quantum-event"]
-    assert lead["promotion_source"] in ("high_impact_pool", "high_impact_pool_shared")
+    assert lead["promotion_source"] == "high_impact_pool"
 
 
 def test_dynamic_lead_prefers_broad_market_scope_first():
     sector = _card("quantum-event", "HEADWIND", "515880")
     broad = _card("fed-event", "HEADWIND", "000300.SH")
     result = build_global_projection(
-        [], result_date="2026-12-04", titles=TITLES, dynamic_pool=[sector, broad]
+        [], result_date="2026-12-04", titles=TITLES, promotion_pool=[sector, broad], topic_config=TOPIC_CONFIG
     )
     assert result["dynamic_lead_card"]["title"] == TITLES["fed-event"]
 
@@ -139,10 +147,10 @@ def test_dynamic_ranking_never_uses_direction_or_recency():
     neutral = _card("fed-event", "NEUTRAL_OR_UNCLEAR", "000300.SH")
     neutral["evidence_time"] = ["2026-12-01T01:00:00+08:00"]
     first = build_global_projection(
-        [], result_date="2026-12-04", titles=TITLES, dynamic_pool=[headwind, neutral]
+        [], result_date="2026-12-04", titles=TITLES, promotion_pool=[headwind, neutral], topic_config=TOPIC_CONFIG
     )["dynamic_lead_card"]["title"]
     flipped = build_global_projection(
-        [], result_date="2026-12-04", titles=TITLES, dynamic_pool=[neutral, headwind]
+        [], result_date="2026-12-04", titles=TITLES, promotion_pool=[neutral, headwind], topic_config=TOPIC_CONFIG
     )["dynamic_lead_card"]["title"]
     assert first == flipped  # ordering depends on fixed dimensions, not insertion order
 
@@ -171,8 +179,14 @@ def test_hard_risk_accepts_delisting_and_litigation():
 
 def test_no_case_derived_keywords_in_topic_config():
     blob = json.dumps(TOPIC_CONFIG, ensure_ascii=False)
-    for banned in ("后量子", "MiniMax", "量子密码"):
+    for banned in ("MiniMax", "M4"):
         assert banned not in blob
+
+
+def test_source_has_no_embedded_case_fallback_keywords():
+    source = (Path(__file__).parents[3] / "src/quanthus/sentiment/global_projection.py").read_text()
+    for banned in ("MiniMax", '"量子"', '"加密"', '"密码"'):
+        assert banned not in source
 
 
 def test_dynamic_lead_empty_pool_shows_none():
@@ -180,7 +194,8 @@ def test_dynamic_lead_empty_pool_shows_none():
         [_card("quantum-event", "HEADWIND", "515880")],
         result_date="2026-12-04",
         titles=TITLES,
-        dynamic_pool=[],
+        promotion_pool=[],
+        topic_config=TOPIC_CONFIG,
     )
     lead = result["dynamic_lead_card"]
     assert lead is not None
@@ -190,21 +205,27 @@ def test_dynamic_lead_empty_pool_shows_none():
 def test_conflict_direction_when_versions_disagree():
     card = _card("quantum-event", "HEADWIND", "515880")
     card["direction"]["v2.6.15"] = "TAILWIND"
+    cards_input = [card, _card("policy-event", "TAILWIND", "000300.SH", score="0.95")]
     result = build_global_projection(
-        [card, _card("policy-event", "TAILWIND", "000300.SH", score="0.95")],
+        cards_input,
         result_date="2026-12-04",
         titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
     )
     events = result["fixed_global_cards"][2]["events"]
     assert events[0]["direction_label"] == "多空冲突"
 
 
 def test_watchlist_matches_instrument_codes():
+    cards_input = [_card("quantum-event", "HEADWIND", "515880")]
     result = build_global_projection(
-        [_card("quantum-event", "HEADWIND", "515880")],
+        cards_input,
         result_date="2026-12-04",
         titles=TITLES,
         watchlist={"holdings": [], "watchlist": ["515880"]},
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
     )
     sections = result["watchlist_sections"]
     assert sections["configured"] is True

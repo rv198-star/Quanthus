@@ -109,7 +109,7 @@ def _project_card(version: str, card: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _merge(brief: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+def _merge_cards(brief: dict[str, list[dict[str, Any]]], limit: int | None = MAX_CARDS) -> list[dict[str, Any]]:
     grouped: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
     for version in VERSIONS:
         for card in brief.get(version, []):
@@ -141,9 +141,13 @@ def _merge(brief: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
                 "versions": rows,
             }
         )
-        if len(merged) == MAX_CARDS:
+        if limit is not None and len(merged) == limit:
             break
     return merged
+
+
+def _merge(brief: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    return _merge_cards(brief, MAX_CARDS)
 
 
 def load_titles(control: Path) -> dict[str, str]:
@@ -311,6 +315,8 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
     watchlist = projection["watchlist_sections"]
     if not watchlist["configured"]:
         lines.extend(["持仓与观察清单尚未配置正式来源，本板块暂以未配置呈现。", ""])
+    elif not watchlist["entries"]:
+        lines.extend(["持仓与观察清单已配置；当前无新增事件、催化或硬风险，记为无重大变化。", ""])
     else:
         for entry in watchlist["entries"]:
             kind = "持仓" if entry["kind"] == "holdings" else "观察"
@@ -384,7 +390,7 @@ def build(
         id_titles = load_titles(control)
     matter_ids = matter_documents(sealed)
     configured = load_watchlist(watchlist)
-    dynamic_pool: list[dict[str, Any]] = []
+    promotion_pool: list[dict[str, Any]] = []
     forecasts_path = sealed / "FORECASTS.json"
     if forecasts_path.is_file():
         bound = members.get("FORECASTS.json")
@@ -396,11 +402,11 @@ def build(
             pool_brief[version] = [
                 row
                 for row in forecasts.get(version, [])
-                if row.get("state") == "JUDGED" and row.get("ordinal") == 3
+                if row.get("state") == "JUDGED" and row.get("ordinal") in (2, 3)
             ]
-        dynamic_pool = _merge(pool_brief)
-    titles = resolve_titles(cards + dynamic_pool, matter_ids, id_titles)
-    for merged in (*cards, *dynamic_pool):
+        promotion_pool = _merge_cards(pool_brief, None)
+    titles = resolve_titles(cards + promotion_pool, matter_ids, id_titles)
+    for merged in (*cards, *promotion_pool):
         merged["document_count"] = len(matter_ids.get(str(merged.get("event", "")), [])) or 1
     topic_config = load_topic_config(TOPIC_CONFIG) if TOPIC_CONFIG.is_file() else None
     global_projection = build_global_projection(
@@ -408,7 +414,7 @@ def build(
         result_date=receipt["result_date"],
         titles=titles,
         watchlist=configured,
-        dynamic_pool=dynamic_pool,
+        promotion_pool=promotion_pool,
         topic_config=topic_config,
     )
     evidence_source = market_evidence if market_evidence is not None else MARKET_CONTRACT

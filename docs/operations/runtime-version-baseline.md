@@ -82,8 +82,30 @@ data admission, deployment, or strategy execution.
 
 ## Astock compatibility decision
 
-`astock-sources` 0.9.11 is the canonical successor library for new and migrated P10 source work.
-Its release identity is:
+`astock-sources` 0.9.11 remains the canonical released successor library for new and migrated
+P10 source work until 0.9.12 is independently audited and published. The unreleased 0.9.12
+candidate is the next intended successor because it adds the TDX presence evidence used by
+Quanthus issue #797. Its current implementation identity is:
+
+| Item | Value |
+|---|---|
+| Candidate release | `sources-v0.9.12` (not published yet) |
+| Source commit | `0f49dfa2e164545466f6b28f2f9ecea6f6af91da` before independent audit and release publication |
+| Candidate wheel SHA256 | `1e644e17edac55ce6170d4d63f02dd2e035c177025aff2652343e69d3952be76` from the same source tree; replace with the published release asset hash before adoption |
+| Candidate sdist SHA256 | `d57053152d2e2a41fd6948d920fec56653c613c23d689f15a0c26437b2b8b1bb` |
+| Python requirement | unchanged: `requires-python >=3.10` |
+| Declared source capabilities | 21, unchanged |
+| Python module files in the candidate wheel | 38, including 6 private helpers |
+| Importable public submodules | 32, up by one through the opt-in `astock.tdx` adapter |
+
+0.9.12 must not be treated as canonical production truth until its final source commit,
+published wheel SHA-256, image digests, independent audit, and deployment receipts exist.
+Compatibility probes on 2026-12-07 showed the four historical policy declarations resolve
+all 21 keys against the 0.9.12 candidate wheel, and the 0.9.12 diff preserves the 0.9.11
+public interface while adding `astock.tdx` exports. Focused Python 3.10 and Python 3.12
+checks each passed 182 tests with 1 skipped in the Astock maintained suite.
+
+The released 0.9.11 identity is:
 
 | Item | Value |
 |---|---|
@@ -174,8 +196,10 @@ change windows; it is not a cross-project work package.
 2. When a web work window exists, migrate `web` and `product-web` independently to Node.js 24.23.0,
    including matching `@types/node` definitions and module-local CI. Keep the previous image for
    rollback.
-3. When P10 source work changes naturally, add one 0.9.11 successor policy per tranche with
-   `EXACT_DECLARED_SUBSET`, switching one tranche at a time with the old policy as rollback.
+3. When P10 source work changes naturally and the chosen Astock successor release is audited,
+   add one successor policy per tranche with `EXACT_DECLARED_SUBSET`, switching one tranche at
+   a time with the old policy as rollback. Use the audited successor release rather than
+   silently assuming either 0.9.11 or 0.9.12.
 4. Upgrade the Python 3.11 platform, event, replay, and acceptance images one at a time when their
    owning module is already changing; run focused checks before closing each rollback window.
 5. Upgrade data, pulse, source-watch, and P6 Python 3.10 paths as separate versioned successors

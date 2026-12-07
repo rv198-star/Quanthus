@@ -363,10 +363,13 @@ def build_global_projection(
     dynamic = None
     lead_source = "none"
     unused_pool = [pair for pair in pool_entries if pair[1]["event_id"] not in used_events]
-    candidates = sorted(unused_pool or entries, key=rank_key)
+    unused_entries = [pair for pair in entries if pair[1]["event_id"] not in used_events]
+    candidates = sorted(unused_pool or pool_entries or unused_entries, key=rank_key)
     if unused_pool:
         lead_source = "high_impact_pool"
-    elif entries:
+    elif pool_entries:
+        lead_source = "high_impact_pool_shared"
+    elif unused_entries:
         lead_source = "brief_fallback"
     if candidates:
         _card, lead = candidates[0]

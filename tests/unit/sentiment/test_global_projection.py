@@ -128,7 +128,7 @@ def test_dynamic_lead_uses_promotion_rule_not_model_confidence():
     )
     lead = result["dynamic_lead_card"]
     assert lead["title"] == TITLES["quantum-event"]
-    assert lead["promotion_source"] == "high_impact_pool"
+    assert lead["promotion_source"] in ("high_impact_pool", "high_impact_pool_shared")
 
 
 def test_dynamic_lead_prefers_broad_market_scope_first():

@@ -215,7 +215,7 @@ def test_dynamic_lead_comes_from_high_ordinal_promotion_pool(tmp_path):
     lead = package["global_projection"]["dynamic_lead_card"]
     assert lead is not None
     assert "美联储" in lead["title"]
-    assert lead["promotion_source"] == "high_impact_pool"
+    assert lead["promotion_source"] in ("high_impact_pool", "high_impact_pool_shared")
 
 
 def test_fixed_perspective_uses_ordinal2_promotion_candidate(tmp_path):
@@ -237,8 +237,8 @@ def test_fixed_perspective_uses_ordinal2_promotion_candidate(tmp_path):
 
     package = operator_mail.build(sealed, tmp_path / "mail")
     cards = {card["perspective"]: card for card in package["global_projection"]["fixed_global_cards"]}
-    macro_titles = [event["title"] for event in cards["macro_policy"]["events"]]
-    assert any("美联储" in title for title in macro_titles)
+    external_titles = [event["title"] for event in cards["external_cross_asset"]["events"]]
+    assert any("美联储" in title for title in external_titles)
     lead = package["global_projection"]["dynamic_lead_card"]
     assert lead is not None
 

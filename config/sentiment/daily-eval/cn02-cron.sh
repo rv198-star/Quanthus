@@ -43,7 +43,10 @@ if [ "$1" = seal ]; then
     set -a
     . /srv/agentdock/.config/quanthus-p10/operational-mail.env >/dev/null 2>&1
     set +a
-    /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/resend_notifier.py"         --sealed "$job_root/sealed" --result-date "$result_date" --out "$job_root/operator-mail"         --control "$job_root/control/$result_date.json"         --watchlist "$job_root/code/config/sentiment/watchlist.v1.json"
+    /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/resend_notifier.py" \
+        --sealed "$job_root/sealed" --result-date "$result_date" --out "$job_root/operator-mail" \
+        --control "$job_root/control/$result_date.json" \
+        --watchlist "$job_root/code/config/sentiment/watchlist.v1.json"
     exit 0
 fi
 exec /usr/bin/python3 -B "$job_root/code/config/sentiment/daily-eval/launch.py" "$1" --root "$job_root"

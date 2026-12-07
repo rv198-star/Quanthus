@@ -90,9 +90,9 @@ Quanthus issue #797. Its current implementation identity is:
 | Item | Value |
 |---|---|
 | Candidate release | `sources-v0.9.12` (not published yet) |
-| Source commit | `12aa9b7c75bc9f8d08938e0504443bcde7b27549` before independent audit and release publication |
-| Candidate wheel SHA256 | `6d67a5ec29cff0a65a80718921469950475700972439dbb3574690185c31591b` from the same source tree; replace with the published release asset hash before adoption |
-| Candidate sdist SHA256 | `6ff20c6e926fc966c3c79c7b0f8e4dfb99fccf825631b2bb924da1ea2084363f` |
+| Source commit | `10ec3895a96b8c0656a3a50466eb0cfd5f4a9056` before independent audit and release publication |
+| Candidate wheel SHA256 | `a68a767407d1b904e391acc660a24c74f8aae83d2b9dbc372c4f16ea3f04b837` from the same source tree; replace with the published release asset hash before adoption |
+| Candidate sdist SHA256 | `1e17c8ee52ef450e5c0eedeae7cab96878f9fc9befd02107e270b40e5ef6a57b` |
 | Python requirement | unchanged: `requires-python >=3.10` |
 | Declared source capabilities | 21, unchanged |
 | Python module files in the candidate wheel | 38, including 6 private helpers |

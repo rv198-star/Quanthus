@@ -342,3 +342,61 @@ def test_late_snapshot_degrades_in_same_call(tmp_path):
     bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
     assert bound.status == "UNAVAILABLE"
     assert bound.reason == "MARKET_FACTS_KNOWLEDGE_AFTER_SEAL"
+
+
+
+def test_produce_sealed_market_member_writes_member(tmp_path):
+    contract = contract_file(tmp_path)
+    root = tmp_path / "receipts"
+    tdx_fixture(root / "20261207")
+    sealed = tmp_path / "sealed"
+    sealed.mkdir()
+    written = facts.produce_sealed_market_member(
+        sealed_dir=sealed,
+        market_date="2026-12-07",
+        seal_at="2026-12-08T09:30:00+08:00",
+        contract_path=contract,
+        receipt_root=root,
+    )
+    assert written is not None
+    assert written.name == "MARKET-FACTS.json"
+    payload = json.loads(written.read_bytes())
+    assert payload["market_date"] == "2026-12-07"
+    assert payload["knowledge_cutoff"] == "2026-12-07T14:24:03+00:00"
+
+
+def test_produce_sealed_market_member_omits_member_on_unqualified_input(tmp_path):
+    contract = contract_file(tmp_path)
+    root = tmp_path / "receipts"
+    # wrong-day package must not fill the member slot
+    tdx_fixture(root / "20261207", market_date="2026-12-04")
+    sealed = tmp_path / "sealed"
+    sealed.mkdir()
+    written = facts.produce_sealed_market_member(
+        sealed_dir=sealed,
+        market_date="2026-12-07",
+        seal_at="2026-12-08T09:30:00+08:00",
+        contract_path=contract,
+        receipt_root=root,
+    )
+    assert written is None
+    assert not (sealed / "MARKET-FACTS.json").exists()
+    # missing receipt directory degrades the same way
+    written = facts.produce_sealed_market_member(
+        sealed_dir=sealed,
+        market_date="2026-12-08",
+        seal_at="2026-12-09T09:30:00+08:00",
+        contract_path=contract,
+        receipt_root=root,
+    )
+    assert written is None
+    # late package degrades the same way
+    tdx_fixture(root / "20261207", received_at="2026-12-08T09:31:00+08:00")
+    written = facts.produce_sealed_market_member(
+        sealed_dir=sealed,
+        market_date="2026-12-07",
+        seal_at="2026-12-08T09:30:00+08:00",
+        contract_path=contract,
+        receipt_root=root,
+    )
+    assert written is None

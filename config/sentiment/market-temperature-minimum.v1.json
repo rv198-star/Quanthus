@@ -3,6 +3,7 @@
   "contract_version": "2026-12-07.v1",
   "purpose": "P11 market-temperature minimum facts only during the MVP acceptance window; no provider expansion, collection repair, P10 product mutation, or trading inference.",
   "market_scope": "sse-szse-a-share",
+  "tdx_receipt_root": "/srv/quanthus/receipts/cn01-daily-collection/tdx-presence",
   "source_priority": [
     "tdx-daily-package"
   ],

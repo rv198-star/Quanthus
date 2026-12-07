@@ -23,6 +23,7 @@ from quanthus.sentiment.explanations import (
     load_cache as load_explanation_cache,
 )
 from quanthus.sentiment.global_projection import build_global_projection, load_topic_config
+from quanthus.sentiment.market_temperature_binding import load_bound_market_facts
 from quanthus.sentiment.route_promotion import repair_promotion_pool
 
 MAX_CARDS = 5
@@ -429,6 +430,30 @@ def build(
     for row in repair_rows:
         row["card"]["repair"] = {key: value for key, value in row["repair"].items() if key != "title"}
     topic_config = load_topic_config(TOPIC_CONFIG) if TOPIC_CONFIG.is_file() else None
+    session_payload = None
+    session_path = sealed / "SESSION.json"
+    if session_path.is_file():
+        bound_session = members.get("SESSION.json")
+        try:
+            candidate = read(session_path)
+            if bound_session is None or bound_session == digest(session_path):
+                session_payload = candidate
+        except (OSError, ValueError):
+            session_payload = None
+    market_bound = load_bound_market_facts(
+        sealed_dir=sealed,
+        sealed_receipt=receipt,
+        session=session_payload,
+    )
+    market_binding = {
+        "status": market_bound.status,
+        "reason": market_bound.reason,
+        "market_date": market_bound.market_date,
+        "effective_cutoff": market_bound.effective_cutoff,
+        "member_sha256": market_bound.member_sha256,
+        "actual_sha256": market_bound.actual_sha256,
+        "facts": market_bound.facts,
+    }
     global_projection = build_global_projection(
         cards,
         result_date=receipt["result_date"],
@@ -436,6 +461,7 @@ def build(
         watchlist=configured,
         promotion_pool=promotion_pool,
         topic_config=topic_config,
+        market_binding=market_binding,
     )
     started = time.monotonic()
     if explanation_cache is None:
@@ -497,6 +523,18 @@ def build(
         "slot_status": receipt.get("slots", {}),
         "model_condition": receipt.get("model_condition"),
         "market_data_input": package_evidence,
+        "market_facts_binding": {
+            "status": market_bound.status,
+            "reason": market_bound.reason,
+            "market_date": market_bound.market_date,
+            "seal_at": market_bound.seal_at,
+            "planned_cutoff": market_bound.planned_cutoff,
+            "effective_cutoff": market_bound.effective_cutoff,
+            "member_sha256": market_bound.member_sha256,
+            "actual_sha256": market_bound.actual_sha256,
+            "sealed_member": "MARKET-FACTS.json",
+            "sealed_member_digest": members.get("MARKET-FACTS.json"),
+        },
     }
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     json_path = output / "EMAIL-PACKAGE.json"

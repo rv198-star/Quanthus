@@ -420,6 +420,54 @@ def build_facts(
     return facts
 
 
+def produce_sealed_market_member(
+    *,
+    sealed_dir: Path,
+    market_date: str,
+    seal_at: str,
+    contract_path: Path,
+    receipt_root: Path | None = None,
+) -> Path | None:
+    """Write MARKET-FACTS.json into the sealed folder before digest binding.
+
+    Returns the written path when a same-session, in-time, contract-complete TDX
+    package exists; any missing, wrong-day, late, corrupt or below-coverage input
+    returns None so the sealer simply omits the member. Nothing is collected,
+    repaired or backfilled here; the receipt directory is read-only input.
+    """
+
+    if contract_path is None or not contract_path.is_file():
+        return None
+    root = receipt_root
+    if root is None:
+        root_text = load_contract(contract_path).get("tdx_receipt_root")
+        root = Path(root_text) if isinstance(root_text, str) and root_text else None
+    if root is None:
+        return None
+    receipt_dir = root / market_date.replace("-", "")
+    try:
+        facts = build_facts(
+            contract_path=contract_path,
+            market_date=market_date,
+            tdx_receipt=receipt_dir,
+            seal_at=seal_at,
+        )
+    except (MarketFactsError, OSError, KeyError, TypeError, ValueError):
+        return None
+    target = sealed_dir / "MARKET-FACTS.json"
+    data = (json.dumps(facts, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    import os
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(prefix=".market-facts.", dir=sealed_dir, delete=False) as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+        staging = Path(stream.name)
+    os.replace(staging, target)
+    return target
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--contract", type=Path, required=True)

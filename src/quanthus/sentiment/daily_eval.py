@@ -543,6 +543,32 @@ def seal(
                 request_times.extend(record["requested_at"] for record in judged)
             request_times.extend(record["requested_at"] for record in entry)
     _atomic(folder / "FORECASTS.json", cards)
+    market_member = None
+    try:
+        from quanthus.sentiment.market_temperature_facts import produce_sealed_market_member
+
+        market_member = produce_sealed_market_member(
+            sealed_dir=folder,
+            market_date=day.previous.isoformat(),
+            seal_at=day.opening.isoformat(),
+            contract_path=Path(__file__).resolve().parents[3]
+            / "config/sentiment/market-temperature-minimum.v1.json",
+        )
+    except Exception:
+        market_member = None
+    market_member = None
+    try:
+        from quanthus.sentiment.market_temperature_facts import produce_sealed_market_member
+
+        market_member = produce_sealed_market_member(
+            sealed_dir=folder,
+            market_date=day.previous.isoformat(),
+            seal_at=day.opening.isoformat(),
+            contract_path=Path(__file__).resolve().parents[3]
+            / "config/sentiment/market-temperature-minimum.v1.json",
+        )
+    except Exception:
+        market_member = None
     _atomic(
         folder / "BRIEF-CARDS.json",
         {
@@ -560,6 +586,7 @@ def seal(
             *folder.glob("work/**/*.json"),
             *folder.glob("sentinels/**/*.json"),
         ]
+        + ([market_member] if market_member is not None else [])
     )
     for name in ("SESSION.json", "INPUTS.json", "SENTINELS.json", "TITLES.json"):
         if (folder / name).is_file():

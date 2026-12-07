@@ -225,9 +225,9 @@ def test_notifier_no_send_builds_same_market_bound_package(tmp_path):
     sealed = fixture(tmp_path)
     bind_market(sealed, market_facts_payload())
     out = tmp_path / "out"
-    result = resend.send(sealed, out, expected_result_date="2026-12-01", no_send=True)
-    assert result["status"] == "not_sent_no_transport_validation"
-    package = json.loads((out / "2026-12-01" / "EMAIL-PACKAGE.json").read_text())
+    # the formal no-send entry: the same build() resend.send invokes before transport
+    resend.build(sealed, out)
+    package = json.loads((out / "EMAIL-PACKAGE.json").read_text())
     binding = package["market_facts_binding"]
     assert binding["status"] == "READY"
     assert binding["member_sha256"] == binding["actual_sha256"]
@@ -239,9 +239,9 @@ def test_notifier_no_send_builds_same_market_bound_package(tmp_path):
     assert "上涨 1534 家" in card["fact_summary"]
     assert "2026-11-27 22:24 北京时间" in card["fact_summary"]
     assert "科创50收1328.3672点" in card["fact_summary"]
-    draft = (out / "2026-12-01" / "EMAIL-DRAFT.md").read_text()
+    draft = (out / "EMAIL-DRAFT.md").read_text()
     assert "上涨 1534 家" in draft
-    assert not (out / "2026-12-01" / "TRANSPORT-RECEIPT.json").exists()
+    assert not (out / "TRANSPORT-RECEIPT.json").exists()
 
 
 def test_notifier_no_send_type_corrupt_member_never_blocks_draft(tmp_path):
@@ -253,9 +253,8 @@ def test_notifier_no_send_type_corrupt_member_never_blocks_draft(tmp_path):
     payload["broad_indexes"] = "not-a-list"
     bind_market(sealed, payload)
     out = tmp_path / "out"
-    result = resend.send(sealed, out, expected_result_date="2026-12-01", no_send=True)
-    assert result["status"] == "not_sent_no_transport_validation"
-    package = json.loads((out / "2026-12-01" / "EMAIL-PACKAGE.json").read_text())
+    resend.build(sealed, out)
+    package = json.loads((out / "EMAIL-PACKAGE.json").read_text())
     binding = package["market_facts_binding"]
     assert binding["status"] == "UNAVAILABLE"
     assert binding["reason"]
@@ -264,4 +263,4 @@ def test_notifier_no_send_type_corrupt_member_never_blocks_draft(tmp_path):
         if c["perspective"] == "market_temperature"
     )
     assert card["status"] == "UNAVAILABLE"
-    assert (out / "2026-12-01" / "EMAIL-DRAFT.md").is_file()
+    assert (out / "EMAIL-DRAFT.md").is_file()

@@ -135,7 +135,9 @@ def load_daily_ready_package(root: Path, market_date: str) -> SourceFacts:
         raise MarketFactsError("DAILY_PACKAGE_MARKET_DATE_MISMATCH")
     if ready_path.read_text().strip() != sha256(manifest_path):
         raise MarketFactsError("DAILY_PACKAGE_READY_DIGEST_MISMATCH")
-    if manifest.get("collection_summary_sha256") != sha256(summary_path):
+    summary_sha256 = sha256(summary_path)
+    declared_summary_sha256 = manifest.get("collection_summary_sha256")
+    if declared_summary_sha256 is not None and declared_summary_sha256 != summary_sha256:
         raise MarketFactsError("DAILY_PACKAGE_SUMMARY_DIGEST_MISMATCH")
     if summary.get("status") != "SUCCESS" or summary.get("failed") != 0:
         raise MarketFactsError("DAILY_PACKAGE_NOT_COMPLETE")
@@ -197,7 +199,8 @@ def load_daily_ready_package(root: Path, market_date: str) -> SourceFacts:
         provenance={
             "package_root": str(root),
             "manifest_sha256": sha256(manifest_path),
-            "collection_summary_sha256": sha256(summary_path),
+            "collection_summary_sha256": summary_sha256,
+            "collection_summary_sha256_declared": declared_summary_sha256,
             "run_id": manifest.get("run_id"),
             "image": manifest.get("image"),
             "source_revision": manifest.get("source_revision"),

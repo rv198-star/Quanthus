@@ -87,6 +87,14 @@ def test_daily_ready_rejects_member_tamper(tmp_path):
         facts.load_daily_ready_package(root, "2026-12-04")
 
 
+def test_daily_ready_rejects_declared_summary_tamper(tmp_path):
+    root = daily_fixture(tmp_path / "daily")
+    summary = root / "package" / "collection-summary.json"
+    summary.write_text(summary.read_text() + " ")
+    with pytest.raises(facts.MarketFactsError, match="SUMMARY_DIGEST"):
+        facts.load_daily_ready_package(root, "2026-12-04")
+
+
 def cod_record(code: bytes, sequence: int, name: str) -> bytes:
     record = bytearray(150)
     record[:6] = code

@@ -9,6 +9,7 @@
 - R3.2 固定版本 `codex/p11-mvp-w1@1d97a6ba` 未过审；独立审计见 `codex/p11-mvp-audit@f7f9e6fb:docs/work-items/p11-mvp-audit-w1-r32-1d97a6ba.md`。历史 R2 部署申请、此前各轮证据索引保留在 `3a350474:docs/work-items/p11-mvp.md`。
 - R3 派发意图：由一个新 Worker 关闭实际生产调用链与板块缺口；基底 R3.2，`codex/p11-mvp-w2-r3@4d697d3c` 取作路由/晋升材料，原 W2 首选执行已卡死，按第 3、12 条启用 SWE-2.1 · high。W1 待命，审计席只收一个固定版本，交付对象为现 PM。
 - R6 固定版本：按第 20 条实现解释层模型生成和同事件不同说法合并，实现闭包 `e828d4c488d5c4820dbdac4804381eea3a1b01d9` 已完成 CN02 隔离验证，详见 `docs/work-items/p11-mvp-r6-delivery.md`。生产仍为 R2，未经 Owner 批准不切换；12-08 正式 SEALED 尚未形成，未做新日影子。
+- R6-REPAIR-D27 固定版本：按第 27 条修复实际 notifier 解释构建和就业统计误并，实现闭包 `bacbde6b1d03d1ae4b144d79e74ea5a2894df69f` 已完成 CN02 隔离验证，详见 `docs/work-items/p11-mvp-r6-repair-delivery.md`。生产仍为 R2，未经 Owner 批准不切换；未读取、未调参 12-08 新交易日输入。
 - 下一步：先做 R3 结构收尾的固定交付；12-08 09:25 冻结前检查新闻供给，09:29 R2 封存，09:35 核对封存、发布和发信。以 12-08 生产封存输入做隔离影子对照，拿 Owner 一行反馈再排 R3 之后的解释层。审计和 Owner 批准齐备后才切生产，目标 12-09 09:29 前。
 
 ## 目标与验收口径

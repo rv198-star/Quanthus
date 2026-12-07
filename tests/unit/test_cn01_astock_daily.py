@@ -1,3 +1,4 @@
+import argparse
 import json
 import hashlib
 import subprocess
@@ -437,3 +438,75 @@ def test_cutoff_during_packaging_never_exposes_ready(tmp_path, job_clock):
     assert not (work / "package" / "READY").exists()
     assert not (output / "current" / "CURRENT.json").exists()
     assert not list((output / "releases").iterdir())
+
+
+def test_manual_run_retries_a_failed_round_and_completes(tmp_path, monkeypatch, job_clock):
+    calls = []
+
+    def collect_pending(work, image, market_date, codes, evidence, *, cutoff, round_number):
+        assert cutoff is None
+        calls.append((round_number, job_clock[0]))
+        if round_number == 1:
+            raise ValueError("BATCH_NOT_ACCEPTED: batch-000: synthetic")
+        return Counter(SUCCESS=2)
+
+    monkeypatch.setattr(daily, "collect_pending", collect_pending)
+    from quanthus.tdx_presence import TdxEvidence
+    evidence = TdxEvidence("2026-12-04", "a" * 64, 1, {"sz.000001": "PRESENT_PRICED"})
+    monkeypatch.setattr(daily, "load_tdx_presence", lambda *a: evidence)
+    monkeypatch.setattr(daily, "publish", lambda work, output, summary, **options: work)
+    monkeypatch.setattr(daily, "notify_failure", lambda _: pytest.fail("manual runs never mail"))
+    release = daily.manual_collection(
+        argparse.Namespace(image="sha256:" + "a" * 64, source_revision="b" * 40,
+                           roster_sha256="c" * 64, roster=tmp_path / "roster.json"),
+        "2026-12-04",
+    )
+    assert release is not None
+    assert [round_number for round_number, _ in calls] == [1, 2]
+    assert calls[1][1] - calls[0][1] == timedelta(minutes=10)
+
+
+def test_manual_exhaustion_reports_without_mail_or_event(tmp_path, monkeypatch, job_clock):
+    def collect(*args, **kwargs):
+        return Counter(FAILED=2)
+
+    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "load_tdx_presence", lambda *a: None)
+    monkeypatch.setattr(daily, "publish", lambda *a, **k: pytest.fail("incomplete run published"))
+    monkeypatch.setattr(daily, "notify_failure", lambda _: pytest.fail("manual runs never mail"))
+    monkeypatch.setattr(daily, "_RETRY_WAIT", timedelta(seconds=1))
+    release = daily.manual_collection(
+        argparse.Namespace(image="sha256:" + "a" * 64, source_revision="b" * 40,
+                           roster_sha256="c" * 64, roster=tmp_path / "roster.json"),
+        "2026-12-04",
+    )
+    assert release is None
+    assert not (daily.RECEIPTS / "events").exists()
+
+
+def test_manual_resume_reuses_checkpoint_and_verified_release(tmp_path, monkeypatch, job_clock):
+    identity = {
+        "market_date": "2026-12-04", "image": "sha256:" + "a" * 64,
+        "source_revision": "b" * 40, "roster_sha256": "c" * 64,
+    }
+    work = daily.WORK / "astock-daily-20261204-manual"
+    work.mkdir(parents=True)
+    daily.atomic_json(work / "retry.json", {
+        "identity": identity, "rounds": 10, "retry_at": None, "in_progress": True,
+    })
+    calls = []
+
+    def collect(*args, round_number, **kwargs):
+        calls.append(round_number)
+        return Counter(FAILED=1)
+
+    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "load_tdx_presence", lambda *a: None)
+    monkeypatch.setattr(daily, "publish", lambda *a, **k: pytest.fail("incomplete run published"))
+    monkeypatch.setattr(daily, "_RETRY_WAIT", timedelta(seconds=1))
+    args = argparse.Namespace(image=identity["image"], source_revision=identity["source_revision"],
+                              roster_sha256=identity["roster_sha256"], roster=tmp_path / "roster.json")
+    assert daily.manual_collection(args, "2026-12-04") is None
+    assert calls == [11]
+    saved = json.loads((work / "retry.json").read_bytes())
+    assert saved["rounds"] == 11 and saved["identity"] == identity

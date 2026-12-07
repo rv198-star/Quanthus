@@ -34,7 +34,11 @@ Asia/Shanghai the collector stops dispatching, terminates any timed-out batch,
 and does not publish an incomplete release. If the retry budget runs out early,
 the collector waits until 21:00 to record the failure and request one failure
 email. The immutable event and mail receipt are kept separately under
-`/srv/quanthus/receipts/cn01-daily-collection/`. Manual dated backfills do not
+`/srv/quanthus/receipts/cn01-daily-collection/`. Manual dated backfills share
+the same retry loop: they use the stable `astock-daily-<date>-manual` working
+directory with the identity-bound checkpoint, reuse verified batches across
+restarts, amplify TDX-positive 1d rows with the same budget rules, and stop
+after the bounded rounds without any wall-clock window. Manual dated backfills do not
 send this scheduled deadline notification.
 
 When a verified TDX receipt is available, the collector retains successful

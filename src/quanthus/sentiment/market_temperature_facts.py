@@ -478,8 +478,7 @@ def produce_sealed_market_member(
     except (MarketFactsError, OSError, KeyError, TypeError, ValueError):
         return None
     target = sealed_dir / "MARKET-FACTS.json"
-    data = (json.dumps(facts, ensure_ascii=False, indent=2, sort_keys=True) + "
-").encode()
+    data = (json.dumps(facts, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
     import os
     import tempfile
 

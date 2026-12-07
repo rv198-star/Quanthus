@@ -48,6 +48,19 @@ BaoStock rows and re-dispatches only unresolved requests. A 1d `EMPTY` or
 The TDX package supplies existence evidence and the retry decision. BaoStock
 remains the published data source, and its 5m requests keep their own contract.
 
+When no verified TDX receipt is available the collector falls back to the
+legacy batch-level collector with the ordinary 11-round budget. The boundary
+of that fallback is explicit: every round re-dispatches every unresolved
+batch in full, including rows that already succeeded, because the legacy
+collector validates whole batches rather than individual rows. A batch
+containing any FAILED row is rejected as a whole and archived under
+incomplete/ before the next round re-collects it. This is deliberately
+conservative - without existence evidence the collector cannot tell a
+retryable gap from a permanently absent row - but it means retry rounds
+without TDX evidence cost more BaoStock requests than the TDX-guided path.
+Installing the 16:23 TDX timer is therefore part of the deployment, not an
+optional extra.
+
 For deployment, stage `ops/systemd/astock-daily.timer` and
 `ops/systemd/astock-tdx.timer`, and replace the active
 `0911-paths.conf` drop-in with the one under `ops/systemd/astock-daily@.service.d/`.
@@ -77,6 +90,43 @@ under `/srv/quanthus/work/` or the TDX receipt directory for diagnosis.
   the existing manifest member format, and preserves its sent-receipt ledger.
   Cut over its source root with the writer. Historical sealed runs stay in
   their original directories.
+
+## Manual intervention after the round budget is exhausted
+
+Both paths stop permanently once their round budget is spent: the checkpoint
+pins the round count against the immutable inputs, and re-running the same
+command with the same inputs exits immediately with DAILY_MANUAL_INCOMPLETE
+(manual) or after the next cutoff failure event (scheduled). This is a
+deliberate bound, not a lockout bug. The operator runbook is:
+
+1. Read the state first. Inspect work/astock-daily-<date>-manual/retry.json
+   (or -scheduled) for rounds consumed, unsafe_to_resume and retry_at, then
+   count verified batches: ls work/astock-daily-<date>-*/batch-*/stdout.json.
+   Rows are complete only when every batch has a verified stdout.json.
+2. If unsafe_to_resume is set, do not restart anything. A container stop was
+   unconfirmed; first reconcile docker ps -a against the job name prefix
+   astock-daily-<date>- and remove stale containers manually with
+   sudo docker rm -f <name>. Only after that reconciliation may the
+   checkpoint be reset as in step 3 - clearing the flag while a container
+   might still be writing risks two workers sharing one evidence directory.
+3. To retry with the same inputs, delete the retry.json checkpoint in the
+   existing manual working directory. Verified batch stdout.json files are
+   reused, so only unresolved rows are re-collected. Never edit rounds back
+   by hand; deleting the checkpoint is the supported reset because it re-derives
+   state from verified evidence instead of trusting a rewritten counter.
+4. To force a completely fresh collection, delete the whole
+   work/astock-daily-<date>-manual directory (or pass a different pinned
+   image/source revision, which makes the checkpoint conflict explicit).
+5. A manual backfill never reuses the scheduled working directory of the
+   same date: the scheduled and manual namespaces are separate, so a manual
+   rescue of a failed scheduled run re-collects everything. Reusing scheduled
+   progress in a manual run is a possible future enhancement, not current behavior.
+   Check whether the release already exists first - collection_loop returns
+   an already-verified release for the same inputs without re-collecting.
+6. If a batch keeps failing across rounds, pull its evidence before deleting
+   anything: work/astock-daily-<date>-*/batch-NNN/evidence/ holds the pinned
+   receipts, and attempts/round-*/batch-NNN/ holds earlier failed rounds.
+   Preserve these under receipts/ if the failure needs a later audit.
 
 The dedicated Astock unit does not use the retired Quanthus DWD unit's
 `daily.env`. Its Base, News, and legacy pointers are separate. If rolling back

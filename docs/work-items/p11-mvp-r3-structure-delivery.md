@@ -41,8 +41,15 @@
 - compileall：PYTHONPATH=src python3 -m compileall -q src tests，COMPILE_STATUS:0。
 - 聚焦回归：tests/unit/sentiment/test_global_projection.py、test_operator_mail.py、test_p11_route_promotion_repair.py、test_resend_notifier.py，34/34 通过。
 - sentiment 套件：tests/unit/sentiment，264/264 通过。
-- make check：第一次系统 Python 到全量 pytest 时缺 duckdb/pyarrow；随后建立 .venv，但 CN02 到 PyPI 下载依赖中断，完整 make check 尚未完成。
-  该未完成项不能写成通过；已完成的 P11 范围检查如上。日志在 /srv/quanthus/work/p11-mvp-r3-structure-20261207/validation.log、make-check.log、pip-install.log。
+- make check：第一次系统 Python 到全量 pytest 时缺 duckdb/pyarrow；随后用清华镜像成功建立 .venv 依赖闭包
+  （pytest 8.4.2、duckdb 1.5.6、pyarrow 23.0.1 等），并真实执行 make check 到全仓测试收集阶段。
+  结果为未完成：tests/unit/test_decision_providers.py 因跨测试模块 test_decision_api 导入失败，
+  tests/unit/test_minute_bounded_recovery.py 与 test_minute_terminal_checkpoint.py 因 requests 未安装，
+  共 3 个收集错误中断，未进入全仓测试执行。该未完成项不能写成通过；它是全仓环境/基线收集问题，
+  与本次 P11 已完成的范围检查分开列示。日志在 /srv/quanthus/work/p11-mvp-r3-structure-20261207/validation.log、
+  make-check-final.log、pip-install-tsinghua.log。
+- 最终头直接复验：checkout 7f2f111f5ba147a57b613f84b9bf8c28bacd80d6，tree edaa9a354305691058f0dbae08dea1479b3f840c；
+  相对 b70008db 在 src/、config/、scripts/、tests/ 下零文件差异。compileall 通过，聚焦回归 34/34 通过。
 
 ## 样张与入口一致性
 

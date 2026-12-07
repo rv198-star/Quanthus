@@ -278,6 +278,123 @@ def _dedupe_key(title: str, event_id: str) -> str:
     return "title:" + compact if compact else "missing:" + event_id
 
 
+_MERGE_STOP_TOKENS = {
+    "官员", "表示", "认为", "预计", "预期", "可能", "将会", "或将", "据悉", "消息",
+    "市场", "最新", "日内", "突破", "上涨", "下跌", "升至", "跌至", "数据", "意外",
+    "扰动", "下周", "本周", "美国", "中国", "全球", "国债", "价格", "收益率", "影响",
+    "推动", "继续", "已经", "成为", "出现", "投资者", "分析", "机构", "报道", "显示",
+    "称", "将", "在", "对", "为", "和", "与", "的", "了", "是",
+}
+
+
+def _normalized_merge_text(title: str) -> str:
+    normalized = unicodedata.normalize("NFKC", title).lower().replace("据悉", "")
+    normalized = re.sub(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])", "<n>", normalized)
+    normalized = normalized.replace("<n><n>", "<n>")
+    return normalized
+
+
+def _merge_tokens(title: str) -> frozenset[str]:
+    normalized = _normalized_merge_text(title)
+    segments = [part for part in re.split(r"[^\w<nc]+", normalized) if part]
+    grams: set[str] = set()
+    for segment in segments:
+        if len(segment) >= 4:
+            grams.update(segment[index : index + 4] for index in range(len(segment) - 3))
+        elif len(segment) >= 2:
+            grams.add(segment)
+    return frozenset(token for token in grams if token not in _MERGE_STOP_TOKENS)
+
+
+_MACRO_COUNTRIES = ("美国", "中国", "日本", "欧元区", "英国", "德国", "法国")
+_MACRO_STATS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("住户调查就业", ("住户调查就业", "住户调查", "家庭调查就业", "家庭调查")),
+    ("adp就业", ("adp就业", "adp")),
+    ("非农就业", ("非农",)),
+    ("通胀", ("cpi", "通胀", "消费者物价")),
+    ("利率决议", ("利率决议", "加息", "降息", "美联储议息")),
+    ("经济增长", ("gdp", "国内生产总值")),
+    ("零售销售", ("零售销售",)),
+    ("景气指数", ("pmi", "采购经理")),
+)
+_CHINESE_MONTHS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+
+def _explicit_stat_year(normalized: str, month_start: int) -> str:
+    """Return the year closest to the observed month, never a comparison year."""
+    matches = list(re.finditer(r"(20\d{2})\s*年", normalized))
+    if not matches:
+        return "年份未明"
+    before = [match for match in matches if match.end() <= month_start]
+    chosen = before[-1] if before else min(matches, key=lambda match: abs(match.start() - month_start))
+    return chosen.group(1)
+
+
+def _macro_stat_anchor(title: str) -> str | None:
+    """Canonicalize only explicit same-statistic, same-period macro prints.
+
+    There is deliberately no generic employment-to-nonfarm mapping. A title that
+    names only an unspecified employment number does not merge with the nonfarm
+    payroll series; ambiguous observations stay separate. Explicit years bind to
+    the year nearest the observed month so comparison years cannot become the
+    observation year.
+    """
+    normalized = unicodedata.normalize("NFKC", title).lower()
+    month = re.search(r"(?<![\d.])(\d{1,2})月(?![\d.])", normalized)
+    if not month:
+        return None
+    country = next((name for name in _MACRO_COUNTRIES if name in normalized), None)
+    if country is None and "非农" in normalized:
+        # Nonfarm payroll is a United States statistical series even when a
+        # follow-up Chinese flash omits the country prefix.
+        country = "美国"
+    if country is None:
+        return None
+    stat = next(
+        (name for name, terms in _MACRO_STATS if any(term in normalized for term in terms)),
+        None,
+    )
+    if stat is None:
+        return None
+    averaging = re.search(
+        r"(\d{1,2}|[一二两三四五六七八九十])\s*个?月\s*(?:的)?(?:内|移动平均|平均|均值)",
+        normalized,
+    )
+    if averaging:
+        raw_span = averaging.group(1)
+        span = int(raw_span) if raw_span.isdigit() else _CHINESE_MONTHS.get(raw_span, 1)
+    else:
+        span = 1
+    if span > 1:
+        period_key = f"截至{int(month.group(1))}月的{span}个月均值"
+    else:
+        period_key = f"{int(month.group(1))}月"
+    year_key = _explicit_stat_year(normalized, month.start())
+    return f"macrostat:{country}:{year_key}:{period_key}:{stat}"
+
+
+def _same_matter_key(entry: dict[str, Any]) -> str:
+    if entry.get("title_missing"):
+        return "missing:" + str(entry.get("event_id") or "")
+    title = str(entry.get("title") or "")
+    anchor = _macro_stat_anchor(title)
+    if anchor is not None:
+        return anchor
+    tokens = _merge_tokens(title)
+    if tokens:
+        normalized = _normalized_merge_text(title)
+        segments = [part for part in re.split(r"[^\w<nc]+", normalized) if part]
+        short: set[str] = set()
+        for segment in segments:
+            if len(segment) >= 3:
+                short.update(segment[index : index + 3] for index in range(len(segment) - 2))
+        specific = sorted(token for token in short if len(token) == 3 and token not in _MERGE_STOP_TOKENS)
+        if specific:
+            return "tokens3:" + ",".join(specific)
+        return "tokens:" + ",".join(sorted(tokens))
+    return _dedupe_key(title, str(entry.get("event_id") or ""))
+
+
 def _merge_directions(directions: list[str]) -> str:
     significant = {"TAILWIND", "HEADWIND", "CONFLICT"}
     present = {direction for direction in directions if direction in significant}
@@ -356,7 +473,7 @@ def merge_duplicate_pairs(
     order: list[str] = []
     for pair in pairs:
         entry = pair[1]
-        key = _dedupe_key("" if entry.get("title_missing") else str(entry.get("title") or ""), str(entry.get("event_id") or ""))
+        key = _same_matter_key(entry)
         if key not in groups:
             groups[key] = []
             order.append(key)
@@ -433,7 +550,7 @@ def _overall_assessment(
         if not card.get("events"):
             continue
         event = card["events"][0]
-        fact_key = _dedupe_key("" if event.get("title_missing") else str(event.get("title") or ""), str(event.get("event_id") or ""))
+        fact_key = _same_matter_key(event)
         if fact_key in used_fact_keys:
             continue
         used_fact_keys.add(fact_key)
@@ -660,10 +777,7 @@ def build_global_projection(
     lead_key = None
     if candidates:
         lead_card, lead = candidates[0]
-        lead_key = _dedupe_key(
-            "" if lead.get("title_missing") else str(lead.get("title") or ""),
-            str(lead.get("event_id") or ""),
-        )
+        lead_key = _same_matter_key(lead)
         lead = dict(lead)
         lead["repair"] = (lead_card.get("repair") or None)
         dynamic = {
@@ -691,6 +805,8 @@ def build_global_projection(
             "impact_scope": lead["impact_scope"],
             "promotion_source": lead_source,
             "repair": lead.get("repair"),
+            "merged_event_count": lead.get("merged_event_count", 1),
+            "merged_event_ids": lead.get("merged_event_ids", [lead.get("event_id")]),
         }
 
     # When topic configuration is absent the explicit behavior is no routing:
@@ -699,10 +815,7 @@ def build_global_projection(
         key: [] for key, _title, _reason in PERSPECTIVES
     }
     for card, entry in pool_entries:
-        entry_key = _dedupe_key(
-            "" if entry.get("title_missing") else str(entry.get("title") or ""),
-            str(entry.get("event_id") or ""),
-        )
+        entry_key = _same_matter_key(entry)
         if lead_key is not None and entry_key == lead_key:
             continue
         key = _route(entry["title"], families) if not entry["title_missing"] else None

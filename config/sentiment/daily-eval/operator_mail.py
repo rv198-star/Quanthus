@@ -12,10 +12,16 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from quanthus.sentiment.explanations import (
+    apply_explanations,
+    default_cache_path,
+    load_cache as load_explanation_cache,
+)
 from quanthus.sentiment.global_projection import build_global_projection, load_topic_config
 from quanthus.sentiment.route_promotion import repair_promotion_pool
 
@@ -373,6 +379,7 @@ def build(
     control: Path | None = None,
     watchlist: Path | None = None,
     market_evidence: Path | None = None,
+    explanation_cache: Path | None = None,
 ) -> dict[str, Any]:
     publication_path = sealed / "PUBLICATION.json"
     receipt_path = sealed / "SEALED.json"
@@ -430,6 +437,17 @@ def build(
         promotion_pool=promotion_pool,
         topic_config=topic_config,
     )
+    started = time.monotonic()
+    if explanation_cache is None:
+        explanation_cache = default_cache_path(output, receipt["result_date"])
+    cache_rows, cache_error = load_explanation_cache(explanation_cache)
+    global_projection = apply_explanations(global_projection, cache=cache_rows)
+    layer = global_projection.get("explanation_layer", {})
+    layer["model_io"] = False
+    layer["cache_write"] = False
+    if cache_error:
+        layer["cache_error"] = cache_error
+    global_projection["explanation_layer"] = layer
     evidence_source = market_evidence if market_evidence is not None else MARKET_CONTRACT
     package_evidence = None
     if evidence_source is not None and evidence_source.is_file():
@@ -491,6 +509,22 @@ def build(
         staging = Path(stream.name)
     os.replace(staging, json_path)
     md_path.write_text(render_markdown(package, global_projection))
+    timing_payload = (json.dumps({
+        "schema": "quanthus.sentiment.operator-render-timing.v1",
+        "result_date": receipt["result_date"],
+        "elapsed_seconds": round(time.monotonic() - started, 3),
+        "explanation_model_io": False,
+        "explanation_cache_write": False,
+        "explanation_cache_error": cache_error,
+        "explanation_rows": layer.get("row_count", 0),
+        "explanation_missing_count": layer.get("missing_count", 0),
+    }, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    with tempfile.NamedTemporaryFile(prefix=".timing.", dir=output, delete=False) as stream:
+        stream.write(timing_payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+        timing_staging = Path(stream.name)
+    os.replace(timing_staging, output / "TIMING.json")
     return package
 
 
@@ -501,6 +535,7 @@ def main() -> None:
     parser.add_argument("--control", type=Path, default=None)
     parser.add_argument("--watchlist", type=Path, default=None)
     parser.add_argument("--market-evidence", type=Path, default=None)
+    parser.add_argument("--explanation-cache", type=Path, default=None)
     args = parser.parse_args()
     sealed = args.sealed
     if not (sealed / "SEALED.json").is_file():
@@ -518,6 +553,7 @@ def main() -> None:
         control=args.control,
         watchlist=args.watchlist,
         market_evidence=args.market_evidence,
+        explanation_cache=args.explanation_cache,
     )
     print(
         json.dumps(

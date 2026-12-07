@@ -174,3 +174,62 @@ def test_input_window_incomplete_writes_named_skip_receipt(tmp_path, monkeypatch
     saved = json.loads(transport.read_text())
     assert saved["delivery_status"] == "not_sent_input_incomplete"
     assert saved["attempts"] == 0
+
+
+def test_notifier_no_send_consumes_same_explanation_artifact(tmp_path):
+    sealed = fixture(tmp_path)
+    out = tmp_path / "out"
+    result_date = "2026-12-01"
+    preliminary = resend.build(sealed, tmp_path / "preliminary")
+    projection = preliminary["global_projection"]
+    rows = []
+    for card in projection["fixed_global_cards"]:
+        rows.extend((card["title"], "fixed", event) for event in card.get("events", []))
+    if projection.get("dynamic_lead_card"):
+        rows.append(("动态主导事件", "dynamic", projection["dynamic_lead_card"]))
+    cache = {}
+    from quanthus.sentiment.explanations import POLICY_VERSION, SCHEMA, fact_key
+
+    for perspective, kind, event in rows:
+        pseudo = {
+            "kind": kind,
+            "perspective": perspective,
+            "title": event["title"],
+            "direction_label": event["direction_label"],
+            "impact": event["impact"],
+            "reliability": event["reliability"],
+            "evidence_time": event["evidence_time"],
+        }
+        fact = event["title"][:12]
+        cache[fact_key(pseudo)] = {
+            "explanation_sentence": fact + "这一事实说明事件本身已经出现可验证进展。",
+            "why_matters": fact + "影响" + event["impact"] + "的预期，重要性来自事实本身的传导。",
+            "watch": "接下来看" + fact + "是否有后续公告、数据或官方确认。",
+        }
+    cache_path = tmp_path / "explanations.json"
+    cache_path.write_text(
+        json.dumps(
+            {
+                "schema": SCHEMA,
+                "policy_version": POLICY_VERSION,
+                "model": "offline-test",
+                "generated_at": "2026-12-01T00:00:00+00:00",
+                "items": cache,
+            },
+            ensure_ascii=False,
+        )
+    )
+    result = resend.send(
+        sealed,
+        out,
+        expected_result_date=result_date,
+        explanation_cache=cache_path,
+        no_send=True,
+    )
+    assert result["status"] == "not_sent_no_transport_validation"
+    package = json.loads((out / result_date / "EMAIL-PACKAGE.json").read_text())
+    layer = package["global_projection"]["explanation_layer"]
+    assert layer["missing_count"] == 0
+    assert layer["model_io"] is False
+    assert layer["cache_write"] is False
+    assert not (out / result_date / "TRANSPORT-RECEIPT.json").exists()

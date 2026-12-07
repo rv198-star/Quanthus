@@ -223,6 +223,88 @@ def test_dynamic_lead_comes_from_high_ordinal_promotion_pool(tmp_path):
     assert lead["promotion_source"] in ("high_impact_pool", "repair_promoted_dynamic")
 
 
+def test_formal_build_consumes_matching_explanation_artifact(tmp_path):
+    sealed = _fixture(tmp_path)
+    first = operator_mail.build(sealed, tmp_path / "mail")
+    projection = first["global_projection"]
+    rows = []
+    for card in projection["fixed_global_cards"]:
+        rows.extend((card["title"], "fixed", event) for event in card.get("events", []))
+    if projection.get("dynamic_lead_card"):
+        rows.append(("动态主导事件", "dynamic", projection["dynamic_lead_card"]))
+    from quanthus.sentiment.explanations import POLICY_VERSION, SCHEMA, fact_key
+
+    items = {}
+    for perspective, kind, event in rows:
+        pseudo = {
+            "kind": kind,
+            "perspective": perspective,
+            "title": event["title"],
+            "direction_label": event["direction_label"],
+            "impact": event["impact"],
+            "reliability": event["reliability"],
+            "evidence_time": event["evidence_time"],
+        }
+        fact = event["title"][:12]
+        items[fact_key(pseudo)] = {
+            "explanation_sentence": fact + "这一事实说明事件本身已经出现可验证进展。",
+            "why_matters": fact + "影响" + event["impact"] + "的预期，重要性来自事实本身的传导。",
+            "watch": "接下来看" + fact + "是否有后续公告、数据或官方确认。",
+        }
+    artifact = tmp_path / "EXPLANATIONS.json"
+    artifact.write_text(
+        json.dumps(
+            {
+                "schema": SCHEMA,
+                "policy_version": POLICY_VERSION,
+                "model": "offline-test",
+                "generated_at": "2026-12-01T00:00:00+00:00",
+                "items": items,
+            },
+            ensure_ascii=False,
+        )
+    )
+    package = operator_mail.build(sealed, tmp_path / "mail2", explanation_cache=artifact)
+    layer = package["global_projection"]["explanation_layer"]
+    assert layer["model_io"] is False
+    assert layer["cache_write"] is False
+    assert layer["missing_count"] == 0
+    assert "暂缺" not in (tmp_path / "mail2/EMAIL-DRAFT.md").read_text()
+    timing = json.loads((tmp_path / "mail2/TIMING.json").read_text())
+    assert timing["explanation_model_io"] is False
+    assert timing["explanation_cache_write"] is False
+
+
+def test_formal_build_rejects_stale_policy_artifact_as_missing(tmp_path):
+    sealed = _fixture(tmp_path)
+    artifact = tmp_path / "stale.json"
+    artifact.write_text(
+        json.dumps(
+            {
+                "schema": "quanthus.sentiment.explanation-cache.v1",
+                "policy_version": "old-policy",
+                "model": "offline-test",
+                "items": {"sha256:x": {"explanation_sentence": "x", "why_matters": "y", "watch": "z"}},
+            },
+            ensure_ascii=False,
+        )
+    )
+    package = operator_mail.build(sealed, tmp_path / "mail", explanation_cache=artifact)
+    layer = package["global_projection"]["explanation_layer"]
+    assert layer["cache_error"] == "EXPLANATION_CACHE_POLICY_MISMATCH"
+    assert layer["missing_count"] == layer["row_count"]
+
+
+def test_formal_build_survives_invalid_utf8_cache(tmp_path):
+    sealed = _fixture(tmp_path)
+    artifact = tmp_path / "bad.json"
+    artifact.write_bytes(b"\xff\xfe\x00")
+    package = operator_mail.build(sealed, tmp_path / "mail", explanation_cache=artifact)
+    layer = package["global_projection"]["explanation_layer"]
+    assert layer["cache_error"] and layer["cache_error"].startswith("EXPLANATION_CACHE_CORRUPT")
+    assert (tmp_path / "mail/EMAIL-DRAFT.md").is_file()
+
+
 def test_route_promotion_repair_is_bound_to_sealed_forecasts(tmp_path):
     sealed = _fixture(tmp_path)
     package = operator_mail.build(sealed, tmp_path / "mail")

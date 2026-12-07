@@ -216,6 +216,27 @@ def test_same_matter_merge_is_deterministic_across_input_order():
     )
 
 
+def test_macro_stat_anchor_requires_same_indicator_and_observation_period():
+    def key(title):
+        from quanthus.sentiment.global_projection import _same_matter_key
+
+        return _same_matter_key({"title": title, "event_id": "x", "title_missing": False})
+
+    # Same explicit statistic and same month may merge.
+    assert key("美国11月非农负增长 不及预期") == key("11月非农就业数据意外萎缩，美国国债价格飙升。")
+    # Different measures never merge.
+    assert key("美国11月住户调查就业人数增加") != key("美国11月非农就业人数增加")
+    assert key("美国11月ADP就业减少") != key("美国11月非农就业增加")
+    # Generic employment wording is not mapped onto the nonfarm series.
+    assert key("美国11月就业意外负增长 扰动下周美联储议息") != key("11月非农就业数据意外萎缩，美国国债价格飙升。")
+    # Moving averages and comparison years stay separate.
+    assert key("美国11月就业减少") != key("美国11月非农就业的三个月移动平均上升")
+    assert key("美国11月非农就业的三个月移动平均上升") != key("美国11月非农就业人数增加")
+    assert key("“美联储传声筒”Nick Timiraos”评非农数据：截至11月的六个月内，美国私营部门雇主平均新增了6.1万个就业岗位。") != key("11月非农就业数据意外萎缩，美国国债价格飙升。")
+    assert key("相比2025年，美国2026年11月非农就业继续下滑") != key("美国2025年11月非农就业下滑")
+    assert key("美国2025年11月非农就业下滑") != key("美国2026年11月非农就业增加")
+
+
 def test_dynamic_lead_never_repeats_inside_fixed_cards():
     cards_input = [
         _card("fed-event", "TAILWIND", "000300.SH", score="0.9"),

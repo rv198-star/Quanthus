@@ -110,6 +110,8 @@ def send(
     *,
     control: Path | None = None,
     watchlist: Path | None = None,
+    explanation_cache: Path | None = None,
+    no_send: bool = False,
 ) -> dict[str, object]:
     receipt_path = sealed / "SEALED.json"
     publication_path = sealed / "PUBLICATION.json"
@@ -145,8 +147,21 @@ def send(
                 "receipt": str(transport),
                 "idempotency_key": prior["idempotency_key"],
             }
-    build(sealed, package_dir, control=control, watchlist=watchlist)
+    build(
+        sealed,
+        package_dir,
+        control=control,
+        watchlist=watchlist,
+        explanation_cache=explanation_cache,
+    )
     draft = json.loads((package_dir / "EMAIL-PACKAGE.json").read_bytes())
+    if no_send:
+        return {
+            "status": "not_sent_no_transport_validation",
+            "package": str(package_dir / "EMAIL-PACKAGE.json"),
+            "draft": str(package_dir / "EMAIL-DRAFT.md"),
+            "result_date": result_date,
+        }
     api_key, sender, api_url, recipient = _settings()
     idempotency_key = f"p11-759-sealed:{result_date}:{package_sha}"
     payload = {
@@ -274,6 +289,8 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--control", type=Path, default=None)
     parser.add_argument("--watchlist", type=Path, default=None)
+    parser.add_argument("--explanation-cache", type=Path, default=None)
+    parser.add_argument("--no-send", action="store_true")
     args = parser.parse_args()
     sealed = args.sealed
     if not (sealed / "SEALED.json").is_file():
@@ -286,6 +303,8 @@ def main() -> None:
                 expected_result_date=args.result_date,
                 control=args.control,
                 watchlist=args.watchlist,
+                explanation_cache=args.explanation_cache,
+                no_send=args.no_send,
             ),
             ensure_ascii=False,
             sort_keys=True,

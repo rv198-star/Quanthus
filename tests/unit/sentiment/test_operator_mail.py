@@ -204,6 +204,8 @@ def test_chinese_draft_is_complete_five_plus_one_layout(tmp_path):
         "加仓",
         "READY",
         "来源等级未知",
+        "清单外行业",
+        "主导事件是",
     ):
         assert forbidden not in draft
     assert "偏利好" in draft

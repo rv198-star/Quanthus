@@ -73,11 +73,51 @@ def test_overall_assessment_uses_sealed_facts_and_gaps():
     assert "缺失" not in assessment["status"]
 
 
+def test_overall_assessment_judges_environment_from_fixed_facts_not_dynamic_title():
+    cards_input = [
+        _card("quantum-event", "HEADWIND", "515880"),
+        _card("fed-event", "TAILWIND", "000300.SH"),
+    ]
+    result = build_global_projection(
+        cards_input,
+        result_date="2026-12-04",
+        titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
+    )
+    assessment = result["overall_assessment"]
+    assert assessment["environment_judgment"] in {"偏暖", "偏冷", "分歧"}
+    assert "今日市场环境判断为" in assessment["text"]
+    assert "最该盯的风险是" in assessment["text"]
+    assert "主导事件是" not in assessment["text"]
+    assert result["dynamic_lead_card"]["title"] not in assessment["text"]
+
+
+def test_overall_assessment_is_divergent_when_fixed_facts_offset():
+    cards_input = [
+        _card("quantum-event", "HEADWIND", "515880"),
+        _card("policy-event", "TAILWIND", "000300.SH"),
+    ]
+    result = build_global_projection(
+        cards_input,
+        result_date="2026-12-04",
+        titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
+    )
+    assessment = result["overall_assessment"]
+    assert assessment["environment_judgment"] == "分歧"
+    assert "偏利好 1 条" in assessment["text"]
+    assert "偏利空 1 条" in assessment["text"]
+
+
 def test_overall_assessment_marks_input_gaps_without_direction_invention():
     result = build_global_projection([], result_date="2026-12-04", titles={}, topic_config=TOPIC_CONFIG)
     assessment = result["overall_assessment"]
     assert assessment["status"] == "PARTIAL"
     assert "PARTIAL" not in assessment["text"]
+    assert assessment["environment_judgment"] == "资料不足"
+    assert "今日市场环境资料不足" in assessment["text"]
     assert "部分输入" in assessment["text"]
     assert "缺合格输入" in assessment["text"]
     assert "不把缺失输入补成方向判断" in assessment["text"]
@@ -117,8 +157,32 @@ def test_keyword_routing_places_events_in_fixed_perspectives():
     assert cards["industry_supply_chain"]["status"] == "READY"
     assert cards["external_cross_asset"]["status"] == "READY"
     assert cards["macro_policy"]["status"] == "READY"
-    assert cards["market_temperature"]["status"] == "PARTIAL"
-    assert result["dynamic_lead_card"]["title"] == TITLES["fed-event"]
+    assert cards["market_temperature"]["status"] == "UNAVAILABLE"
+    assert result["dynamic_lead_card"]["title"] in {TITLES["fed-event"], TITLES["index-event"]}
+
+
+def test_market_temperature_does_not_use_news_titles_and_lists_missing_market_data():
+    cards_input = [
+        _card("index-event", "HEADWIND", "000300.SH"),
+        _card("fed-event", "TAILWIND", "000300.SH", score="0.9"),
+    ]
+    result = build_global_projection(
+        cards_input,
+        result_date="2026-12-04",
+        titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
+    )
+    temperature = next(
+        card for card in result["fixed_global_cards"] if card["perspective"] == "market_temperature"
+    )
+    assert temperature["status"] == "UNAVAILABLE"
+    assert temperature["events"] == []
+    assert "资料不足" in temperature["fact_summary"]
+    assert temperature["missing_items"] == ["沪深主要宽基指数", "成交额", "涨跌广度", "波动代理"]
+    rendered = json.dumps(temperature, ensure_ascii=False)
+    assert TITLES["index-event"] not in rendered
+    assert "ISM" not in rendered
 
 
 def test_empty_inputs_render_unavailable_placeholders():

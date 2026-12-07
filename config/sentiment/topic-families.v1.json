@@ -1,6 +1,6 @@
 {
   "schema": "quanthus.sentiment.topic-families.v1",
-  "description": "Perspective routing by named topic families. Rules are versioned here, not hardcoded per known case; smoke cases never add keywords.",
+  "description": "Perspective routing by named topic families. Rules are versioned here, not hardcoded per known case; smoke cases never add keywords. Market temperature has no news-title routing family because only governed broad-market, turnover, breadth and volatility products may fill that perspective.",
   "perspectives": [
     {
       "key": "macro_policy",
@@ -28,18 +28,7 @@
       "key": "market_temperature",
       "title": "市场温度与宽基",
       "reason": "A 股整体行情、成交与资金温度",
-      "families": [
-        {
-          "family": "index_breadth",
-          "label": "指数与市场广度",
-          "keywords": ["沪指", "上证", "深成指", "创业板", "科创", "北证", "沪深300", "沪深 300", "A股", "A 股", "两市", "成交额", "涨停", "跌停", "大盘", "指数"]
-        },
-        {
-          "family": "capital_flows",
-          "label": "资金与情绪",
-          "keywords": ["融资", "两融", "新开户", "汇金增持", "回购", "增持", "ETF 资金", "牛市"]
-        }
-      ]
+      "families": []
     },
     {
       "key": "industry_supply_chain",

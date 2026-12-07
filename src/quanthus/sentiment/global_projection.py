@@ -49,7 +49,7 @@ TARGET_LABELS = {
     "GOLD": "黄金",
     "NONFERROUS": "有色金属",
     "HIGH_DIVIDEND": "红利与高股息",
-    "OTHER_SECTOR": "清单外行业",
+    "OTHER_SECTOR": "其他行业（未映射到既有行业清单）",
     "NONE": "无明确对象",
 }
 
@@ -265,7 +265,13 @@ def _overall_assessment(
     hard_risk: list[dict[str, Any]],
     title_missing_count: int,
 ) -> dict[str, Any]:
-    """Summarize the market environment from sealed facts only."""
+    """Judge the market environment from facts already present in fixed cards.
+
+    The dynamic lead may share an underlying event with a fixed card, but it is
+    not an input to this judgment. This keeps the overall assessment from
+    restating the dynamic headline instead of reading the fixed-perspective
+    evidence.
+    """
     ready = sum(1 for card in fixed if card.get("status") == "READY")
     partial = sum(1 for card in fixed if card.get("status") == "PARTIAL")
     unavailable = sum(1 for card in fixed if card.get("status") == "UNAVAILABLE")
@@ -276,25 +282,97 @@ def _overall_assessment(
         gaps.append(f"{partial} 个固定视角只有部分输入")
     if title_missing_count:
         gaps.append(f"{title_missing_count} 张入卡事件标题缺失")
+
+    direction_counts = {"TAILWIND": 0, "HEADWIND": 0, "CONFLICT": 0}
+    fact_titles: list[str] = []
+    headwind_fact: tuple[dict[str, Any], dict[str, Any]] | None = None
+    conflict_fact: tuple[dict[str, Any], dict[str, Any]] | None = None
+    for card in fixed:
+        card_has_fact = False
+        for event in card.get("events", []):
+            direction = str(event.get("direction") or "")
+            if direction in direction_counts:
+                direction_counts[direction] += 1
+                card_has_fact = True
+            if direction == "HEADWIND" and headwind_fact is None:
+                headwind_fact = (card, event)
+            if direction == "CONFLICT" and conflict_fact is None:
+                conflict_fact = (card, event)
+        if card_has_fact:
+            fact_titles.append(str(card.get("title") or "固定视角"))
+
+    tailwind = direction_counts["TAILWIND"]
+    headwind = direction_counts["HEADWIND"]
+    conflict = direction_counts["CONFLICT"]
+    if tailwind > headwind:
+        environment = "偏暖"
+    elif headwind > tailwind:
+        environment = "偏冷"
+    elif tailwind and headwind:
+        environment = "分歧"
+    elif conflict:
+        environment = "分歧"
+    else:
+        environment = "资料不足"
+
+    if fact_titles:
+        basis = "、".join(fact_titles)
+        fact_text = (
+            f"按{basis}卡已入卡事实计，偏利好 {tailwind} 条、偏利空 {headwind} 条、"
+            f"多空冲突 {conflict} 条"
+        )
+    else:
+        fact_text = "固定视角卡没有足够已入卡方向事实"
+
+    if hard_risk:
+        top_risk = hard_risk[0]
+        risk_text = (
+            f"最该盯的风险是{top_risk.get('risk_family', '系统性硬风险')}，"
+            f"影响{top_risk.get('impact', '未映射对象')}"
+        )
+    elif headwind_fact is not None:
+        risk_card, risk_event = headwind_fact
+        risk_text = (
+            f"最该盯的风险是{risk_card.get('title', '固定视角')}中影响{risk_event.get('impact', '未映射对象')}"
+            f"的偏利空事实，后续看{risk_event.get('watch_condition', '后续事实是否延续')}"
+        )
+    elif conflict_fact is not None:
+        risk_card, risk_event = conflict_fact
+        risk_text = (
+            f"最该盯的风险是{risk_card.get('title', '固定视角')}中影响{risk_event.get('impact', '未映射对象')}"
+            "的多空分歧事实，后续看单一事实能否落地"
+        )
+    elif gaps:
+        risk_text = f"最该盯的风险是输入缺口：{'、'.join(gaps)}"
+    else:
+        risk_text = "当前固定视角事实未列出需要单独置顶的首要风险"
+
+    status = "PARTIAL" if gaps else "READY"
+    gap_text = "；".join(gaps) if gaps else "四个固定视角输入完整"
+    status_label = {"READY": "完整", "PARTIAL": "部分输入", "UNAVAILABLE": "不可用"}.get(status, status)
+    if environment == "资料不足":
+        environment_text = "今日市场环境资料不足，不能形成偏暖、偏冷或分歧判断"
+    else:
+        environment_text = f"今日市场环境判断为{environment}"
+    if gaps:
+        input_text = f"输入状态为{status_label}：{gap_text}；该判断只覆盖已有事实，不把缺失输入补成方向判断。"
+    else:
+        input_text = f"{gap_text}；该判断覆盖四个固定视角已有事实。"
+    text = f"{fact_text}，{environment_text}。{risk_text}。{input_text}"
+
     if dynamic is None:
-        lead_text = "今日没有合格的动态主导事件候选"
         direction_label = "方向不明"
         impact = "未映射对象"
     else:
         direction_label = str(dynamic.get("direction_label") or "方向不明")
         impact = str(dynamic.get("impact") or "未映射对象")
-        lead_text = f"主导事件是{dynamic['title']}，方向判断为{direction_label}，影响对象为{impact}"
-    if hard_risk:
-        risk_text = f"同时有 {len(hard_risk)} 项硬风险需要优先核对"
-    else:
-        risk_text = "未发现需要置顶的系统性硬风险"
-    status = "PARTIAL" if gaps else "READY"
-    gap_text = "；".join(gaps) if gaps else "四个固定视角输入完整"
-    status_label = {"READY": "完整", "PARTIAL": "部分输入", "UNAVAILABLE": "不可用"}.get(status, status)
-    text = f"{lead_text}；{risk_text}。{gap_text}，因此今日市场环境按{status_label}读取，不把缺失输入补成方向判断。"
     return {
         "status": status,
         "text": text,
+        "environment_judgment": environment,
+        "direction_fact_counts": dict(direction_counts),
+        "fact_perspectives": fact_titles,
+        "primary_risk": risk_text,
         "lead_direction_label": direction_label,
         "lead_impact": impact,
         "fixed_ready_count": ready,
@@ -323,41 +401,45 @@ def _fixed_card(
             "title": title,
             "status": "UNAVAILABLE",
             "fact_summary": (
-                "当日无可用的市场行情与广度数据，本视角无法形成判断。"
+                "资料不足：当日没有合格的沪深主要宽基、成交额、涨跌广度或波动代理数据，"
+                "本视角不形成市场温度判断。"
                 if perspective_key == "market_temperature"
                 else "今日输入中没有可归入本视角的合格事件，保留资料缺口。"
             ),
-            "missing_items": [missing] if missing else [],
+            "missing_items": (
+                ["沪深主要宽基指数", "成交额", "涨跌广度", "波动代理"]
+                if perspective_key == "market_temperature"
+                else ([missing] if missing else [])
+            ),
             "events": [],
         }
     status = "READY"
-    if perspective_key == "market_temperature":
-        status = "PARTIAL"
     events = []
     for entry in entries:
         events.append(
             {
                 "title": entry["title"],
+                "direction": entry["direction"],
                 "direction_label": entry["direction_label"],
                 "impact": "、".join(entry["impact_labels"]),
                 "why_matters": _why_matters(perspective_key, entry),
                 "explanation_sentence": _event_explanation(perspective_key, entry),
                 "reliability": entry["reliability"],
                 "watch": entry["watch"],
+                "watch_condition": entry["watch_condition"],
                 "title_missing": entry["title_missing"],
                 "evidence_time": entry["evidence_time"],
             }
         )
     titles_joined = "；".join(e["title"] for e in events)
     fact = f"本视角今日命中 {len(events)} 条入卡事件：{titles_joined[:180]}"
-    missing = ["当日无行情与广度指标，温度判断不完整"] if status == "PARTIAL" else []
     return {
         "card_id": f"{result_date}:{perspective_key}",
         "perspective": perspective_key,
         "title": title,
         "status": status,
         "fact_summary": fact,
-        "missing_items": missing,
+        "missing_items": [],
         "events": events,
     }
 

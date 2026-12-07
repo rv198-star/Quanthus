@@ -177,16 +177,17 @@ def test_chinese_draft_is_complete_five_plus_one_layout(tmp_path):
     operator_mail.build(sealed, tmp_path / "mail", control=control)
     draft = (tmp_path / "mail/EMAIL-DRAFT.md").read_text()
     for section in (
-        "一、四个固定视角",
-        "二、动态主导事件",
-        "三、硬风险",
-        "四、持仓与观察清单",
-        "五、数据缺口与限制",
+        "一、总判断",
+        "二、系统性硬风险",
+        "三、四个固定视角",
+        "四、动态主导事件",
+        "五、持仓与观察清单",
+        "六、数据缺口与限制",
     ):
         assert section in draft
     for perspective in ("宏观与政策", "市场温度与宽基", "行业与产业链", "外部市场与跨资产"):
         assert perspective in draft
-    for question in ("发生了什么", "影响哪里", "为何重要", "证据多可靠", "接下来看什么"):
+    for question in ("发生了什么", "影响哪里", "一句解释", "为何重要", "证据多可靠", "接下来看什么"):
         assert question in draft
     assert TITLE in draft
     for forbidden in (

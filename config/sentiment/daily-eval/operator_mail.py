@@ -265,6 +265,7 @@ def _render_event(lines: list[str], event: dict[str, Any], index: int | None = N
     prefix = f"{index}. " if index is not None else ""
     lines.append(f"{prefix}发生了什么：{event['title']}（判断：{event['direction_label']}）")
     lines.append(f"　影响哪里：{event['impact']}")
+    lines.append(f"　一句解释：{event.get('explanation_sentence', event['why_matters'])}")
     lines.append(f"　为何重要：{event['why_matters']}")
     lines.append(f"　证据多可靠：{event['reliability']}")
     lines.append(f"　接下来看什么：{event['watch']}")
@@ -276,11 +277,27 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
     lines = [
         "Subject: Quanthus 舆情日报 " + package["result_date"],
         "",
-        package["summary"],
+        "一、总判断",
         "",
-        "一、四个固定视角",
+        projection.get("overall_assessment", {}).get("text", package["summary"]),
+        "",
+        "二、系统性硬风险",
         "",
     ]
+    if not projection["hard_risk_alerts"]:
+        lines.extend(["今日入卡事件中没有触发硬风险列示的事件。", ""])
+    else:
+        for index, alert in enumerate(projection["hard_risk_alerts"], start=1):
+            lines.append(
+                f"{index}. {alert['title']}（{alert['direction_label']}，影响：{alert['impact']}）"
+            )
+            lines.append(f"　证据多可靠：{alert['reliability']}")
+            lines.append(f"　接下来看什么：{alert['watch']}")
+            lines.append("")
+    lines.extend([
+        "三、四个固定视角",
+        "",
+    ])
     for card in projection["fixed_global_cards"]:
         status = card["status"]
         label = STATUS_LABELS.get(status, status)
@@ -294,24 +311,13 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
         lines.append("")
         for index, event in enumerate(card["events"], start=1):
             _render_event(lines, event, index)
-    lines.extend(["二、动态主导事件", ""])
+    lines.extend(["四、动态主导事件", ""])
     dynamic = projection["dynamic_lead_card"]
     if dynamic is None:
         lines.extend(["今日没有合格的动态主导事件候选。", ""])
     else:
         _render_event(lines, dynamic)
-    lines.extend(["三、硬风险", ""])
-    if not projection["hard_risk_alerts"]:
-        lines.extend(["今日入卡事件中没有触发硬风险列示的事件。", ""])
-    else:
-        for index, alert in enumerate(projection["hard_risk_alerts"], start=1):
-            lines.append(
-                f"{index}. {alert['title']}（{alert['direction_label']}，影响：{alert['impact']}）"
-            )
-            lines.append(f"　证据多可靠：{alert['reliability']}")
-            lines.append(f"　接下来看什么：{alert['watch']}")
-            lines.append("")
-    lines.extend(["四、持仓与观察清单", ""])
+    lines.extend(["五、持仓与观察清单", ""])
     watchlist = projection["watchlist_sections"]
     if not watchlist["configured"]:
         lines.extend(["持仓与观察清单尚未配置正式来源，本板块暂以未配置呈现。", ""])
@@ -327,7 +333,7 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
             else:
                 lines.append(f"- 【{kind}】{entry['label']}：今日无相关入卡事件。")
         lines.append("")
-    lines.extend(["五、数据缺口与限制", ""])
+    lines.extend(["六、数据缺口与限制", ""])
     slot_status = package.get("slot_status") or {}
     admitted = sum(1 for slot in slot_status.values() if slot.get("accepted"))
     empty = sum(1 for slot in slot_status.values() if slot.get("status") == "EMPTY")

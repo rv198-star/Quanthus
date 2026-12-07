@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-SCHEMA = "quanthus.sentiment.global-projection.v5"
+SCHEMA = "quanthus.sentiment.global-projection.v6"
 
 # Perspective identity and reader-facing reason only. Routing keywords live in the
 # versioned topic-family configuration; there is deliberately no embedded keyword
@@ -233,6 +233,19 @@ def _why_matters(perspective_key: str, entry: dict[str, Any]) -> str:
     )
 
 
+def _event_explanation(perspective_key: str, entry: dict[str, Any]) -> str:
+    """Return one bounded explanation sentence from sealed card facts."""
+    perspective = PERSPECTIVE_TITLES.get(perspective_key, "该视角")
+    scope = "、".join(entry["impact_labels"])
+    direction = entry["direction_label"]
+    if entry["title_missing"]:
+        return f"这条事件标题缺失，只能按{perspective}的候选记录保守处理，证据完整性不足。"
+    return (
+        f"这条事件属于{perspective}的高材料性候选，方向判断为{direction}，"
+        f"主要影响{scope}；其重要性取决于后续披露是否证实该事实。"
+    )
+
+
 def _anchor_and_condition(title: str) -> tuple[str, str]:
     """Return the frozen object-driven explanation inputs.
 
@@ -244,6 +257,51 @@ def _anchor_and_condition(title: str) -> tuple[str, str]:
     depend on case-specific title matching.
     """
     return "", "事件主体或官方渠道的后续披露是否证实或修正该说法"
+
+
+def _overall_assessment(
+    fixed: list[dict[str, Any]],
+    dynamic: dict[str, Any] | None,
+    hard_risk: list[dict[str, Any]],
+    title_missing_count: int,
+) -> dict[str, Any]:
+    """Summarize the market environment from sealed facts only."""
+    ready = sum(1 for card in fixed if card.get("status") == "READY")
+    partial = sum(1 for card in fixed if card.get("status") == "PARTIAL")
+    unavailable = sum(1 for card in fixed if card.get("status") == "UNAVAILABLE")
+    gaps = []
+    if unavailable:
+        gaps.append(f"{unavailable} 个固定视角缺合格输入")
+    if partial:
+        gaps.append(f"{partial} 个固定视角只有部分输入")
+    if title_missing_count:
+        gaps.append(f"{title_missing_count} 张入卡事件标题缺失")
+    if dynamic is None:
+        lead_text = "今日没有合格的动态主导事件候选"
+        direction_label = "方向不明"
+        impact = "未映射对象"
+    else:
+        direction_label = str(dynamic.get("direction_label") or "方向不明")
+        impact = str(dynamic.get("impact") or "未映射对象")
+        lead_text = f"主导事件是{dynamic['title']}，方向判断为{direction_label}，影响对象为{impact}"
+    if hard_risk:
+        risk_text = f"同时有 {len(hard_risk)} 项硬风险需要优先核对"
+    else:
+        risk_text = "未发现需要置顶的系统性硬风险"
+    status = "PARTIAL" if gaps else "READY"
+    gap_text = "；".join(gaps) if gaps else "四个固定视角输入完整"
+    text = f"{lead_text}；{risk_text}。{gap_text}，因此今日市场环境按{status}读取，不把缺失输入补成方向判断。"
+    return {
+        "status": status,
+        "text": text,
+        "lead_direction_label": direction_label,
+        "lead_impact": impact,
+        "fixed_ready_count": ready,
+        "fixed_partial_count": partial,
+        "fixed_unavailable_count": unavailable,
+        "hard_risk_count": len(hard_risk),
+        "input_gaps": gaps,
+    }
 
 
 def _fixed_card(
@@ -282,6 +340,7 @@ def _fixed_card(
                 "direction_label": entry["direction_label"],
                 "impact": "、".join(entry["impact_labels"]),
                 "why_matters": _why_matters(perspective_key, entry),
+                "explanation_sentence": _event_explanation(perspective_key, entry),
                 "reliability": entry["reliability"],
                 "watch": entry["watch"],
                 "title_missing": entry["title_missing"],
@@ -393,6 +452,10 @@ def build_global_projection(
                 else f"今日没有高影响晋升候选，该事件按同一四维规则在入卡事件中居前，"
                 f"影响对象为{'、'.join(lead['impact_labels'])}。"
             ),
+            "explanation_sentence": (
+                f"这条事件在今日高影响候选中按四维排序居前，方向判断为{lead['direction_label']}，"
+                f"主要影响{'、'.join(lead['impact_labels'])}；其主导性取决于后续事实是否延续。"
+            ),
             "reliability": lead["reliability"],
             "watch": lead["watch"],
             "title_missing": lead["title_missing"],
@@ -442,9 +505,11 @@ def build_global_projection(
                 }
             )
 
+    title_missing_count = sum(1 for _c, e in entries if e["title_missing"])
     return {
         "schema": SCHEMA,
         "result_date": result_date,
+        "overall_assessment": _overall_assessment(fixed, dynamic, hard_risk, title_missing_count),
         "fixed_global_cards": fixed,
         "dynamic_lead_card": dynamic,
         "hard_risk_alerts": hard_risk,
@@ -453,7 +518,7 @@ def build_global_projection(
             "entries": watch_entries,
         },
         "event_card_count": len(event_cards),
-        "title_missing_count": sum(1 for _c, e in entries if e["title_missing"]),
+        "title_missing_count": title_missing_count,
     }
 
 

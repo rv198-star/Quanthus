@@ -54,6 +54,48 @@ def test_projection_has_four_fixed_perspectives_plus_dynamic_slot():
     assert result["event_card_count"] == 1
 
 
+def test_overall_assessment_uses_sealed_facts_and_gaps():
+    cards_input = [
+        _card("quantum-event", "HEADWIND", "515880"),
+        _card("fed-event", "TAILWIND", "000300.SH"),
+    ]
+    result = build_global_projection(
+        cards_input,
+        result_date="2026-12-04",
+        titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
+    )
+    assessment = result["overall_assessment"]
+    assert assessment["text"]
+    assert assessment["lead_direction_label"] in {"偏利好", "偏利空", "方向不明", "多空冲突"}
+    assert assessment["fixed_ready_count"] >= 1
+    assert "缺失" not in assessment["status"]
+
+
+def test_overall_assessment_marks_input_gaps_without_direction_invention():
+    result = build_global_projection([], result_date="2026-12-04", titles={}, topic_config=TOPIC_CONFIG)
+    assessment = result["overall_assessment"]
+    assert assessment["status"] == "PARTIAL"
+    assert "缺合格输入" in assessment["text"]
+    assert "不把缺失输入补成方向判断" in assessment["text"]
+
+
+def test_fixed_events_carry_one_explanation_sentence():
+    cards_input = [_card("quantum-event", "HEADWIND", "515880")]
+    result = build_global_projection(
+        cards_input,
+        result_date="2026-12-04",
+        titles=TITLES,
+        promotion_pool=cards_input,
+        topic_config=TOPIC_CONFIG,
+    )
+    industry = next(card for card in result["fixed_global_cards"] if card["perspective"] == "industry_supply_chain")
+    sentence = industry["events"][0]["explanation_sentence"]
+    assert sentence.startswith("这条事件属于")
+    assert sentence.endswith("证实该事实。")
+
+
 def test_keyword_routing_places_events_in_fixed_perspectives():
     cards_input = [
         _card("quantum-event", "HEADWIND", "515880"),

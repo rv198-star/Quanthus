@@ -15,6 +15,7 @@ import json
 import os
 import re
 import tempfile
+import time
 import unicodedata
 import urllib.error
 import urllib.request
@@ -49,11 +50,29 @@ def fact_key(row: dict[str, Any]) -> str:
     return "sha256:" + hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
-def load_cache(path: Path | None) -> dict[str, dict[str, str]]:
+def default_cache_path(output: Path, result_date: str) -> Path:
+    """Return the conventional per-day explanation artifact beside one output package."""
+    return Path(output).parent / "explanation-cache" / f"{result_date}.json"
+
+
+def load_cache(path: Path | None) -> tuple[dict[str, dict[str, str]], str | None]:
+    """Read a cache artifact, treating corruption as a bounded cache miss.
+
+    A damaged artifact must not prevent the factual daily report. The caller gets
+    an explicit error string for the audit metadata and continues with an empty
+    cache; valid rows are still reused.
+    """
     if path is None or not Path(path).is_file():
-        return {}
-    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        return {}, None
+    try:
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        return {}, f"EXPLANATION_CACHE_CORRUPT:{type(error).__name__}"
+    if not isinstance(payload, dict) or payload.get("schema") != SCHEMA:
+        return {}, "EXPLANATION_CACHE_SCHEMA_MISMATCH"
     rows = payload.get("items", {}) if isinstance(payload, dict) else {}
+    if not isinstance(rows, dict):
+        return {}, "EXPLANATION_CACHE_ITEMS_INVALID"
     result: dict[str, dict[str, str]] = {}
     for key, row in rows.items():
         if not isinstance(row, dict):
@@ -61,7 +80,7 @@ def load_cache(path: Path | None) -> dict[str, dict[str, str]]:
         values = {field: str(row.get(field) or "") for field in EXPLANATION_FIELDS}
         if all(values.values()):
             result[str(key)] = values
-    return result
+    return result, None
 
 
 def write_cache(path: Path, rows: dict[str, dict[str, str]], *, model: str, generated_at: str) -> None:
@@ -277,6 +296,7 @@ def apply_explanations(
     generator: Callable[[list[dict[str, str]]], str] | None = None,
     update_cache: dict[str, dict[str, str]] | None = None,
     batch_size: int = 8,
+    deadline_monotonic: float | None = None,
 ) -> dict[str, Any]:
     """Overlay validated model explanations onto display fields.
 
@@ -303,9 +323,14 @@ def apply_explanations(
             missing.append((index, row))
     generated_count = 0
     failed_count = 0
+    deadline_hit = False
     if generator and missing:
         batch_size = max(1, int(batch_size))
         for start in range(0, len(missing), batch_size):
+            if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                failed_count += len(missing) - start
+                deadline_hit = True
+                break
             batch = missing[start : start + batch_size]
             prompt_rows = [row for _index, row in batch]
             try:
@@ -342,6 +367,7 @@ def apply_explanations(
         "row_count": len(rows),
         "missing_count": statuses.count("MISSING"),
         "cache_used": cache_used,
+        "deadline_exceeded": deadline_hit,
     }
     return result
 

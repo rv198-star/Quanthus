@@ -18,6 +18,23 @@ from operator_mail import build
 RECIPIENT = "61718@qq.com"
 
 
+def resolve_explanation_live(value: bool | None) -> bool:
+    """Resolve the shared production explanation contract.
+
+    The actual notifier path defaults to live model generation because that is
+    the production entry contract; tests and no-send reproduction can disable it
+    explicitly through the environment without changing cron lines.
+    """
+    if value is not None:
+        return bool(value)
+    return os.environ.get("QUANTHUS_P11_EXPLANATION_LIVE", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -110,6 +127,9 @@ def send(
     *,
     control: Path | None = None,
     watchlist: Path | None = None,
+    explanation_cache: Path | None = None,
+    explanation_live: bool | None = None,
+    no_send: bool = False,
 ) -> dict[str, object]:
     receipt_path = sealed / "SEALED.json"
     publication_path = sealed / "PUBLICATION.json"
@@ -145,8 +165,22 @@ def send(
                 "receipt": str(transport),
                 "idempotency_key": prior["idempotency_key"],
             }
-    build(sealed, package_dir, control=control, watchlist=watchlist)
+    build(
+        sealed,
+        package_dir,
+        control=control,
+        watchlist=watchlist,
+        explanation_cache=explanation_cache,
+        explanation_live=resolve_explanation_live(explanation_live),
+    )
     draft = json.loads((package_dir / "EMAIL-PACKAGE.json").read_bytes())
+    if no_send:
+        return {
+            "status": "not_sent_no_transport_validation",
+            "package": str(package_dir / "EMAIL-PACKAGE.json"),
+            "draft": str(package_dir / "EMAIL-DRAFT.md"),
+            "result_date": result_date,
+        }
     api_key, sender, api_url, recipient = _settings()
     idempotency_key = f"p11-759-sealed:{result_date}:{package_sha}"
     payload = {
@@ -274,6 +308,14 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--control", type=Path, default=None)
     parser.add_argument("--watchlist", type=Path, default=None)
+    parser.add_argument("--explanation-cache", type=Path, default=None)
+    parser.add_argument(
+        "--explanation-live",
+        choices=("auto", "on", "off"),
+        default="auto",
+        help="auto uses the production default live explanation contract; off replays only cache artifacts.",
+    )
+    parser.add_argument("--no-send", action="store_true")
     args = parser.parse_args()
     sealed = args.sealed
     if not (sealed / "SEALED.json").is_file():
@@ -286,6 +328,13 @@ def main() -> None:
                 expected_result_date=args.result_date,
                 control=args.control,
                 watchlist=args.watchlist,
+                explanation_cache=args.explanation_cache,
+                explanation_live=(
+                    None
+                    if args.explanation_live == "auto"
+                    else args.explanation_live == "on"
+                ),
+                no_send=args.no_send,
             ),
             ensure_ascii=False,
             sort_keys=True,

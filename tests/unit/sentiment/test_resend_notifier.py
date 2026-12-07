@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -12,6 +13,8 @@ spec = importlib.util.spec_from_file_location("resend_notifier", MODULE)
 resend = importlib.util.module_from_spec(spec)
 assert spec.loader is not None
 spec.loader.exec_module(resend)
+
+os.environ["QUANTHUS_P11_EXPLANATION_LIVE"] = "0"
 
 
 def fixture(tmp_path):
@@ -174,3 +177,66 @@ def test_input_window_incomplete_writes_named_skip_receipt(tmp_path, monkeypatch
     saved = json.loads(transport.read_text())
     assert saved["delivery_status"] == "not_sent_input_incomplete"
     assert saved["attempts"] == 0
+
+
+def test_notifier_no_send_uses_same_explanation_cache(tmp_path):
+    sealed = fixture(tmp_path)
+    out = tmp_path / "out"
+    result_date = "2026-12-01"
+    preliminary = resend.build(
+        sealed,
+        tmp_path / "preliminary",
+        explanation_cache=None,
+        explanation_live=False,
+    )
+    rows = []
+    for card in preliminary["global_projection"]["fixed_global_cards"]:
+        for event in card.get("events", []):
+            rows.append((card["title"], "fixed", event))
+    if preliminary["global_projection"].get("dynamic_lead_card"):
+        rows.append(("动态主导事件", "dynamic", preliminary["global_projection"]["dynamic_lead_card"]))
+    cache = {}
+    for perspective, kind, event in rows:
+        pseudo = {
+            "kind": kind,
+            "perspective": perspective,
+            "title": event["title"],
+            "direction_label": event["direction_label"],
+            "impact": event["impact"],
+            "reliability": event["reliability"],
+            "evidence_time": event["evidence_time"],
+        }
+        from quanthus.sentiment.explanations import fact_key
+
+        fact = event["title"][:12]
+        cache[fact_key(pseudo)] = {
+            "explanation_sentence": fact + "这一事实说明事件本身已经出现可验证进展。",
+            "why_matters": fact + "影响" + event["impact"] + "的预期，重要性来自事实本身的传导。",
+            "watch": "接下来看" + fact + "是否有后续公告、数据或官方确认。",
+        }
+    cache_path = tmp_path / "explanations.json"
+    cache_path.write_text(
+        json.dumps(
+            {
+                "schema": "quanthus.sentiment.explanation-cache.v1",
+                "model": "offline-test",
+                "generated_at": "2026-12-01T00:00:00+00:00",
+                "items": cache,
+            },
+            ensure_ascii=False,
+        )
+    )
+    result = resend.send(
+        sealed,
+        out,
+        expected_result_date=result_date,
+        explanation_cache=cache_path,
+        explanation_live=False,
+        no_send=True,
+    )
+    assert result["status"] == "not_sent_no_transport_validation"
+    package = json.loads((out / result_date / "EMAIL-PACKAGE.json").read_text())
+    layer = package["global_projection"]["explanation_layer"]
+    assert layer["missing_count"] == 0
+    assert layer["live_requested"] is False
+    assert not (out / result_date / "TRANSPORT-RECEIPT.json").exists()

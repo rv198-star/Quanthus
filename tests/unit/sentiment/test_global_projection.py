@@ -240,6 +240,18 @@ def test_same_matter_merge_is_deterministic_across_input_order():
     )
 
 
+def test_macro_stat_anchor_separates_adp_years_and_averaging_windows():
+    def key(title):
+        from quanthus.sentiment.global_projection import _same_matter_key
+
+        return _same_matter_key({"title": title, "event_id": "x", "title_missing": False})
+
+    assert key("美国11月ADP就业减少") != key("美国11月非农就业增加")
+    assert key("美国2025年11月非农就业减少") != key("美国2026年11月非农就业增加")
+    assert key("美国截至11月的六个月内私营部门平均新增就业") != key("11月非农就业数据意外萎缩，美国国债价格飙升。")
+    assert key("美国11月就业意外负增长 扰动下周美联储议息") == key("11月非农就业数据意外萎缩，美国国债价格飙升。")
+
+
 def test_dynamic_lead_never_repeats_inside_fixed_cards():
     cards_input = [
         _card("fed-event", "TAILWIND", "000300.SH", score="0.9"),

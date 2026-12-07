@@ -120,3 +120,29 @@ def test_parse_generated_json_accepts_object_and_rejects_missing_items():
         assert "ITEMS" in str(error)
     else:
         raise AssertionError("missing items must fail")
+
+
+def test_corrupt_cache_is_bounded_miss(tmp_path):
+    from quanthus.sentiment.explanations import load_cache
+
+    path = tmp_path / "broken.json"
+    path.write_text("{not json")
+    rows, error = load_cache(path)
+    assert rows == {}
+    assert error and error.startswith("EXPLANATION_CACHE_CORRUPT")
+
+
+def test_zero_deadline_leaves_rows_missing_without_generator_effect():
+    import time
+
+    def generator(messages):
+        raise AssertionError("generator should not be called after deadline")
+
+    result = apply_explanations(
+        _projection(),
+        generator=generator,
+        update_cache={},
+        deadline_monotonic=time.monotonic() - 0.01,
+    )
+    assert result["explanation_layer"]["deadline_exceeded"] is True
+    assert result["fixed_global_cards"][0]["events"][0]["explanation_sentence"] == PLACEHOLDER

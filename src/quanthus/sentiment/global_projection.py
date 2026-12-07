@@ -292,7 +292,9 @@ def _same_matter_key(entry: dict[str, Any]) -> str:
 
 _MACRO_COUNTRIES = ("美国", "中国", "日本", "欧元区", "英国", "德国", "法国")
 _MACRO_STATS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("就业", ("非农", "就业")),
+    ("adp就业", ("adp就业", "adp")),
+    ("非农就业", ("非农",)),
+    ("就业", ("就业",)),
     ("通胀", ("cpi", "通胀", "消费者物价")),
     ("利率决议", ("利率决议", "加息", "降息", "美联储议息")),
     ("经济增长", ("gdp", "国内生产总值")),
@@ -305,8 +307,10 @@ def _macro_stat_anchor(title: str) -> str | None:
     """Canonicalize month-specific major macro statistics across wording variants.
 
     This is a small controlled vocabulary of recurring official statistics, not a
-    case-derived smoke keyword list. The month number remains part of the key, so
-    different months never merge.
+    case-derived smoke keyword list. A merge key is formed only when both the
+    statistic family and the observation period are explicit. The month number
+    remains part of the key, explicit years win over unmarked years, and a longer
+    averaging window never merges with the single-month print.
     """
     normalized = unicodedata.normalize("NFKC", title).lower()
     month = re.search(r"(?<![\d.])(\d{1,2})月(?![\d.])", normalized)
@@ -319,9 +323,28 @@ def _macro_stat_anchor(title: str) -> str | None:
         (name for name, terms in _MACRO_STATS if any(term in normalized for term in terms)),
         None,
     )
+    if stat == "就业" and country == "美国":
+        # In US macro headlines, a month-qualified generic employment print is the
+        # same establishment/nonfarm series unless the title names a different
+        # measure such as ADP or an averaging window. Longer averages remain
+        # separate below because their observation period is different.
+        stat = "非农就业"
     if stat is None:
         return None
-    return f"macrostat:{country}:{int(month.group(1))}月:{stat}"
+    explicit_year = re.search(r"(20\d{2})\s*年", normalized)
+    year_key = explicit_year.group(1) if explicit_year else "年份未明"
+    chinese_months = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+    averaging = re.search(r"(\d{1,2}|[一二两三四五六七八九十])\s*个?月\s*(?:内|平均|均值)", normalized)
+    if averaging:
+        raw_span = averaging.group(1)
+        span = int(raw_span) if raw_span.isdigit() else chinese_months.get(raw_span, 1)
+    else:
+        span = 1
+    if span > 1:
+        period_key = f"截至{int(month.group(1))}月的{span}个月均值"
+    else:
+        period_key = f"{int(month.group(1))}月"
+    return f"macrostat:{country}:{year_key}:{period_key}:{stat}"
 
 
 def _merge_directions(directions: list[str]) -> str:

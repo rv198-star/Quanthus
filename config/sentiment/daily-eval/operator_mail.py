@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any
 from quanthus.sentiment.explanations import (
     apply_explanations,
     chat_json_completion,
+    default_cache_path,
     load_cache as load_explanation_cache,
     write_cache as write_explanation_cache,
 )
@@ -439,11 +441,19 @@ def build(
         promotion_pool=promotion_pool,
         topic_config=topic_config,
     )
-    cache_rows = load_explanation_cache(explanation_cache)
+    if explanation_cache is None:
+        explanation_cache = default_cache_path(output, receipt["result_date"])
+    cache_rows, cache_error = load_explanation_cache(explanation_cache)
     update_rows: dict[str, dict[str, str]] = dict(cache_rows)
     generator = None
     explanation_model = os.environ.get("QUANTHUS_P11_EXPLANATION_MODEL", "deepseek-v4.1-flash")
     explanation_error = None
+    try:
+        total_budget = float(os.environ.get("QUANTHUS_P11_EXPLANATION_TOTAL_SECONDS", "90"))
+    except ValueError:
+        total_budget = 90.0
+    deadline = time.monotonic() + max(0.0, total_budget)
+    started = time.monotonic()
     if explanation_live:
         api_key = os.environ.get("QUANTHUS_DECISION_KEY_MAGPIE", "").strip()
         if not api_key:
@@ -453,22 +463,31 @@ def build(
             completion = chat_json_completion
 
             def generator(messages: list[dict[str, str]]) -> str:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.5:
+                    raise TimeoutError("EXPLANATION_TOTAL_DEADLINE")
                 return completion(
                     messages,
                     api_key=api_key,
                     base_url=base_url,
                     model=explanation_model,
+                    timeout_seconds=min(60.0, remaining),
                 )
 
     global_projection = apply_explanations(
         global_projection,
-        cache=cache_rows if explanation_cache is not None else None,
+        cache=cache_rows,
         generator=generator,
         update_cache=update_rows,
+        deadline_monotonic=deadline if generator is not None else None,
     )
     layer = global_projection.get("explanation_layer", {})
     layer["live_requested"] = bool(explanation_live)
     layer["model"] = explanation_model if explanation_live else None
+    layer["total_time_budget_seconds"] = total_budget
+    layer["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    if cache_error:
+        layer["cache_error"] = cache_error
     if explanation_error:
         layer["setup_error"] = explanation_error
     global_projection["explanation_layer"] = layer

@@ -518,3 +518,51 @@ def test_formal_entry_unbound_session_degrades_temperature_news_preserved(tmp_pa
     assert card["status"] == "UNAVAILABLE"
     assert package["cards"]
     assert package["global_projection"]["dynamic_lead_card"] is not None
+
+
+def test_formal_entry_nonfinite_values_degrade_news_uninterrupted(tmp_path):
+    # high-priority regression: SHA-valid, JSON-parseable facts carrying NaN,
+    # Infinity or out-of-range numbers must degrade the market temperature alone
+    # inside the same formal build; the news draft must still be written
+    cases = {
+        "amount-nan": lambda p: p["turnover"].__setitem__("amount_cny", "NaN"),
+        "amount-inf": lambda p: p["turnover"].__setitem__("amount_cny", "Infinity"),
+        "amount-huge": lambda p: p["turnover"].__setitem__("amount_cny", "1e30"),
+        "amount-negative": lambda p: p["turnover"].__setitem__("amount_cny", "-5"),
+        "close-inf": lambda p: p["broad_indexes"][0].__setitem__("close", "Infinity"),
+        "close-negative": lambda p: p["broad_indexes"][0].__setitem__("close", "-3600"),
+        "close-overflow": lambda p: p["broad_indexes"][0].__setitem__("close", "1e30"),
+        "ratio-nan": lambda p: p["broad_indexes"][0].__setitem__("change_ratio", "NaN"),
+        "ratio-absurd": lambda p: p["broad_indexes"][0].__setitem__("change_ratio", "0.9"),
+        "ratio-inf": lambda p: p["broad_indexes"][0].__setitem__("change_ratio", "-Infinity"),
+        "breadth-negative": lambda p: p["breadth"].__setitem__("advancing", -1),
+        "breadth-huge": lambda p: p["breadth"].__setitem__("advancing", 10**9),
+        "volume-huge": lambda p: p["turnover"].__setitem__("volume_shares", 10**18),
+    }
+    for label, mutate in cases.items():
+        root = tmp_path / label
+        root.mkdir()
+        sealed = _fixture(root)
+        payload = _market_facts_payload()
+        mutate(payload)
+        _bind_market(sealed, payload)
+        package = operator_mail.build(sealed, root / "out")
+        binding = package["market_facts_binding"]
+        assert binding["status"] == "UNAVAILABLE", label
+        assert binding["reason"] and "INVALID" in binding["reason"], (label, binding["reason"])
+        card = next(c for c in package["global_projection"]["fixed_global_cards"] if c["perspective"] == "market_temperature")
+        assert card["status"] == "UNAVAILABLE", label
+        assert package["cards"], label
+        assert (root / "out" / "EMAIL-DRAFT.md").is_file(), label
+
+
+def test_formal_entry_reasonable_edge_values_stay_ready(tmp_path):
+    # the sanity bounds must not reject real packages: large turnover and deep
+    # one-day moves within historical daily-limit range remain valid input
+    sealed = _fixture(tmp_path)
+    payload = _market_facts_payload()
+    payload["turnover"]["amount_cny"] = "2000000000000.00"
+    payload["broad_indexes"][0]["change_ratio"] = "-0.10"
+    _bind_market(sealed, payload)
+    package = operator_mail.build(sealed, tmp_path / "out")
+    assert package["market_facts_binding"]["status"] == "READY"

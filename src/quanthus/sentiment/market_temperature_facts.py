@@ -387,6 +387,10 @@ def validate_facts_snapshot(
         type(breadth.get(key)) is int for key in ("advancing", "declining", "unchanged")
     ):
         raise MarketFactsError("MARKET_FACTS_BREADTH_INVALID")
+    for key in ("advancing", "declining", "unchanged"):
+        value = breadth.get(key)
+        if not 0 <= value <= 1_000_000:
+            raise MarketFactsError("MARKET_FACTS_BREADTH_INVALID")
     turnover = facts.get("turnover")
     if not isinstance(turnover, dict):
         raise MarketFactsError("MARKET_FACTS_TURNOVER_INVALID")
@@ -394,10 +398,14 @@ def validate_facts_snapshot(
     if not isinstance(amount_text, str) or not amount_text:
         raise MarketFactsError("MARKET_FACTS_TURNOVER_MISSING")
     try:
-        if float(amount_text) < 0:
-            raise MarketFactsError("MARKET_FACTS_TURNOVER_INVALID")
+        amount_value = float(amount_text)
     except (TypeError, ValueError) as exc:
         raise MarketFactsError("MARKET_FACTS_TURNOVER_INVALID") from exc
+    if not math.isfinite(amount_value) or not 0 <= amount_value <= 1e14:
+        raise MarketFactsError("MARKET_FACTS_TURNOVER_INVALID")
+    volume = turnover.get("volume_shares")
+    if volume is not None and (type(volume) not in (int,) or not 0 <= volume <= 10**15):
+        raise MarketFactsError("MARKET_FACTS_TURNOVER_INVALID")
     indexes = facts.get("broad_indexes")
     if not isinstance(indexes, list) or len(indexes) < 4:
         raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_COUNT_BELOW_CONTRACT")
@@ -409,11 +417,17 @@ def validate_facts_snapshot(
         close = row.get("close")
         ratio = row.get("change_ratio")
         try:
-            if float(close) <= 0:
-                raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID")
-            float(ratio)
+            close_value = float(close)
+            ratio_value = float(ratio)
         except (TypeError, ValueError) as exc:
             raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID") from exc
+        if (
+            not math.isfinite(close_value)
+            or not math.isfinite(ratio_value)
+            or not 0 < close_value <= 1e9
+            or abs(ratio_value) > 0.5
+        ):
+            raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID")
     if expected_sha256 is not None:
         if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
             raise MarketFactsError("MARKET_FACTS_MEMBER_DIGEST_INVALID")

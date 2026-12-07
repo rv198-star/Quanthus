@@ -20,6 +20,8 @@
 
 ## 共同入口需改动清单（待 PM 释放写位后执行）
 
+集成时序要点（预读入口后固定）：封存时 `receipt.cutoff = day.opening`（result 日 09:30 北京时间）为计划截止，`sealed_at` 为实际封存。工件生产用计划截止做 `build_facts(seal_at=...)` 的上界即可——真实整包在前一交易日傍晚到达，远早于两个截止；消费侧绑定层再按 min(计划, 实际) 收紧，晚封存永不放宽。`MARKET-FACTS.json` 必须在计算 members 摘要前原子写入并加入 files 清单，否则摘要不覆盖行情成员。消费侧 `operator_mail.build` 读取 `SEALED.json` 与 `SESSION.json` 后单次调用 `load_bound_market_facts`，把结果传入 `build_global_projection`；`global_projection` 仅在拿到 READY 快照时替换市场温度卡内容，否则保持"资料不足"，新闻排序与事件卡不动。
+
 1. `src/quanthus/sentiment/daily_eval.py` 封存段：若已有合格行情工件，按同一读取内容原子写入 `MARKET-FACTS.json` 并把该文件 SHA256 加入 `SEALED.json.members`；没有合格工件则不写成员，不以旧包/错日/迟到补槽。工件生成必须使用 `SESSION.json.previous_session` 和最终 `sealed_at` 明确边界。
 2. `config/sentiment/daily-eval/resend_notifier.py` 与实际无发送通知构建入口：读取 `SEALED.json`、`SESSION.json`，调用 `load_bound_market_facts(sealed_dir, sealed_receipt, session)`，把返回结果交给投影。不得重新选择日期，不得用 result_date 推算。
 3. `src/quanthus/sentiment/global_projection.py`：只消费绑定结果。READY 时市场温度卡写 TDX 来源、交易日、主要宽基收盘涨跌、成交额、涨跌广度和显式北京时间；UNAVAILABLE 时写“资料不足”及原因，新闻排序和事件流不变。总判断只把真实涨跌/广度当背景，不创建事件，不填波动代理。

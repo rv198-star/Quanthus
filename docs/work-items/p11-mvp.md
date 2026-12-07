@@ -8,7 +8,7 @@
 - 生产：CN02 `/srv/quanthus/p11-daily` 的运行版本为 R2 `e63291ca3949c974584cecba50946b7891cc81c0`（tree `6a209e08be056e478b4e939af1585b44dbbfae52`）。12-07 09:29 未封存、无发信回执，记缺失日，不追补。事故与采集绑定见下文。
 - R3.2 固定版本 `codex/p11-mvp-w1@1d97a6ba` 未过审；独立审计见 `codex/p11-mvp-audit@f7f9e6fb:docs/work-items/p11-mvp-audit-w1-r32-1d97a6ba.md`。历史 R2 部署申请、此前各轮证据索引保留在 `3a350474:docs/work-items/p11-mvp.md`。
 - R3 结构 Worker `01a24e7c-64ef-7860-b74a-994b1f6497a2`（SWE-2.1 · high）已接单，Git 起点 `2d347b33`；预计交付分支 `codex/p11-mvp-r3-structure`，以 R3.2 为实现基底，`codex/p11-mvp-w2-r3@4d697d3c` 为路由/晋升材料。原 W2 首选执行已卡死，按第 3、12 条启用备选。W1 待命；PM 从 Worker 最终回复和固定 GitHub 版本收取交付，提交 GLM-5.4 · max 审计席，审计仅收一个固定版本。
-- 并行任务：第 13 条 `09e41bcc` 已批准 CN01 常驻并行采集；W1 `01a24bad-5758-7581-91c1-e820de73c611` 已启动 `P11/CN01-NEWS-PHASE1`，只向现 PM 交付，待收服务和连续采集回执。[PR #800](https://github.com/rv198-star/Quanthus/pull/800) 的节点分工已合并到 main `752ed338`（仅 `AGENTS.md` 执行位置段），日报生产与 R3 审计各照原路径。
+- 并行任务：W1 `01a24bad-5758-7581-91c1-e820de73c611` 已交付 `P11/CN01-NEWS-PHASE1`。PM 复核 CN01 常驻并行采集，撤下超出第 13 条的 PDF 归档覆盖代码；修订后首轮持久化通过，完整小时对照待核。[PR #800](https://github.com/rv198-star/Quanthus/pull/800) 的节点分工已合并到 main `752ed338`，正式日报仍由 CN02 供数、封存和发信。
 - 下一步：先做 R3 结构收尾的固定交付；12-08 09:25 冻结前检查新闻供给，09:29 R2 封存，09:35 核对封存、发布和发信。以 12-08 生产封存输入做隔离影子对照，拿 Owner 一行反馈再排 R3 之后的解释层。审计和 Owner 批准齐备后才切生产，目标 12-09 09:29 前。
 
 ## 目标与验收口径
@@ -48,7 +48,9 @@ R3 上线后首份完整日报开始计五个连续交易日。至少三天可�
 - 持久化缺口 12-07 06:47:44–10:54:35；恢复首轮新增 199 条、SQLite quick_check 通过，均见决议第 12 条。缺口内新闻按实际首次可见时间记入；事故备份 `/srv/quanthus/work/p10-news-restart-20261207/`，连续正常 24 小时后再按决议删除。
 - 供给读取：R2 滚动 cron 经 `config/sentiment/daily-eval/launch.py:load_p10_slot` 读取生产根 `P10-INTERFACE.json`；从锁定的 `daily-eval/code-6e089b79@6e089b79` 调 `quanthus.forward_news_window` 读取既存采集归档，按声明的起止时间从 `daily-eval/news/<日报日>/<批次>/P10-OWNER-RETURN.json` 取回执，校验日期、批次、路径和摘要后写进日报 control。12-08 目录已见 12-07 09:00、10:00、11:00 包。
 - 现有工作日 heartbeat 已复核指向现 PM：09:15 查进程、最后持久运行和截至当时应有小时窗，在 09:25 冻结前登记异常；09:35 检查 09:29 封存的 `SEALED.json`、`PUBLICATION.json`、`BRIEF-CARDS.json`、邮件状态与 `TRANSPORT-RECEIPT.json`，记录版本、时间与摘要。MVP 结论后删除 heartbeat。
-- 第 13 条将迁移拆成两步：CN01 先以 `c2f96fc2` 和现有采集配置、来源暂停清单启动常驻并行采集；CN02 继续给日报供数，CN01 暂不写 CN02 使用中的 Google Drive 归档。CN01 验明持续产出后，将双节点存活及小时窗同列于每日验收；记录双方各自首次可见时间和重叠差异。
+- CN01 `quanthus-cn01-news-collect.service` 已 active/enabled，固定版本 `c2f96fc2`，失败自动重启。两节点 `SOURCE-HOLDS.json` SHA256 相同（`754b43c6…`），巨潮暂停单继续生效。W1 交付记录有五轮采集；早期对照称覆盖了 CN02 的 48 条新浪条目，包含首次全量扫描，仅作启动旁证。
+- PM 在 12-07 11:52:06 将 CN01 运行时恢复为 GitHub 固定版本原模块，移除 PDF 归档覆盖路径。原版配置 `pdf_per_run=0`，PDF 待处理，不归档、不上传；合成探针中一条待办保持未处理。校正后首轮 `20261207T035206963114Z-c19d2c54` 已持久化，新浪采集正常、SQLite quick_check 为 ok、真实 PDF 归档和云归档请求均为零。CN01 回执：`/srv/quanthus/receipts/p11-news-collect/PM-PHASE1-ACCEPTANCE-20261207.json`；旧配置和探针证据留在 `/srv/quanthus/work/p11-mvp-cn01-phase1-audit-20261207/`。
+- 首个完整小时为 12-07 12:00–13:00（北京时间）。在下一次每日验收读取该小时和当日应有窗口，在各节点分别按实际首次可见时间统计新浪 ID，核对差额；CN01 的统计为并行观察，CN02 的 owner return 仍是正式日报输入。
 - 验收 heartbeat 已加入双节点条件检查。CN02 封存单元已有 3 GB 内存上限但未找到实际峰值；在 12-08 封存期间只读抓取现有 cgroup 的 `memory.peak`，随后在 R3 的真实封存复测，评估 CN01 与 Daily ODS 同时运行时的余量。
 - 正文 PDF：先保留现有暂存和排队退让的上限（512 MiB 或 256 文件），把积压与归档分开记账；12-07 CN02 暂存约 12 MiB。正式归档优先保留既有内容摘要、完整读回和持久回执语义。比较原 Drive 的合规访问路径与已有可用私有归档位置；选型前不装代理、不写现用 Drive、不改变保留策略。
 - 12-18 MVP 结论后再提打包、封存、发信切换申请，先给出正文 PDF 归档选择和 CN02 日报封存实际内存峰值，再核对重叠窗口、请 Owner 批准切换读取方、最后停 CN02 采集并归档。验收期间 CN02 再宕机，提前切换仍须 Owner 批准。CNBC 不续跑；P10 保留 Base 2.7 准入职责。

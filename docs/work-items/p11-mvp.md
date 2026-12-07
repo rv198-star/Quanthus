@@ -8,7 +8,7 @@
 - 生产：CN02 `/srv/quanthus/p11-daily` 的运行版本为 R2 `e63291ca3949c974584cecba50946b7891cc81c0`（tree `6a209e08be056e478b4e939af1585b44dbbfae52`）。12-07 09:29 未封存、无发信回执，记缺失日，不追补。事故与采集绑定见下文。
 - R3.2 固定版本 `codex/p11-mvp-w1@1d97a6ba` 未过审；独立审计见 `codex/p11-mvp-audit@f7f9e6fb:docs/work-items/p11-mvp-audit-w1-r32-1d97a6ba.md`。历史 R2 部署申请、此前各轮证据索引保留在 `3a350474:docs/work-items/p11-mvp.md`。
 - R3 结构 Worker `01a24e7c-64ef-7860-b74a-994b1f6497a2`（SWE-2.1 · high）已接单，Git 起点 `2d347b33`；预计交付分支 `codex/p11-mvp-r3-structure`，以 R3.2 为实现基底，`codex/p11-mvp-w2-r3@4d697d3c` 为路由/晋升材料。原 W2 首选执行已卡死，按第 3、12 条启用备选。W1 待命；PM 从 Worker 最终回复和固定 GitHub 版本收取交付，提交 GLM-5.4 · max 审计席，审计仅收一个固定版本。
-- 并行任务：第 13 条 `09e41bcc` 已批准 CN01 常驻并行采集；W1 `01a24bad-5758-7581-91c1-e820de73c611` 已启动 `P11/CN01-NEWS-PHASE1`，只向现 PM 交付。节点分工单独走 [PR #800](https://github.com/rv198-star/Quanthus/pull/800)（仅 `AGENTS.md` 执行位置段），日报生产与 R3 审计各照原路径。
+- 并行任务：第 13 条 `09e41bcc` 已批准 CN01 常驻并行采集；W1 `01a24bad-5758-7581-91c1-e820de73c611` 已启动 `P11/CN01-NEWS-PHASE1`，只向现 PM 交付，待收服务和连续采集回执。[PR #800](https://github.com/rv198-star/Quanthus/pull/800) 的节点分工已合并到 main `752ed338`（仅 `AGENTS.md` 执行位置段），日报生产与 R3 审计各照原路径。
 - 下一步：先做 R3 结构收尾的固定交付；12-08 09:25 冻结前检查新闻供给，09:29 R2 封存，09:35 核对封存、发布和发信。以 12-08 生产封存输入做隔离影子对照，拿 Owner 一行反馈再排 R3 之后的解释层。审计和 Owner 批准齐备后才切生产，目标 12-09 09:29 前。
 
 ## 目标与验收口径
@@ -64,3 +64,5 @@ R3 上线后首份完整日报开始计五个连续交易日。至少三天可�
 维护记录：本次仅改治理决议与状态文档，按 `docs/maintenance/lessons.md` 固定基线、只读核对节点、保留原审计与部署证据的 Git 引用。未采用原 worktree 的未提交拼句修法。
 
 交接核对：相对 `3a350474` 只有这两份文档变化，`git diff --check` 通过；CN02 经 GitHub API 核对 `cdd983dd` 两个文档 blob 一致。CN02 整树 HTTPS 拉取报 TLS 中断，限定时间重试和 GitHub 源码归档取件超时；本轮 `make check` 未执行。R3 代码按固定版本另行验收。
+
+节点分工 PR 验证：OCI-US、Python 3.12.3、基底 `77970e16`、候选 `d76f2aa7`。差异与维护检查通过；聚焦合同两版均 48 通过，均复现 `P10-DATA-SUPPLY-006` 缺治理行；最小环境 `make check` 两版同 148 项依赖缺失的收集错误。补依赖后的额外全量对照未完成。证据在 OCI-US `/srv/quanthus/work/p11-mvp-node-placement-20261207/`。

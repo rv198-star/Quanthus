@@ -561,7 +561,7 @@ def seal(
             *folder.glob("sentinels/**/*.json"),
         ]
     )
-    for name in ("SESSION.json", "INPUTS.json", "SENTINELS.json"):
+    for name in ("SESSION.json", "INPUTS.json", "SENTINELS.json", "TITLES.json"):
         if (folder / name).is_file():
             files.append(folder / name)
     start, split = day.bounds("day")
@@ -719,6 +719,22 @@ def _live(control: Path, out: Path, config: Path, adapter: Path, slot: str) -> N
         slots[name] = binding
     effective = unique_documents(slots)
     _atomic(slots_path, slots)
+    display = {}
+    for name, (segment, package) in packages.items():
+        for row in package["records"]:
+            display.setdefault(
+                row["id"],
+                {
+                    "title": row.get("title") or "",
+                    "grade": row.get("grade")
+                    or ("official" if row.get("kind") == "disclosure" else "attributed"),
+                    "source_id": row.get("source_id"),
+                },
+            )
+    if display:
+        existing_titles = read(folder / "TITLES.json") if (folder / "TITLES.json").exists() else {}
+        merged_titles = {**display, **existing_titles}
+        _atomic(folder / "TITLES.json", merged_titles)
     if slot == "seal":
         print(json.dumps(seal(folder, day, versions, effective, prereg_sha)["counts"]))
         return

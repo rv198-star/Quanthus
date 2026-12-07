@@ -1,0 +1,40 @@
+{
+  "schema": "quanthus.sentiment.market-data-input.v1",
+  "description": "Input contract for the market-temperature perspective. P11 consumes existing governed data products only; no new providers, no P11 collection. When no current governed input exists, the perspective renders UNAVAILABLE with evidence.",
+  "product_candidates": [
+    {
+      "product": "astock_daily_release",
+      "expected_location": "CN01:/srv/quanthus/data/daily/current/",
+      "evidence_required": ["CURRENT or current-pointer", "release manifest with sha256", "same-session identity"],
+      "fields_required": ["index_close", "advance_decline_counts", "turnover"],
+      "status": "directory exists but contains README/chang.log only - no consumable data as of 2026-12-07 probe"
+    },
+    {
+      "product": "p10_daily_core_dwd",
+      "expected_location": "CN01:/srv/quanthus/data/dwd/daily/",
+      "evidence_required": ["CURRENT_DAILY_CORE.json pointer", "immutable dated descriptor", "sha256 members"],
+      "fields_required": ["dwd 1d bars for index and breadth"],
+      "status": "directory empty as of 2026-12-07 probe"
+    },
+    {
+      "product": "oci_us_daily_mirror",
+      "expected_location": "OCI-US:/srv/quanthus/data/daily/",
+      "evidence_required": ["CURRENT pointer"],
+      "fields_required": ["same as astock_daily_release"],
+      "status": "historical package 2026-12-04/2026-12-04-full-20261205T0045Z exists with manifest but no CURRENT pointer - cannot serve as current-day input"
+    }
+  ],
+  "degradation": {
+    "rule": "When no candidate passes evidence_required, the market-temperature card renders UNAVAILABLE and cites the probe evidence; historical packages never masquerade as current input.",
+    "probe_artifact": "Probe evidence refreshes the candidates below per deployment or audit cycle; the reader-facing draft never carries paths or identifiers, which live only in EMAIL-PACKAGE.json receipts."
+  },
+  "conclusion": "当日无可消费的现有市场数据产品输入；历史包不作为实时输入。市场温度视角按合同渲染 UNAVAILABLE 并绑定本证据。",
+  "probed_at": "2026-12-07T02:10:00+08:00",
+  "hard_boundaries": [
+    "no new provider",
+    "no P11-side collection",
+    "no use of historical packages as live input",
+    "consumer-required inputs fail closed"
+  ]
+}
+

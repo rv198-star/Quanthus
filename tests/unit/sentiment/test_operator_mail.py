@@ -52,6 +52,7 @@ def _fixture(tmp_path):
                 "matter": "matter-1",
                 "instrument": "512480",
                 "business_direction": "TAILWIND",
+                "content_sha256": "a" * 64,
                 "first_seen": "2026-11-30T10:00:00+08:00",
                 "state": "JUDGED",
                 "ordinal": 3,
@@ -61,6 +62,7 @@ def _fixture(tmp_path):
                 "matter": "matter-2",
                 "instrument": "000300.SH",
                 "business_direction": "HEADWIND",
+                "content_sha256": "b" * 64,
                 "first_seen": "2026-11-30T22:00:00+08:00",
                 "state": "JUDGED",
                 "ordinal": 3,
@@ -217,6 +219,47 @@ def test_dynamic_lead_comes_from_high_ordinal_promotion_pool(tmp_path):
     assert lead is not None
     assert "美联储" in lead["title"]
     assert lead["promotion_source"] in ("high_impact_pool", "high_impact_pool_shared")
+
+
+def test_route_promotion_repair_is_bound_to_sealed_forecasts(tmp_path):
+    sealed = _fixture(tmp_path)
+    package = operator_mail.build(sealed, tmp_path / "mail")
+    repair = package["route_promotion_repair"]
+    assert repair["policy_version"] == "p11-route-promotion-repair.v2"
+    assert repair["sealed_member"] == "FORECASTS.json"
+    expected = json.loads((sealed / "SEALED.json").read_text())["members"]["FORECASTS.json"]
+    assert repair["sealed_member_sha256"] == expected
+    assert repair["candidate_count"] >= 1
+    assert repair["route_counts"]
+
+
+def test_repair_can_promote_cross_topic_dynamic_candidate(tmp_path):
+    sealed = _fixture(tmp_path)
+    forecasts = json.loads((sealed / "FORECASTS.json").read_text())
+    for version in operator_mail.VERSIONS:
+        for row in forecasts[version]:
+            if row["matter"] == "matter-2":
+                row["ordinal"] = 2
+    titles = json.loads((sealed / "TITLES.json").read_text())
+    titles["9999999"]["title"] = "日元跌破160关口，原油管道袭击推升能源风险"
+    forecast_bytes = (json.dumps(forecasts, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    title_bytes = (json.dumps(titles, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    (sealed / "FORECASTS.json").write_bytes(forecast_bytes)
+    (sealed / "TITLES.json").write_bytes(title_bytes)
+    receipt = json.loads((sealed / "SEALED.json").read_text())
+    receipt["members"]["FORECASTS.json"] = hashlib.sha256(forecast_bytes).hexdigest()
+    receipt["members"]["TITLES.json"] = hashlib.sha256(title_bytes).hexdigest()
+    receipt_bytes = (json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+    (sealed / "SEALED.json").write_bytes(receipt_bytes)
+    publication = json.loads((sealed / "PUBLICATION.json").read_text())
+    publication["receipt_sha256"] = hashlib.sha256(receipt_bytes).hexdigest()
+    (sealed / "PUBLICATION.json").write_text(json.dumps(publication, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+
+    package = operator_mail.build(sealed, tmp_path / "mail")
+    repair_counts = package["route_promotion_repair"]["route_counts"]
+    assert repair_counts.get("PROMOTED_DYNAMIC_EVENT", 0) >= 1
+    lead = package["global_projection"]["dynamic_lead_card"]
+    assert "日元" in lead["title"] or "原油" in lead["title"]
 
 
 def test_fixed_perspective_uses_ordinal2_promotion_candidate(tmp_path):

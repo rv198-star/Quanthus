@@ -430,9 +430,17 @@ def build_global_projection(
     dynamic = None
     lead_source = "none"
     unused_pool = [pair for pair in pool_entries if pair[1]["event_id"] not in used_events]
+    promoted_dynamic = [
+        pair
+        for pair in unused_pool
+        if (pair[0].get("repair") or {}).get("route") == "PROMOTED_DYNAMIC_EVENT"
+    ]
+    dynamic_candidates = promoted_dynamic or unused_pool
     unused_entries = [pair for pair in entries if pair[1]["event_id"] not in used_events]
-    candidates = sorted(unused_pool or pool_entries or unused_entries, key=rank_key)
-    if unused_pool:
+    candidates = sorted(dynamic_candidates or pool_entries or unused_entries, key=rank_key)
+    if promoted_dynamic:
+        lead_source = "repair_promoted_dynamic"
+    elif unused_pool:
         lead_source = "high_impact_pool"
     elif pool_entries:
         lead_source = "high_impact_pool_shared"
@@ -440,6 +448,8 @@ def build_global_projection(
         lead_source = "brief_fallback"
     if candidates:
         _card, lead = candidates[0]
+        lead = dict(lead)
+        lead["repair"] = (_card.get("repair") or None)
         dynamic = {
             "title": lead["title"],
             "direction_label": lead["direction_label"],
@@ -464,6 +474,7 @@ def build_global_projection(
             "direction": lead["direction"],
             "impact_scope": lead["impact_scope"],
             "promotion_source": lead_source,
+            "repair": lead.get("repair"),
         }
 
     hard_risk = []

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from quanthus.sentiment.global_projection import build_global_projection, load_topic_config
+from quanthus.sentiment.route_promotion import repair_promotion_pool
 
 MAX_CARDS = 5
 VERSIONS = ("v2.6.13", "v2.6.14", "v2.6.15")
@@ -94,6 +95,7 @@ def _project_card(version: str, card: dict[str, Any]) -> dict[str, Any]:
         "version": version,
         "event": _value(card, ("matter", "id", "item_key"), "UNNAMED"),
         "impact_scope": _value(card, ("instrument", "target", "primary_target"), "UNAVAILABLE"),
+        "content_sha256": _value(card, ("content_sha256",), ""),
         "direction": direction,
         "confidence": _model_confidence(card),
         "model_confidence": _model_confidence(card),
@@ -124,6 +126,7 @@ def _merge_cards(brief: dict[str, list[dict[str, Any]]], limit: int | None = MAX
             {
                 "event": event,
                 "impact_scope": sorted({str(row["impact_scope"]) for row in rows}),
+                "content_sha256": sorted({str(row["content_sha256"]) for row in rows if row.get("content_sha256")}),
                 "ordinal": ordinals,
                 "direction": {row["version"]: row["direction"] for row in rows},
                 "confidence": {row["version"]: row["confidence"] for row in rows},
@@ -414,6 +417,10 @@ def build(
     titles = resolve_titles(cards + promotion_pool, matter_ids, id_titles)
     for merged in (*cards, *promotion_pool):
         merged["document_count"] = len(matter_ids.get(str(merged.get("event", "")), [])) or 1
+    repair_result = repair_promotion_pool(promotion_pool, titles)
+    repair_rows = repair_result["rows"]
+    for row in repair_rows:
+        row["card"]["repair"] = {key: value for key, value in row["repair"].items() if key != "title"}
     topic_config = load_topic_config(TOPIC_CONFIG) if TOPIC_CONFIG.is_file() else None
     global_projection = build_global_projection(
         cards,
@@ -455,6 +462,14 @@ def build(
         "summary": summary,
         "cards": cards,
         "global_projection": global_projection,
+        "route_promotion_repair": {
+            "schema": repair_result["schema"],
+            "policy_version": repair_result["policy_version"],
+            "sealed_member": "FORECASTS.json",
+            "sealed_member_sha256": members.get("FORECASTS.json"),
+            "candidate_count": repair_result["candidate_count"],
+            "route_counts": repair_result["route_counts"],
+        },
         "sealed_package_sha256": digest(receipt_path),
         "sealed_at": receipt.get("sealed_at"),
         "published_at": publication["published_at"],

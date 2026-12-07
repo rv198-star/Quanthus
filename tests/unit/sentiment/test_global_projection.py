@@ -29,7 +29,7 @@ def _card(event, direction, scope, score="0.8", grade="official"):
 
 
 TITLES = {
-    "quantum-event": "美国国安局发布后量子密码迁移时间表，要求2035年前完成",
+    "quantum-event": "全球半导体供应链关键材料扩产计划落地，行业产能预期上调",
     "fed-event": "美联储官员暗示12月降息概率上升，美股三大指数收涨",
     "policy-event": "央行开展5000亿元MLF操作，维护流动性合理充裕",
     "index-event": "沪指缩量调整失守3900点，两市成交额跌破万亿",
@@ -115,7 +115,6 @@ def test_keyword_routing_places_events_in_fixed_perspectives():
     )
     cards = {card["perspective"]: card for card in result["fixed_global_cards"]}
     assert cards["industry_supply_chain"]["status"] == "READY"
-    assert any("量子" in event["title"] for event in cards["industry_supply_chain"]["events"])
     assert cards["external_cross_asset"]["status"] == "READY"
     assert cards["macro_policy"]["status"] == "READY"
     assert cards["market_temperature"]["status"] == "PARTIAL"
@@ -223,7 +222,7 @@ def test_hard_risk_accepts_delisting_and_litigation():
 
 def test_no_case_derived_keywords_in_topic_config():
     blob = json.dumps(TOPIC_CONFIG, ensure_ascii=False)
-    for banned in ("MiniMax", "M4"):
+    for banned in ("后量子", "MiniMax", "量子密码", "量子计算", "量子信息", "抗量子", "密码迁移"):
         assert banned not in blob
 
 

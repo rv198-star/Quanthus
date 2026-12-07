@@ -19,6 +19,7 @@
 - 第 25 条再细化：全市场涨跌家数、成交额和主要宽基收盘优先从 Daily READY 日K或 TDX 日包读取，PM 固定主备顺序并在卡片标明来源。整包缺少的少数项目才用 Astock 接口单独取，最多五只；两个整包当天都没有时显示“资料不足”，不补采、不修采集。
 - 第 26 条审计存证：原审计席 `01a24bd7-e851-71e0-8af1-88be7b3008cb` 为 systemError，旧替代席 `01a2503d-cd88-72f2-ae9a-7f17a13bdebf` 空闲且无 R6 产出。PM 于 2026-12-07 新开审计席 `01a25125-317f-7531-a890-80b564e42345`，列表状态为 `active`，工作树 `/Users/william/.codex/worktrees/5e65/Quanthus`，模型 GPT-6.2 Sol · xhigh，审计对象为 R6 实现闭包 `e828d4c4`。`wait_threads` 已观察到其审计回合 `inProgress`，并完成 `workspace_context` 基底核对，结论尚未产生，未申请 R6 上线。
 - R6 之后的行情最低事实固定版本已交付：实现闭包 `1df751bf737c6fb6a756eac7c608aae9dff26515`、tree `537c88901764e7ac03a0a4f61f67d1a7287042c5`，交付文档头 `f7e3ed90b9cbb554fdf086be14228d8cc8a7fc38`，分支 `codex/p11-market-minimum-001`。CN01 以 2026-12-07 TDX 日包生成 `MARKET-FACTS-20261207-tdx.json`，包含 5,225 行股票统计、涨跌家数、成交额和五只宽基收盘；CN02 聚焦测试 6/6、compileall 和 maintenance_checks 通过。该版本尚待独立审计和 Owner 批准，未接入正式日报。
+- 行情独立审计已派出：`01a25136-bd1b-7d51-8618-f9ce10b80e8c`，列表状态为 `active`，工作树 `/Users/william/.codex/worktrees/b598/Quanthus`，模型 GPT-6.2 Sol · xhigh，审计对象为 `MARKET-MINIMUM-001`。行情 Worker `01a25100-33d4-7223-8e49-dd8d1b0ed49c` 已回传固定交付，列表状态为 `idle`。
 - 并行任务：W1 `01a24bad-5758-7581-91c1-e820de73c611` 已交付 `P11/CN01-NEWS-PHASE1`。PM 复核 CN01 常驻并行采集，撤下超出第 13 条的 PDF 归档覆盖代码；修订后首轮持久化通过，完整小时对照待核。[PR #800](https://github.com/rv198-star/Quanthus/pull/800) 的节点分工已合并到 main `752ed338`，正式日报仍由 CN02 供数、封存和发信。
 - 下一步：按第 19 条今晚只批准 R4 原地代码切换。R6 审计席必须先产出 PASS/FAIL 并入档，PASS 后才申请 R6 上线；之后不单独切 R5，12-08 新日影子直接用 R6，包含模型解释。申请时说明封存窗口内的模型调用时间上限和超时后显示“暂缺”。目标 12-09 起正式日报带模型解释，最晚 12-11 09:29。R2 对照和回退边界仍按第 19 条执行。
 - `/srv/quanthus/p11-daily` 是已知遗留生产路径，MVP 结论前不新增 CN02 生产路径；规范目录映射与两项布局问题改随第 13 条第二步在 CN01 迁移时一并报 Owner。
@@ -67,7 +68,7 @@
 - Owner 已将 #801 转由 P11 承接，和新闻供给分开运行。新闻仍由 CN02 正式供数、CN01 并行采集，行情线单独产出，任一路失败只影响依赖它的卡。
 - 最低事实只有沪深主要宽基涨跌、成交额和涨跌广度，取封存前最近一个完整交易日的收盘，保留来源、数据时点和快照摘要。它们作为市场温度卡和总判断的背景证据，不构成事件。波动、ETF 折溢价和外部市场行情本轮不做。
 - 只复用 Astock 已有能力或 CN01 Astock Daily 已有固定产出，不新增 provider/key，不改 Astock 仓库、CN01 Astock Daily、P10 产品或 CURRENT。P11 不自行修复底层行情数据。
-- 行情 Worker `01a25100-33d4-7223-8e49-dd8d1b0ed49c` 当前为 `active`，独立 worktree `/Users/william/.codex/worktrees/d217/Quanthus`，期限 12-10 09:29，最晚 12-11 09:29。优先只读 CN01 正常 Astock Daily 已发布的 READY 日K或 TDX 日包；整包缺少的少数项目才用现有 Astock 接口最多五只。生产定时任务或跨节点传送属于 Owner 批准事项。接入完成前市场温度卡继续显示“资料不足”。
+- 行情 Worker `01a25100-33d4-7223-8e49-dd8d1b0ed49c` 已完成固定交付，独立 worktree `/Users/william/.codex/worktrees/d217/Quanthus`，期限 12-10 09:29，最晚 12-11 09:29。优先只读 CN01 正常 Astock Daily 已发布的 READY 日K或 TDX 日包；整包缺少的少数项目才用现有 Astock 接口最多五只。生产定时任务或跨节点传送属于 Owner 批准事项。接入完成前市场温度卡继续显示“资料不足”。
 - `MARKET-MINIMUM-001` 已完成真实交易日交付：CN01 生成 `/srv/quanthus/work/p11-mvp-market-minimum-001-20261207/isolated-output/MARKET-FACTS-20261207-tdx.json`，SHA256 `0edc2124916a825daa0d06f610eb1132c48ad4a52abc2fef90bad008e3bfce1d`；TDX 包 SHA256 `184b73882a582bec7460a5e7494fbe2538ecfd8cce23a3bdc2f36e345cdb5b8f`。固定版本未改 Astock、CN01 Astock Daily、P10/CURRENT、生产 cron、正式邮件或跨节点传送，独立审计和上线批准待办。
 - 第 25 条主备规则：全市场统计优先 Daily READY 或 TDX 日包，主要宽基也优先整包；整包缺少的少数项目才用现有 Astock 接口，最多五只。卡片记录实际使用来源。12-07 TDX 日包已在 CN01 `receipts/cn01-daily-collection/tdx-presence/20261207/tdx-package.zip` 取得，12-08 起 TDX 定时任务 16:23 运行。接入完成前市场温度卡继续显示“资料不足”。
 

@@ -467,7 +467,6 @@ def build(
         update_cache=update_rows,
     )
     layer = global_projection.get("explanation_layer", {})
-    layer["cache_path"] = str(explanation_cache) if explanation_cache is not None else None
     layer["live_requested"] = bool(explanation_live)
     layer["model"] = explanation_model if explanation_live else None
     if explanation_error:

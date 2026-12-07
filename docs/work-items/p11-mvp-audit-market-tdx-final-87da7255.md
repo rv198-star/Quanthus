@@ -52,3 +52,51 @@ CN02 Python 3.10.12，固定共同闭包。maintenance_checks --base 12c344e0 --
 - final-fallback-probe.log SHA256 d4a7b9497a09f2d111ab63c6c61ee34f3404df35bca42e09c33555f6f0d05a2c
 
 真实 TDX 包在此固定版本上的再生未获授权；行情席的真实来源验收与本席解释判定分开处理。
+
+--- 行情独立复审（同固定闭包）---
+
+
+2026-12-08，北京时间。**结论：FAIL，暂不提交行情生产接入的 Owner 批准包。** 原行情审计 `926db770` 的四项消费侧阻断在常规完整快照上已由正式无发送入口关闭：交易日与计划/实际截止、封存成员摘要、坏/缺/迟到/错日行情单卡降级、显式北京时间。继续审阅输入边界时，发现一项同等阻断：SHA 正确、JSON 可解析但字段类型损坏的行情成员会在投影渲染时抛异常，整份新闻草稿中止。封存层还重复运行一次 TDX 包生成，增加验收窗口耗时和同一作业两次读取状态不一致的机会。PM 应先修这两处，再以新的固定闭包复审。
+
+## 固定对象与来源
+
+- GitHub 固定头 `codex/p11-market-tdx-integration-d28-final@87da72559519b404fb596e5fa7305bfe07479988`，tree `91aa952b049ff66e0ca4e5e4ac05e305cdae9875`。共同上游 explanation-detach `7e21f0a29cc7df3b9d836030aec1d5dc8dc563bf`，其实现 `12c344e00c1186347407efca75443f2e15958d03`。首审 `750218df`、D27 复审 `926db770` 保留原结论。
+- OCI-US 从 GitHub 精确检出于 `/srv/quanthus/work/p11-mvp-market-tdx-final-20261208/audit-final.dKms20/repo/`，HEAD/tree 与固定对象一致，工作树干净。检查和合成复现在同目录的其他隔离子目录。使用 SSH `BatchMode=yes`、`StrictHostKeyChecking=yes`；Mac 只做 Git、文档、只读与协调。
+- CN01 原样只读回执 `/srv/quanthus/receipts/cn01-daily-collection/tdx-presence/20261207/`：`evidence.json` SHA256 `9b89559a37c0299963c9d8a293aa47a916344b14a69a4451059fa2868d3bd72b`，`tdx-package.zip` SHA256 `184b73882a582bec7460a5e7494fbe2538ecfd8cce23a3bdc2f36e345cdb5b8f`。首审已从真实包独立重算 5,225 行与五只宽基；本次未将原包传至 OCI-US/CN02，也未在 CN01 跑项目代码。新实现的真实包再生及实际节点读取权属于后续授权验收。
+
+## 原四项阻断复核
+
+本席独立调用固定版 `resend_notifier.send(..., no_send=True)`。它在传输之前执行正式 `operator_mail.build`，不读取邮件凭证、不投递、不产生传输回执。合成事实经同一 TDX-only 适配器或固定测试夹具产生，只用于合同与接入证伪。
+
+| 项目 | 同一正式 no-send 入口结果 | 判定 |
+| --- | --- | --- |
+| 交易日与时钟 | `daily_eval` 从会话日历取 `previous_session`；封存回执记录该日、`cutoff` 和 `sealed_at`。绑定端校验回执与 `SESSION.json`，取两时点较早者；周末夹具以周五 12-04 入 12-07 日报成功，旧包、截止后包、晚封存但超过计划截止的包均只降级行情。 | PASS（合成） |
+| TDX-only 与封存摘要 | 合成完整包走 `seal`→`SEALED.members[MARKET-FACTS.json]`→no-send 通知器，成员 SHA、读到的 SHA 与邮件包三个字段一致；来源只有 TDX。实际 `SESSION.json`、`BRIEF-CARDS.json` 也保持原封存摘要校验。 | PASS（合成） |
+| 坏/缺/迟到/错日与新闻 | 错日、迟到、schema 错、无成员、无文件、文件与成员 SHA 不符、session 缺失、计划截止缺失，单次调用均生成草稿并把市场卡记 `UNAVAILABLE`；与合格行情稿比较，原始新闻 cards、其顺序、其他固定卡事件、动态卡、硬风险和观察清单一致。行情仅进市场温度与总判断背景，未造事件。 | PASS（已覆盖的输入形态）；字段类型反例 FAIL，见下 |
+| 时区 | `2026-12-07T14:24:03+00:00` 显示为 `2026-12-07 22:24 北京时间`，机器时间字段仍保留原时区。 | PASS |
+
+## 新阻断与有效性观察
+
+1. **已绑定但结构损坏的行情 JSON 会中止整份日报。** `market_temperature_binding.py:88–104` 在读取同一成员字节并核对 SHA 后调用 `validate_facts_snapshot`；该函数 `market_temperature_facts.py:385–393` 假定 `breadth`、`turnover` 为对象、`broad_indexes` 为数组，异常捕获覆盖 `ValueError`，但未覆盖 `AttributeError/TypeError`。OCI-US 在固定版封存夹具上把这些字段改为数组或数字，并同步更新成员及发布摘要：同一次 no-send 调用抛异常，无草稿。进一步保持所有顶层类型正常，仅把宽基 `change_ratio` 或成交额 `amount_cny` 改为 `bad`，绑定仍判 READY，`global_projection.py:620–668` 的 `float()` 抛 `ValueError`，同样中止新闻稿。反例脚本 `repro-malformed-bound.py` 与 `repro-produced-malformed.py`。这满足“坏行情只影响行情”必须拦截的真实可解析输入形态，故阻断接入批准。修复应在绑定层校验全部将被展示和汇总的类型与数值，并把预期的输入异常转成行情 `UNAVAILABLE`，保留原新闻字段顺序；用同一 no-send 入口复测。
+2. **封存时同一生成器调用两次。** `daily_eval.py:546–571` 先调用 `produce_sealed_market_member`，立即把 `market_member` 置空后再次调用；第二次返回值才进入 `files` 和 `SEALED.members`。OCI-US 空生成器计数及完整合成 TDX 包实测均为两次。受控反例中首次写出、第二次不可用时，磁盘仍留 `MARKET-FACTS.json` 而 SEALED 不声明；首次不可用、第二次返回不合格文件时，SEALED 又声明不合格成员。正式生成器第二次仍会重校验，消费侧会降级，因此这里的直接影响是重复全包解析、窗口成本和竞态；应删掉重复块，只执行一次，保留未合格时无成员的行为，并核对本次生成成员的 SHA。
+
+上述反例并非声称正常 `produce_sealed_market_member` 会产出损坏值；它们检查封存成员作为消费输入时的隔离要求。原四项在常规合格快照上的 PASS 保留。固定版另有独立解释审计（审计分支同一路径的既有记录）提出的解释上线阻断，PM 应并列处理，勿以本行情结论代替。
+
+## 检查与证据
+
+OCI-US Python 3.12.3、pytest 9.2.0。精确固定版四组聚焦 72/72，完整 sentiment 316/316（浅克隆首次缺历史 Git 对象，补全对象后重跑通过），编译和 `maintenance_checks.py --base 12c344e00 --head 87da7255 --run` 退出 0，维护规则 selected/executed 为空。`make check` 在 pytest 收集阶段退出 2：149 项环境依赖错误、6 skipped；同解释上游 `12c344e00` 的错误文件清单逐项相同，未到 planning-check。Git diff 检查显示共同闭包新增解释交付文档尾空行，属于文档格式观察。
+
+证据根：`/srv/quanthus/work/p11-mvp-market-tdx-final-20261208/audit-final.dKms20/`。
+
+| 证据 | SHA256／结论 |
+| --- | --- |
+| `focused.log` | `debe9ebb8f85dcbd1266800ec1eb2bf75ae515ef59b4aeff48755b08cce007f7`；72/72 |
+| `sentiment-full-history.log` | `9caa341d69972589d023bdda1ed8d2200ae8f8cf83312936bec7a64a60ffbeef`；316/316 |
+| `compileall.log` / `maintenance.log` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` / `84063ff04c58e1e7df1f9501fc16e4c1b9354eae9b9314b3db7c52cdf3e7460c` |
+| `full-after-history.log` / `upstream-full.log` | `cfe78bb2c6c768ac7b2365fe651955a0fc1a97e13df37313690d4556ad4f367d` / `241c08e8dfe419553eb20a9b500cfea430be7b830a5e4c5979b03c3aa19b08d5`；149 项收集错误清单相同 |
+| `repro-formal.log` | `24ccb52cab43269646e76e057dd222ea74c31f2d4adf3d6dbe3147a3076900ba`；正常与已覆盖降级场景、新闻等价 |
+| `repro-valid-seal-to-notifier-counted.log` | `7f58638ce949a86b184856813709033f1f2ba66ca29325223aaa305647ae1c8f`；合成完整包正式链、摘要与两次生成 |
+| `repro-malformed-bound.log` / `repro-produced-malformed.log` | `c93b994aa709b43985683b3a2c08f0493f276d59f42b00488801d83e3805da1b` / `de969edbe39a3e406f8b8a97b903bca04f141a063f8904927e35766248bc469a`；结构与数值类型反例 |
+| `repro-producer-calls.log` / `repro-double-read.log` | `b715270134fb1fc2ee609a8e87c518cb135e139ab21b352d3bf3ffe0f5282b95` / `4315c8a5ca97c4dfda089cc8a71821bfc198900e9c3a24f84c24d566d418eb17`；重复调用及不一致返回 |
+
+PM 接手：把两项修复落到同一最小固定候选，保留 TDX-only、已有会话日历、单次绑定与新闻排序。复审必须对合格完整包、缺包、错日、迟到、坏摘要、**摘要正确但类型/数值错误**在同一正式 no-send 入口做正反例。真实 12-07 TDX 包在最终代码上的再生须另找已授权的同节点路径；现有合成证据不替代该项。生产接入、定时、跨节点传送、正式发信和日报切换仍须 Owner 批准；本席未执行。

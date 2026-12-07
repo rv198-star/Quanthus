@@ -237,8 +237,7 @@ def test_notifier_no_send_consumes_same_explanation_artifact(tmp_path):
 
 
 def _write_member(path, payload):
-    data = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "
-").encode()
+    data = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
     path.write_bytes(data)
     return data
 
@@ -263,8 +262,7 @@ def bind_market(sealed, payload):
                 "status": "ON_TIME",
             }
         )
-        + "
-"
+        + "\n"
     )
 
 

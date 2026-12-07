@@ -18,10 +18,9 @@
 - 第 24 条细化行情读取：涨跌家数和成交额只读正常 Astock Daily 已成包 READY 的前一交易日日K，不重新采集、不用 5M；主要宽基最多五只通过现有 Astock 行情接口读取前一交易日收盘。正常采集无成包或指数取不到时显示“资料不足”，P11 不补采、不修采集。
 - 第 25 条再细化：全市场涨跌家数、成交额和主要宽基收盘优先从 Daily READY 日K或 TDX 日包读取，PM 固定主备顺序并在卡片标明来源。整包缺少的少数项目才用 Astock 接口单独取，最多五只；两个整包当天都没有时显示“资料不足”，不补采、不修采集。
 - 第 26 条审计存证：原审计席 `01a24bd7-e851-71e0-8af1-88be7b3008cb` 为 systemError，旧替代席 `01a2503d-cd88-72f2-ae9a-7f17a13bdebf` 空闲且无 R6 产出。PM 于 2026-12-07 新开审计席 `01a25125-317f-7531-a890-80b564e42345`，列表状态为 `active`，工作树 `/Users/william/.codex/worktrees/5e65/Quanthus`，模型 GPT-6.2 Sol · xhigh，审计对象为 R6 实现闭包 `e828d4c4`。`wait_threads` 已观察到其审计回合 `inProgress`，并完成 `workspace_context` 基底核对，结论尚未产生，未申请 R6 上线。
-- R6 之后的行情最低事实固定版本已交付：实现闭包 `1df751bf737c6fb6a756eac7c608aae9dff26515`、tree `537c88901764e7ac03a0a4f61f67d1a7287042c5`，交付文档头 `f7e3ed90b9cbb554fdf086be14228d8cc8a7fc38`，分支 `codex/p11-market-minimum-001`。CN01 以 2026-12-07 TDX 日包生成 `MARKET-FACTS-20261207-tdx.json`，包含 5,225 行股票统计、涨跌家数、成交额和五只宽基收盘；CN02 聚焦测试 6/6、compileall 和 maintenance_checks 通过。该版本尚待独立审计和 Owner 批准，未接入正式日报。
-- 行情独立审计已派出：`01a25136-bd1b-7d51-8618-f9ce10b80e8c`，列表状态为 `active`，工作树 `/Users/william/.codex/worktrees/b598/Quanthus`，模型 GPT-6.2 Sol · xhigh，审计对象为 `MARKET-MINIMUM-001`。行情 Worker `01a25100-33d4-7223-8e49-dd8d1b0ed49c` 已回传固定交付，列表状态为 `idle`。
+- `MARKET-MINIMUM-001` 适配器固定闭包 `1df751bf737c6fb6a756eac7c608aae9dff26515`（交付头 `f7e3ed90`）独立审计 **FAIL**。审计席 `01a25136-bd1b-7d51-8618-f9ce10b80e8c`（GPT-6.2 Sol · xhigh）已回传并推送审计记录 `codex/p11-mvp-audit@750218df:docs/work-items/p11-mvp-audit-market-minimum-001.md`。TDX 12-07 整包独立重算通过；混合来源可知时间回溯、主包覆盖不足不回退两项阻断。先修数据合同并完成正式入口隔离验证和独立复审，再报行情上线。
 - 并行任务：W1 `01a24bad-5758-7581-91c1-e820de73c611` 已交付 `P11/CN01-NEWS-PHASE1`。PM 复核 CN01 常驻并行采集，撤下超出第 13 条的 PDF 归档覆盖代码；修订后首轮持久化通过，完整小时对照待核。[PR #800](https://github.com/rv198-star/Quanthus/pull/800) 的节点分工已合并到 main `752ed338`，正式日报仍由 CN02 供数、封存和发信。
-- 下一步：按第 19 条今晚只批准 R4 原地代码切换。R6 审计席必须先产出 PASS/FAIL 并入档，PASS 后才申请 R6 上线；之后不单独切 R5，12-08 新日影子直接用 R6，包含模型解释。申请时说明封存窗口内的模型调用时间上限和超时后显示“暂缺”。目标 12-09 起正式日报带模型解释，最晚 12-11 09:29。R2 对照和回退边界仍按第 19 条执行。
+- 下一步：12-08 封存前的批准范围仍只含 R4 原地代码切换；没有 Owner 批准则用 R2。R6 先完成独立审计并入档，再用 12-08 正式封存做含模型解释的新日影子；两项均通过才申请上线，报出封存窗口内模型调用的总时间上限和超时后显示“暂缺”。不单独切 R5；R2 对照和回退边界仍按第 19 条执行。
 - `/srv/quanthus/p11-daily` 是已知遗留生产路径，MVP 结论前不新增 CN02 生产路径；规范目录映射与两项布局问题改随第 13 条第二步在 CN01 迁移时一并报 Owner。
 
 ## 目标与验收口径
@@ -37,7 +36,7 @@
 | 板块 | 最近真实日报（12-04） | R3.2 固定样张 | R4 样张 | R5 样张 | R6 固定样张 | 最大缺口及下一步 |
 |---|---|---|---|---|---|---|
 | 宏观与政策 | 有内容待改 | 有内容待改 | 已实现 | 已实现 | 已实现 | 下一版核对不同说法合并 |
-| 市场温度与宽基 | 有内容待改 | 缺数据 | 资料不足 | 资料不足 | 资料不足 | `MARKET-MINIMUM-001` 已交付待独立审计和 Owner 批准；正式接入前继续显示资料不足，期限 12-10 09:29，最晚 12-11 09:29 |
+| 市场温度与宽基 | 有内容待改 | 缺数据 | 资料不足 | 资料不足 | 资料不足 | #801 由 P11 承接；行情适配器审计 FAIL，修复来源可知时间和主备回退后验证封存与渲染；接入前显示资料不足 |
 | 行业与产业链 | 有内容待改 | 有内容待改 | 已实现 | 已实现 | 已实现 | 下一版核对不同说法合并 |
 | 外部市场与跨资产 | 有内容待改 | 有内容待改 | 已实现 | 已实现 | 已实现 | 合并就业数据等不同说法 |
 | 动态主导事件 | 未实现 | 有内容待改 | 已实现 | 已实现 | 已实现 | 与固定视角去重，并合并语义相同事件 |
@@ -69,8 +68,8 @@
 - 最低事实只有沪深主要宽基涨跌、成交额和涨跌广度，取封存前最近一个完整交易日的收盘，保留来源、数据时点和快照摘要。它们作为市场温度卡和总判断的背景证据，不构成事件。波动、ETF 折溢价和外部市场行情本轮不做。
 - 只复用 Astock 已有能力或 CN01 Astock Daily 已有固定产出，不新增 provider/key，不改 Astock 仓库、CN01 Astock Daily、P10 产品或 CURRENT。P11 不自行修复底层行情数据。
 - 行情 Worker `01a25100-33d4-7223-8e49-dd8d1b0ed49c` 已完成固定交付，独立 worktree `/Users/william/.codex/worktrees/d217/Quanthus`，期限 12-10 09:29，最晚 12-11 09:29。优先只读 CN01 正常 Astock Daily 已发布的 READY 日K或 TDX 日包；整包缺少的少数项目才用现有 Astock 接口最多五只。生产定时任务或跨节点传送属于 Owner 批准事项。接入完成前市场温度卡继续显示“资料不足”。
-- `MARKET-MINIMUM-001` 已完成真实交易日交付：CN01 生成 `/srv/quanthus/work/p11-mvp-market-minimum-001-20261207/isolated-output/MARKET-FACTS-20261207-tdx.json`，SHA256 `0edc2124916a825daa0d06f610eb1132c48ad4a52abc2fef90bad008e3bfce1d`；TDX 包 SHA256 `184b73882a582bec7460a5e7494fbe2538ecfd8cce23a3bdc2f36e345cdb5b8f`。固定版本未改 Astock、CN01 Astock Daily、P10/CURRENT、生产 cron、正式邮件或跨节点传送，独立审计和上线批准待办。
-- 第 25 条主备规则：全市场统计优先 Daily READY 或 TDX 日包，主要宽基也优先整包；整包缺少的少数项目才用现有 Astock 接口，最多五只。卡片记录实际使用来源。12-07 TDX 日包已在 CN01 `receipts/cn01-daily-collection/tdx-presence/20261207/tdx-package.zip` 取得，12-08 起 TDX 定时任务 16:23 运行。接入完成前市场温度卡继续显示“资料不足”。
+- `MARKET-MINIMUM-001` 的 TDX 单包证据通过独立复核：CN01 `/srv/quanthus/work/p11-mvp-market-minimum-001-20261207/isolated-output/MARKET-FACTS-20261207-tdx.json`（SHA256 `0edc2124916a825daa0d06f610eb1132c48ad4a52abc2fef90bad008e3bfce1d`）。快照含沪深涨 1,534、跌 3,554、平 134，成交额 1.574 万亿元，五只宽基齐全。审计复现目录 CN02 `/srv/quanthus/work/p11-mvp-market-minimum-001-20261207/audit-verify.M4UE0y/`；全仓 `make check` 止于 147 项测试收集错误。
+- 第 25 条主备规则在此明确为 Daily READY 为主、TDX 日包为备；以整包事实资格决定是否回退。用到多个合格来源时保存分源可用时间，快照时间取最晚值；整包缺少的少数项目才可用现有 Astock 接口，最多五只。两个整包都不可用时保持“资料不足”。正式入口须按交易日历绑定最近完整交易日，把封存前可见的行情摘要用于市场温度卡和总判断，行情缺失只影响依赖它的内容。
 
 ## 新闻供给与每日核对
 

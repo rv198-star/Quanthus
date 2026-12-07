@@ -29,9 +29,10 @@
   - `MARKET-TDX-INTEGRATION-D28`：原行情 Worker `01a25100-33d4-7223-8e49-dd8d1b0ed49c`，回合 `01a2518f-15e5-7df2-bca3-8dcff8b10544`；先准备 TDX 适配器和隔离验收等非共享改动，不另建正式入口。达到可接入状态即回 PM；先完成的一方先固定、独审、报上线，PM 将正式入口写入权和准确候选基线交给后续 Worker 叠加。目标 12-10 09:29，最晚 12-11 09:29。
   - 行情里程碑（12-08 01:49 修正固定）：`codex/p11-market-tdx-integration-d28@57056309a7f2b7afa64fea7f5e86d21109e8039b`，tree `54490008ca7267b9e57a45a82f77a4c2bf454b2a`，叠加 `f84c166a`，基底 `f7e3ed90`。PM 核 GitHub 头、OCI-US `/srv/quanthus/work/p11-mvp-market-tdx-integration-20261208/repo` 干净检出及差异；非共享层修正了未绑定 session/计划截止降级、单次读取摘要与解析、计划截止和实际封存取较早值、错日优先和五只宽基夹具。OCI-US 14/14、compileall、八用例样张通过，真实包在新代码上再生仍待授权。无正式入口改动。
   - D28 入口集成已释放：解释候选 `12c344e00` / tree `f795c896` 已通过 PASS WITH RELEASE CONDITIONS。行情 Worker `01a25100-33d4-7223-8e49-dd8d1b0ed49c` 新回合 `01a251c3-dd75-7af1-9765-75515d0fa37f` 为 `active/inProgress`，正在该基线上叠加 TDX 绑定与 artifact 绑定；最终闭包须由两席复审。
+  - 最终共同闭包已固定：`codex/p11-market-tdx-integration-d28-final@87da72559519b404fb596e5fa7305bfe07479988`，tree `91aa952b049ff66e0ca4e5e4ac05e305cdae9875`，上游 `12c344e00`。正式入口已叠加 TDX 绑定与解释 artifact 绑定，最终审计席 `01a25136`（行情）和 `01a25125`（解释）均已启动复审。OCI-US 交付聚焦 80/80，真实 TDX 包在最终代码上的再生仍未授权，合成夹具与真实包证据分开保留。
   - 审计分支以已推送记录为准，PM 看到即处置，不等回传消息。维护检查、编译、测试和项目探针仍限 CN02 或 OCI-US 隔离目录；Mac 只协调、编辑、Git、SSH。
 - 并行任务：W1 `01a24bad-5758-7581-91c1-e820de73c611` 已交付 `P11/CN01-NEWS-PHASE1`。PM 复核 CN01 常驻并行采集，撤下超出第 13 条的 PDF 归档覆盖代码；修订后首轮持久化通过，完整小时对照待核。[PR #800](https://github.com/rv198-star/Quanthus/pull/800) 的节点分工已合并到 main `752ed338`，正式日报仍由 CN02 供数、封存和发信。
-- 下一步：12-08 封存前的既有批准范围仍只含 R4 原地代码切换；没有 Owner 批准则用 R2。解释 D28 已通过条件审计，行情 Worker 正在其固定闭包上叠加 TDX 与 artifact 绑定；最终闭包须同时通过行情席和解释席复审，再用正式封存做无发送新日影子。Owner 请示绑定窗口外预生成、artifact、封存摘要和单独传输批准；R2 对照和回退按第 19 条执行。
+- 下一步：12-08 封存前的既有批准范围仍只含 R4 原地代码切换；没有 Owner 批准则用 R2。最终共同闭包已交两席复审；两席 PASS 后再准备 Owner 请示，绑定窗口外预生成、artifact、封存摘要、TDX 来源和单独传输批准，随后用正式封存做无发送新日影子。真实 TDX 再生仍待授权，不以合成夹具替代。R2 对照和回退按第 19 条执行。
 - `/srv/quanthus/p11-daily` 是已知遗留生产路径，MVP 结论前不新增 CN02 生产路径；规范目录映射与两项布局问题改随第 13 条第二步在 CN01 迁移时一并报 Owner。
 
 ## 目标与验收口径

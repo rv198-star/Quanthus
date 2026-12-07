@@ -557,17 +557,26 @@ def scheduled_tdx_download(args: argparse.Namespace, market_date: str) -> Path:
     return evidence_path
 
 
-def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | None:
-    day = date.fromisoformat(market_date)
-    begin = datetime.combine(day, _START, tzinfo=_SHANGHAI)
-    cutoff = datetime.combine(day, _CUTOFF, tzinfo=_SHANGHAI)
-    if now() < begin:
-        raise ValueError("DAILY_BEFORE_COLLECTION_WINDOW")
+def _wait_retry_at(state: dict, cutoff: datetime | None) -> None:
+    if not state["retry_at"]:
+        return
+    target = datetime.fromisoformat(state["retry_at"])
+    wait_until(target if cutoff is None else min(cutoff, target))
+
+
+def _in_window(cutoff: datetime | None) -> bool:
+    return cutoff is None or now() < cutoff
+
+
+def collection_loop(
+    args: argparse.Namespace, market_date: str, work: Path, *, cutoff: datetime | None,
+) -> Path | None:
+    """Retry rounds shared by scheduled and manual runs. cutoff=None means unbounded."""
+
     identity = {
         "market_date": market_date, "image": args.image, "source_revision": args.source_revision,
         "roster_sha256": args.roster_sha256,
     }
-    work = WORK / f"astock-daily-{day:%Y%m%d}-scheduled"
     release = DAILY / "releases" / work.name
     if verified_release(release, identity):
         return release
@@ -583,7 +592,7 @@ def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | N
         state.update(in_progress=False, retry_at=(now() + _RETRY_WAIT).isoformat())
         atomic_json(checkpoint, state)
     try:
-        codes = read_codes(args.roster, args.roster_sha256) if now() < cutoff else ()
+        codes = read_codes(args.roster, args.roster_sha256) if _in_window(cutoff) else ()
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"DAILY_ROSTER_UNAVAILABLE: {exc}", file=sys.stderr)
         codes = ()
@@ -595,10 +604,9 @@ def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | N
     max_rounds = _TDX_MAX_ROUNDS if tdx_evidence is not None and tdx_evidence.has_priced else _MAX_ROUNDS
     if state["rounds"] > max_rounds:
         raise ValueError("DAILY_RETRY_CHECKPOINT_CONFLICT")
-    while codes and state["rounds"] < max_rounds and now() < cutoff:
-        if state["retry_at"]:
-            wait_until(min(cutoff, datetime.fromisoformat(state["retry_at"])))
-        if now() >= cutoff:
+    while codes and state["rounds"] < max_rounds and _in_window(cutoff):
+        _wait_retry_at(state, cutoff)
+        if not _in_window(cutoff):
             break
         # An interrupted dispatch still consumes its allocation.
         state.update(rounds=state["rounds"] + 1, in_progress=True)
@@ -610,7 +618,7 @@ def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | N
             else:
                 counts = collect_pending(work, args.image, market_date, codes, tdx_evidence,
                                          cutoff=cutoff, round_number=state["rounds"])
-            if now() < cutoff and counts["SUCCESS"] + counts["EMPTY"] == len(codes) * 2:
+            if _in_window(cutoff) and counts["SUCCESS"] + counts["EMPTY"] == len(codes) * 2:
                 return publish(work, DAILY, summary_for(work, args, market_date, counts,
                                                         len(codes) * 2), cutoff=cutoff)
             if tdx_evidence is not None and counts["_PENDING"] == 0:
@@ -626,7 +634,44 @@ def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | N
                 return release
         state.update(in_progress=False, retry_at=(now() + _RETRY_WAIT).isoformat())
         atomic_json(checkpoint, state)
-    record_cutoff_failure(args, market_date, cutoff, state["rounds"])
+    return None
+
+
+def manual_collection(args: argparse.Namespace, market_date: str) -> Path | None:
+    """Dated backfill with the same targeted retries and resume as scheduled runs.
+
+    There is no wall-clock window and no failure notification: the operator
+    watches a manual run. Rounds are still bounded by the same budgets and
+    the work directory is stable per date, so re-running the command resumes
+    verified batches instead of starting over.
+    """
+
+    day = date.fromisoformat(market_date)
+    work = WORK / f"astock-daily-{day:%Y%m%d}-manual"
+    release = collection_loop(args, market_date, work, cutoff=None)
+    if release is not None:
+        return release
+    print(f"DAILY_MANUAL_INCOMPLETE market_date={market_date}", file=sys.stderr)
+    return None
+
+
+def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | None:
+    day = date.fromisoformat(market_date)
+    begin = datetime.combine(day, _START, tzinfo=_SHANGHAI)
+    cutoff = datetime.combine(day, _CUTOFF, tzinfo=_SHANGHAI)
+    if now() < begin:
+        raise ValueError("DAILY_BEFORE_COLLECTION_WINDOW")
+    work = WORK / f"astock-daily-{day:%Y%m%d}-scheduled"
+    release = collection_loop(args, market_date, work, cutoff=cutoff)
+    if release is not None:
+        return release
+    checkpoint = work / "retry.json"
+    rounds = 0
+    try:
+        rounds = json.loads(checkpoint.read_bytes())["rounds"] if checkpoint.exists() else 0
+    except (OSError, ValueError, KeyError, TypeError):
+        rounds = 0
+    record_cutoff_failure(args, market_date, cutoff, rounds)
     return None
 
 
@@ -671,14 +716,9 @@ def main(argv: list[str] | None = None) -> int:
                 if args.tdx_only:
                     print(scheduled_tdx_download(args, market_date))
                     return 0
-                codes = read_codes(args.roster, args.roster_sha256)
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-                day = market_date.replace("-", "")
-                work = WORK / f"astock-daily-{day}-{args.source_revision[:8]}-{stamp}"
-                work.mkdir()
-                counts = collect(work, args.image, market_date, codes)
-                release = publish(work, DAILY, summary_for(work, args, market_date, counts,
-                                                           len(codes) * 2))
+                release = manual_collection(args, market_date)
+                if release is None:
+                    return 1
         print(release)
         return 0
     except (OSError, ValueError, KeyError, TypeError, AttributeError, BatchCleanupError) as exc:

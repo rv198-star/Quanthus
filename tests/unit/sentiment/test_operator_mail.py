@@ -513,12 +513,14 @@ def test_formal_entry_binds_ready_market_facts_with_real_news_cards(tmp_path):
 def test_formal_entry_wrong_day_package_degrades_temperature_news_preserved(tmp_path):
     # a wrong-day snapshot that arrived before the effective cutoff must hit the
     # date mismatch alone, inside the same formal no-send build, with news intact
-    base = _fixture(tmp_path / "base-root")
+    base_root = tmp_path / "base-root"
+    base_root.mkdir()
+    base = _fixture(base_root)
     sealed = _fixture(tmp_path)
     stale_payload = _market_facts_payload(market_date="2026-11-26", cutoff="2026-11-26T14:24:03+00:00")
     _bind_market(sealed, stale_payload)
     package = _build(sealed, tmp_path)
-    baseline = _build(base, tmp_path / "base-root", name="baseline-out")
+    baseline = _build(base, base_root, name="baseline-out")
     projection = package["global_projection"]
     card = next(c for c in projection["fixed_global_cards"] if c["perspective"] == "market_temperature")
     assert card["status"] == "UNAVAILABLE"

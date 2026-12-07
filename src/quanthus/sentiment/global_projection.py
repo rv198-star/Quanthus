@@ -726,7 +726,11 @@ def _fixed_card(
                 else "今日输入中没有可归入本视角的合格事件，保留资料缺口。"
             ),
             "missing_items": (
-                ["沪深主要宽基指数", "成交额", "涨跌广度"]
+                (
+                    ["沪深主要宽基指数", "成交额", "涨跌广度"]
+                    if market is not None
+                    else ["沪深主要宽基指数", "成交额", "涨跌广度", "波动代理"]
+                )
                 if perspective_key == "market_temperature"
                 else ([missing] if missing else [])
             ),

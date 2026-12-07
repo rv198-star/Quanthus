@@ -18,15 +18,19 @@ from tempfile import NamedTemporaryFile
 from time import sleep
 from zoneinfo import ZoneInfo
 
+from quanthus import tdx_presence
+
 CALENDAR = Path("/srv/quanthus/data/source/calendar/ref_trading_calendar.parquet")
 DAILY = Path("/srv/quanthus/data/daily")
 WORK = Path("/srv/quanthus/work")
 LOCK = Path("/srv/quanthus/run/astock-daily/collect.lock")
 RECEIPTS = Path("/srv/quanthus/receipts/cn01-daily-collection")
+TDX_PRESENCE_ROOT = RECEIPTS / "tdx-presence"
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _START = time(17, 30)
 _CUTOFF = time(21)
 _MAX_ROUNDS = 11  # initial pass plus ten retries across the whole day
+_TDX_MAX_ROUNDS = 21  # TDX-positive 1d failures can use the full 17:30-21:00 window
 _RETRY_WAIT = timedelta(minutes=10)
 _BATCH_SIZE = 128
 _CN01_ROSTER_SIZE = 5225
@@ -119,7 +123,52 @@ def read_codes(roster: Path, expected_sha: str) -> tuple[str, ...]:
     return tuple(sorted(codes))
 
 
-def verify_batch(path: Path, requested: list[dict], root: Path) -> Counter:
+def _receipt_identity_sha256(proof: dict) -> str:
+    # astock binds a receipt to the sha256 of its canonical request document
+    # serialized with sorted keys, compact separators and ASCII escaping.
+    data = json.dumps(proof, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def _bind_receipt(path: Path, row: dict, receipt: Path, root: Path) -> None:
+    """Bind one cited receipt to this batch's evidence namespace and request."""
+
+    batch = path.parent.name
+    if not re.fullmatch(r"batch-[0-9]{3}", batch):
+        raise ValueError("BATCH_RECEIPT_MISMATCH")
+    try:
+        rel = receipt.relative_to(root.resolve())
+    except ValueError:
+        raise ValueError("BATCH_RECEIPT_MISMATCH") from None
+    parts = rel.parts
+    in_batch = len(parts) >= 3 and parts[0] == batch and parts[1] == "evidence"
+    in_attempt = (
+        len(parts) >= 5 and parts[0] == "attempts" and re.fullmatch(r"round-[0-9]+", parts[1])
+        and parts[2] == batch and parts[3] == "evidence"
+    )
+    if not in_batch and not in_attempt:
+        raise ValueError("BATCH_RECEIPT_MISMATCH")
+    if not receipt.is_file() or receipt.stat().st_size > 64 * 1024:
+        raise ValueError("BATCH_RECEIPT_MISMATCH")
+    try:
+        proof = json.loads(receipt.read_bytes())
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise ValueError("BATCH_RECEIPT_MISMATCH") from None
+    want = row["request"]
+    proof_request = proof.get("request") if isinstance(proof, dict) else None
+    if (
+        proof.get("schema") != "baostock-receipt.v2"
+        or not isinstance(proof_request, dict)
+        or proof_request.get("provider") != "baostock"
+        or (proof_request.get("code"), proof_request.get("date"), proof_request.get("frequency"))
+        != (want["code"], want["date"], want["frequency"])
+        or proof.get("status") != row["status"]
+        or proof.get("request_identity_sha256") != _receipt_identity_sha256(proof_request)
+    ):
+        raise ValueError("BATCH_RECEIPT_MISMATCH")
+
+
+def verify_batch(path: Path, requested: list[dict], root: Path, *, allow_failed: bool = False) -> Counter:
     reply = json.loads(path.read_bytes())
     rows = reply.get("results")
     if reply.get("schema") != "baostock-batch-output.v1" or not isinstance(rows, list):
@@ -134,14 +183,18 @@ def verify_batch(path: Path, requested: list[dict], root: Path) -> Counter:
         expected.remove(key)
         status = row["status"]
         records = row["records"]
-        if (status not in ("SUCCESS", "EMPTY") or not isinstance(records, list)
+        allowed = ("SUCCESS", "EMPTY", "FAILED") if allow_failed else ("SUCCESS", "EMPTY")
+        if (status not in allowed or not isinstance(records, list)
                 or bool(records) != (status == "SUCCESS")):
+            raise ValueError("BATCH_HAS_FAILED_OR_INVALID_ROWS")
+        if status == "FAILED" and not allow_failed:
             raise ValueError("BATCH_HAS_FAILED_OR_INVALID_ROWS")
         rel = Path(row["receipt"]).relative_to("/job")
         receipt = (root / rel).resolve()
-        if (not receipt.is_relative_to((path.parent / "evidence").resolve())
+        if (not receipt.is_relative_to(root.resolve())
                 or sha(receipt) != row["receipt_sha256"]):
             raise ValueError("BATCH_RECEIPT_MISMATCH")
+        _bind_receipt(path, row, receipt, root)
         counts[status] += 1
     if expected:
         raise ValueError("BATCH_MISSING_RESULTS")
@@ -158,6 +211,53 @@ def stop_batch(name: str) -> None:
         raise BatchCleanupError(f"BATCH_CONTAINER_STOP_FAILED: {name}") from exc
     if stop.returncode and b"No such container" not in (stop.stderr or b""):
         raise BatchCleanupError(f"BATCH_CONTAINER_STOP_FAILED: {name}")
+
+
+def _tdx_paths(market_date: str) -> tuple[Path, Path, Path]:
+    directory = TDX_PRESENCE_ROOT / market_date.replace("-", "")
+    return directory, directory / "evidence.json", directory / "tdx-package.zip"
+
+
+def load_tdx_presence(market_date: str, codes: tuple[str, ...]) -> tdx_presence.TdxEvidence | None:
+    directory, evidence, package = _tdx_paths(market_date)
+    del directory
+    return tdx_presence.load(evidence, package, market_date, codes)
+
+
+def download_tdx_presence(
+    root: Path, image: str, market_date: str, codes: tuple[str, ...],
+) -> tdx_presence.TdxEvidence:
+    directory = root
+    directory.mkdir(parents=True, exist_ok=True)
+    codes_path = directory / "codes.json"
+    evidence_path = directory / "evidence.json"
+    package_path = directory / "tdx-package.zip"
+    if codes_path.exists():
+        codes_path.unlink()
+    write_json(codes_path, list(codes))
+    name = f"{directory.name}-tdx"
+    try:
+        run = subprocess.run([
+            "sudo", "-n", "docker", "run", "--rm", "--name", name,
+            "--pull=never", "--network=host", "--user", f"{os.geteuid()}:{os.getegid()}",
+            "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--pids-limit=64", "--memory=512m", "--cpus=1.0",
+            "--mount", f"type=bind,src={directory},dst=/job",
+            image, "-m", "astock.tdx", "presence", "--market-date", market_date,
+            "--codes-json", "/job/codes.json", "--package", "/job/tdx-package.zip",
+            "--evidence", "/job/evidence.json",
+        ], capture_output=True, text=True, check=False, timeout=180)
+    except subprocess.TimeoutExpired as exc:
+        stop_batch(name)
+        raise ValueError("TDX_DOWNLOAD_TIMEOUT") from exc
+    (directory / "stdout.json").write_text(run.stdout or "", encoding="utf-8")
+    (directory / "stderr.log").write_text(run.stderr or "", encoding="utf-8")
+    if run.returncode:
+        raise ValueError(f"TDX_DOWNLOAD_FAILED:{run.returncode}")
+    evidence = tdx_presence.load(evidence_path, package_path, market_date, codes)
+    if evidence is None:
+        raise ValueError("TDX_EVIDENCE_INVALID")
+    return evidence
 
 
 def collect(
@@ -223,6 +323,105 @@ def collect(
             continue
         counts.update(verified)
     return counts
+
+
+def _request_key(request: dict) -> tuple[str, str, str]:
+    return request["code"], request["date"], request["frequency"]
+
+
+def _rows_from_verified(path: Path, requested: list[dict], root: Path) -> dict[tuple[str, str, str], dict]:
+    verify_batch(path, requested, root, allow_failed=True)
+    payload = json.loads(path.read_bytes())
+    return {_request_key(row["request"]): row for row in payload["results"]}
+
+
+def _write_canonical_batch(
+    root: Path, batch_number: int, requested: list[dict], rows: dict[tuple[str, str, str], dict],
+) -> None:
+    ordered = [rows[_request_key(request)] for request in requested if _request_key(request) in rows]
+    directory = root / f"batch-{batch_number:03d}"
+    directory.mkdir(parents=True, exist_ok=True)
+    atomic_json(directory / "stdout.json", {
+        "schema": "baostock-batch-output.v1", "results": ordered,
+    })
+
+
+def collect_pending(
+    root: Path, image: str, market_date: str, codes: tuple[str, ...],
+    evidence: tdx_presence.TdxEvidence | None,
+    *, cutoff: datetime | None = None, round_number: int = 1,
+) -> Counter:
+    """Collect unresolved rows only, retaining successful rows across rounds."""
+
+    requests = [
+        {"code": code, "date": market_date, "frequency": frequency}
+        for code in codes for frequency in ("1d", "5m")
+    ]
+    all_counts: Counter = Counter()
+    attempts_root = root / "attempts" / f"round-{round_number:02d}"
+    attempts_root.mkdir(parents=True, exist_ok=True)
+    pending_count = 0
+    for offset in range(0, len(requests), _BATCH_SIZE):
+        full_batch = requests[offset:offset + _BATCH_SIZE]
+        batch_number = offset // _BATCH_SIZE
+        canonical = root / f"batch-{batch_number:03d}" / "stdout.json"
+        rows: dict[tuple[str, str, str], dict] = {}
+        if canonical.is_file():
+            rows = _rows_from_verified(canonical, full_batch, root)
+        pending = [
+            request for request in full_batch
+            if tdx_presence.should_retry(
+                request["code"], request["frequency"],
+                rows[_request_key(request)]["status"] if _request_key(request) in rows else None,
+                evidence, round_number=round_number, normal_rounds=_MAX_ROUNDS,
+            )
+        ]
+        if pending:
+            if cutoff is not None and (cutoff - now()).total_seconds() < 1:
+                break
+            attempt = attempts_root / f"batch-{batch_number:03d}"
+            (attempt / "evidence").mkdir(parents=True, exist_ok=True)
+            write_json(attempt / "requests.json", pending)
+            pending_output = attempt / "stdout.json"
+            name = f"{root.name}-tdx-r{round_number}-b{batch_number}"
+            remaining = 185.0 if cutoff is None else min(185.0, (cutoff - now()).total_seconds())
+            if remaining < 1:
+                break
+            try:
+                with pending_output.open("xb") as out, (attempt / "stderr.log").open("xb") as err:
+                    run = subprocess.run([
+                        "sudo", "-n", "docker", "run", "--rm", "--name", name,
+                        "--pull=never", "--network=host",
+                        "--user", f"{os.geteuid()}:{os.getegid()}", "--read-only",
+                        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=64",
+                        "--memory=512m", "--cpus=1.0", "--mount", f"type=bind,src={root},dst=/job",
+                        image, "-m", "astock.baostock_lane", "fetch-batch",
+                        "--requests-json", f"/job/{attempt.relative_to(root) / 'requests.json'}",
+                        "--evidence-dir", f"/job/{attempt.relative_to(root) / 'evidence'}",
+                        "--timeout", str(min(180, int(remaining))),
+                    ], stdout=out, stderr=err, check=False, timeout=remaining)
+                if run.returncode and not pending_output.stat().st_size:
+                    raise ValueError(f"BATCH_FAILED: {attempt.name}")
+                returned = _rows_from_verified(pending_output, pending, root)
+                rows.update(returned)
+            except subprocess.TimeoutExpired:
+                stop_batch(name)
+                print(f"BATCH_TIMEOUT: {attempt.name}", file=sys.stderr)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                print(f"BATCH_NOT_ACCEPTED: {attempt.name}: {exc}", file=sys.stderr)
+        if rows:
+            _write_canonical_batch(root, batch_number, full_batch, rows)
+        all_counts.update(row["status"] for row in rows.values())
+        pending_count += sum(
+            1 for request in full_batch
+            if tdx_presence.should_retry(
+                request["code"], request["frequency"],
+                rows[_request_key(request)]["status"] if _request_key(request) in rows else None,
+                evidence, round_number=round_number, normal_rounds=_MAX_ROUNDS,
+            )
+        )
+    all_counts["_PENDING"] = pending_count
+    return all_counts
 
 
 def publish(work: Path, daily: Path, summary: dict, *, cutoff: datetime | None = None) -> Path:
@@ -348,6 +547,16 @@ def verified_release(release: Path, identity: dict) -> bool:
     return True
 
 
+def scheduled_tdx_download(args: argparse.Namespace, market_date: str) -> Path:
+    codes = read_codes(args.roster, args.roster_sha256)
+    directory, evidence_path, package_path = _tdx_paths(market_date)
+    existing = tdx_presence.load(evidence_path, package_path, market_date, codes)
+    if existing is not None:
+        return evidence_path
+    download_tdx_presence(directory, args.image, market_date, codes)
+    return evidence_path
+
+
 def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | None:
     day = date.fromisoformat(market_date)
     begin = datetime.combine(day, _START, tzinfo=_SHANGHAI)
@@ -368,7 +577,7 @@ def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | N
         json.loads(checkpoint.read_bytes()) if checkpoint.exists()
         else {"identity": identity, "rounds": 0, "retry_at": None, "in_progress": False}
     )
-    if state["identity"] != identity or not 0 <= state["rounds"] <= _MAX_ROUNDS:
+    if state["identity"] != identity or not 0 <= state["rounds"] <= _TDX_MAX_ROUNDS:
         raise ValueError("DAILY_RETRY_CHECKPOINT_CONFLICT")
     if state["in_progress"]:
         state.update(in_progress=False, retry_at=(now() + _RETRY_WAIT).isoformat())
@@ -380,7 +589,13 @@ def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | N
         codes = ()
     if state.get("unsafe_to_resume"):
         codes = ()
-    while codes and state["rounds"] < _MAX_ROUNDS and now() < cutoff:
+    tdx_evidence = load_tdx_presence(market_date, codes) if codes else None
+    if tdx_evidence is None:
+        print(f"TDX_PRESENCE_UNAVAILABLE market_date={market_date}", file=sys.stderr)
+    max_rounds = _TDX_MAX_ROUNDS if tdx_evidence is not None and tdx_evidence.has_priced else _MAX_ROUNDS
+    if state["rounds"] > max_rounds:
+        raise ValueError("DAILY_RETRY_CHECKPOINT_CONFLICT")
+    while codes and state["rounds"] < max_rounds and now() < cutoff:
         if state["retry_at"]:
             wait_until(min(cutoff, datetime.fromisoformat(state["retry_at"])))
         if now() >= cutoff:
@@ -389,11 +604,17 @@ def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | N
         state.update(rounds=state["rounds"] + 1, in_progress=True)
         atomic_json(checkpoint, state)
         try:
-            counts = collect(work, args.image, market_date, codes, cutoff=cutoff,
-                             round_number=state["rounds"])
+            if tdx_evidence is None:
+                counts = collect(work, args.image, market_date, codes, cutoff=cutoff,
+                                 round_number=state["rounds"])
+            else:
+                counts = collect_pending(work, args.image, market_date, codes, tdx_evidence,
+                                         cutoff=cutoff, round_number=state["rounds"])
             if now() < cutoff and counts["SUCCESS"] + counts["EMPTY"] == len(codes) * 2:
                 return publish(work, DAILY, summary_for(work, args, market_date, counts,
                                                         len(codes) * 2), cutoff=cutoff)
+            if tdx_evidence is not None and counts["_PENDING"] == 0:
+                break
         except BatchCleanupError as exc:
             state.update(in_progress=False, unsafe_to_resume=True)
             atomic_json(checkpoint, state)
@@ -417,6 +638,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--roster-sha256", required=True)
     parser.add_argument("--image", required=True)
     parser.add_argument("--source-revision", required=True)
+    parser.add_argument("--tdx-only", action="store_true",
+                        help="download and verify the TDX presence package, then exit")
     args = parser.parse_args(argv)
     try:
         market_date = args.market_date
@@ -437,10 +660,17 @@ def main(argv: list[str] | None = None) -> int:
         with LOCK.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if scheduled:
-                release = scheduled_collection(args, market_date)
-                if release is None:
-                    return 1
+                if args.tdx_only:
+                    print(scheduled_tdx_download(args, market_date))
+                    return 0
+                else:
+                    release = scheduled_collection(args, market_date)
+                    if release is None:
+                        return 1
             else:
+                if args.tdx_only:
+                    print(scheduled_tdx_download(args, market_date))
+                    return 0
                 codes = read_codes(args.roster, args.roster_sha256)
                 stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
                 day = market_date.replace("-", "")

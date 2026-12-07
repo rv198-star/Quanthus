@@ -1,6 +1,6 @@
 # P11 MVP R3 结构收尾交付记录
 
-状态：DRAFT-2026-12-07；生产未切换。任务标记：P11/R3-STRUCTURE。
+状态：FIXED-2026-12-07；生产未切换。任务标记：P11/R3-STRUCTURE。
 交付对象：现 PM 会话 01a24e77-ac70-72d0-8a1c-d855b9811f3d。审计席只审本文件绑定的最终固定提交。
 
 ## 固定版本
@@ -8,7 +8,9 @@
 - 分支：codex/p11-mvp-r3-structure
 - 基底合并：origin/codex/p11-mvp@2d347b3333d152b426d72adddf005680e0e24821 + codex/p11-mvp-w1@1d97a6baff75a2f7d0dfc9f954587a7e13c3671d。
 - W2 起点材料：codex/p11-mvp-w2-r3@4d697d3cada5235275374ad8ddc83cd2d6ad6244；ee2d5c11 已确认为 R3.2 祖先，未重复引入。
-- 最终 commit/tree、CN02 检出、命令、日志与样张哈希在本文件验收后补齐。
+- 固定 commit：b70008db98bdc07e1f671a1c1a647b3456879247。
+- 固定 tree：b68fb6b431cce2efcc5a23e5b37a57b1f93ce942。
+- CN02 检出：/srv/quanthus/work/p11-mvp-r3-structure-20261207/final-code，HEAD 与 tree 等于上述值，工作树干净。
 
 ## 结构改动
 
@@ -28,7 +30,43 @@
 - CN02 隔离作业根：/srv/quanthus/work/p11-mvp-r3-structure-20261207/。
 - 生产 cron、生产代码、正式发信、付费 key、新 provider、系统服务、共享文件、P10 修复、main 合并均未变更。
 
-## 待补验收结果
+## 已执行验证（CN02，Python 3.10.12）
 
-待 CN02 固定检出走完后补齐：maintenance_checks、聚焦回归、make check、四天样张/直接入口字节一致、
-12-02 后量子与 MiniMax 冒烟实际结果、12-08 影子输入可用性和风险。
+- maintenance_checks：命令 PYTHONPATH=src python3 scripts/maintenance_checks.py --base bbb92d25422bab5591211783785f14962e562a57 --run；
+  结果 0 个维护规则触发，MAINTENANCE_STATUS:0。make check 内按 origin/main merge-base fe7da56be5309b1ee2bedb2ae7cfbc80b731368b 同样 0 个触发。
+- compileall：PYTHONPATH=src python3 -m compileall -q src tests，COMPILE_STATUS:0。
+- 聚焦回归：tests/unit/sentiment/test_global_projection.py、test_operator_mail.py、test_p11_route_promotion_repair.py、test_resend_notifier.py，34/34 通过。
+- sentiment 套件：tests/unit/sentiment，264/264 通过。
+- make check：第一次系统 Python 到全量 pytest 时缺 duckdb/pyarrow；随后建立 .venv，但 CN02 到 PyPI 下载依赖中断，完整 make check 尚未完成。
+  该未完成项不能写成通过；已完成的 P11 范围检查如上。日志在 /srv/quanthus/work/p11-mvp-r3-structure-20261207/validation.log、make-check.log、pip-install.log。
+
+## 样张与入口一致性
+
+命令使用固定检出 final-code，输入为 CN02 生产 /srv/quanthus/p11-daily/sealed 与 control；隔离目录 run1，直接无发送再生目录 direct-out。
+四天隔离样张均成功，title_missing_count=0；每天 EMAIL-DRAFT.md 与 EMAIL-PACKAGE.json 和正式入口再生逐字节一致（BYTE_CMP 全部为 0）。
+
+EMAIL-DRAFT.md SHA256：
+
+| 日期 | SHA256 | 封存状态 |
+|---|---|---|
+| 2026-12-02 | 90f682aa422fa7dcba04b90bff1dde16c18255eafb0da5ca593eb692df1f5522 | LATE，隔离重封 |
+| 2026-12-03 | 946c462624282995aafd87552ba6a46104a13a08e77078e5035e719db11620e0 | ON_TIME |
+| 2026-12-04 | 03faf9d22aedf95e758d155cacc41aafe9bf4094e7b37e0615661c96a2aa9559 | ON_TIME |
+| 2026-12-07 | c17045410ef321fd22418117ef4922d9e63a625964bf86394584bbb22b0a7d93 | LATE，隔离重封 |
+
+EMAIL-PACKAGE.json SHA256 依次为：8a0eba3ff4f74f47bc6de6885160c0970fc4a113944d434744d4e3fdde12a8d8、
+3c20f7ac05b96ec4e8483c828348d2365b1a697720387698220a6df0d693967d、
+e115e7eefd84d425b62ebe8414420499d2e02c186f4884151fbb1bbbdae5716f、
+9889d7362971557557bf89696cac704de2458042c794959a2eb0f7a04f0fadfa。
+
+## 冒烟与剩余风险（真实结果）
+
+- 12-02 后量子/MiniMax 冒烟未通过：四天样张正文和 PACKAGE 中均未出现后量子、量子密码、抗量子、MiniMax、M4。
+  真实原因是多数量子/加密/MiniMax 快讯在模型入口层被判低材料性或 FILTERED；12-04 唯一可见的 ordinal=2“美政府呼吁升级加密系统”
+  其影响对象为全市场且证据/持续性排序未进入行业前三。按授权不补案例词、不逐案调阈值，此缺口如实保留。
+- 行业/外部市场已有结构性进展：行业与产业链、外部市场与跨资产四天均能从 ordinal 2/3 晋升池出卡；
+  原油、贵金属、汇率、美股指数类事件进入外部市场卡。
+- 市场温度与宽基：astock 0.9.11 已部署能力登记显示存在潜在计算原料，但 CN02 没有治理后的当日产品或 CURRENT 指针；
+  本版仍显式 UNAVAILABLE/PARTIAL，不将能力探测或历史包当作实时输入。
+- 持仓/观察清单：样张与生产入口共用 watchlist.v1.json；当前配置为空清单，板块显示“无重大变化”。
+- 解释层措辞冻结：数值锚点拼句已删除，观察条件回落到对象驱动通用句；解释层模型化、总判断、硬风险置顶未纳入本轮。

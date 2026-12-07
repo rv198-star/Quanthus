@@ -109,6 +109,7 @@ def md1_block(previous: float, close: float, volume: int, amount: float) -> byte
 
 
 def tdx_fixture(root: Path, market_date="2026-12-07") -> Path:
+    root.mkdir(parents=True, exist_ok=True)
     ymd = market_date.replace("-", "")[2:]
     rows = [
         ("sh", b"600000", 0, "浦发银行", 10.0, 11.0, 20, 200.0),

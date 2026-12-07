@@ -1,0 +1,36 @@
+{
+  "schema": "quanthus.sentiment.market-temperature-minimum.v1",
+  "contract_version": "2026-12-07.v1",
+  "purpose": "P11 market-temperature minimum facts only; no provider expansion, collection repair, P10 product mutation, or trading inference.",
+  "market_scope": "sse-szse-a-share",
+  "source_priority": [
+    "daily-ready-1d",
+    "tdx-daily-package"
+  ],
+  "broad_indexes": [
+    {"id": "sse_composite", "name": "上证指数", "market": "sh", "code": "000001"},
+    {"id": "szse_component", "name": "深证成指", "market": "sz", "code": "399001"},
+    {"id": "csi_300", "name": "沪深300", "market": "sh", "code": "000300"},
+    {"id": "chinext", "name": "创业板指", "market": "sz", "code": "399006"},
+    {"id": "star_50", "name": "科创50", "market": "sh", "code": "000688"}
+  ],
+  "stock_code_prefixes": {
+    "sh": ["600", "601", "603", "605", "688"],
+    "sz": ["000", "001", "002", "003", "300", "301", "302"]
+  },
+  "excluded_markets": ["bj"],
+  "units": {
+    "price": "native unadjusted index points or CNY/share as supplied",
+    "price_change": "ratio",
+    "volume": "shares",
+    "amount": "CNY"
+  },
+  "required_index_count": 4,
+  "completeness": {
+    "daily_min_1d_rows": 5000,
+    "tdx_min_stock_rows": 5000,
+    "maximum_duplicate_security_rows": 0
+  },
+  "knowledge_rule": "knowledge_cutoff is the actual complete-package receipt or verified availability time; source market date remains separate and never backdates knowledge.",
+  "unavailable_behavior": "If neither source produces a verified complete previous-session package, breadth and amount are omitted and consumers display 资料不足. P11 does not补采 or repair collection."
+}

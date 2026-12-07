@@ -58,4 +58,8 @@ sealed_member=FORECASTS.json，sealed_member_sha256=a88bdd1d611c8c839cb327df1cfc
 - 冒烟限制不变：后量子/MiniMax 在四天样张中仍未入卡，归模型入口材料性过滤和影响对象/排序限制，不补案例词、不逐案调阈值。
 - 市场温度仍无治理后的当日 CURRENT 产品，继续显式 UNAVAILABLE/PARTIAL。
 - 生产仍运行 R2 e63291ca，cron、发信、外部服务、采集输入、P10 数据和 main 均未变。
-- 完整 make check 结果待最终日志补齐；若存在既有基线失败，按 AGENTS 与本次 R4 变更分开列示。
+- 完整 make check 结果：不能写成通过。系统 Python 初次缺 duckdb/pyarrow；补齐依赖闭包后，Makefile 原样运行仍因
+  tests/unit/test_decision_providers.py 的既有跨测试模块导入在 pytest 8.4.2 下收集失败。用 PYTHONPATH=src:tests/unit
+  手动等价执行可越过该收集问题并进入全仓 pytest，但截至交付冻结时执行仍在进行，14%-25% 进度段已出现大量非 P11 既有失败；
+  本交付不等候或清理全仓基线。该状态按 AGENTS 与本次 R4 已通过的范围验证分开列示。日志：
+  /srv/quanthus/work/p11-mvp-r3-structure-20261207/r4-make-check-final.log、r4-make-check-pathfix.log、full-test-manual.log。

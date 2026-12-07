@@ -80,3 +80,47 @@ def test_rejects_unbound_brief(tmp_path):
     (sealed / "BRIEF-CARDS.json").write_text("{}")
     with pytest.raises(ValueError, match="BRIEF_DIGEST"):
         operator_mail.build(sealed, tmp_path / "mail")
+
+
+def test_market_facts_reach_temperature_card_and_overall_background(tmp_path):
+    sealed = _fixture(tmp_path)
+    facts = {
+        "schema": "quanthus.sentiment.market-temperature-facts.v1",
+        "market_date": "2026-11-30",
+        "knowledge_cutoff": "2026-11-30T22:24:03+08:00",
+        "source_used": "tdx-daily-package",
+        "breadth": {"advancing": 1534, "declining": 3554, "unchanged": 134},
+        "turnover": {"amount_cny": "1573883654225.70", "volume_shares": 103469335896},
+        "broad_indexes": [
+            {"id": "sse_composite", "name": "上证指数", "security_id": "sh.000001", "close": "3600.6209", "change_ratio": "-0.004993"},
+            {"id": "szse_component", "name": "深证成指", "security_id": "sz.399001", "close": "10599.238", "change_ratio": "-0.009515"},
+            {"id": "csi_300", "name": "沪深300", "security_id": "sh.000300", "close": "3994.1096", "change_ratio": "-0.002916"},
+            {"id": "chinext", "name": "创业板指", "security_id": "sz.399006", "close": "2301.0727", "change_ratio": "-0.022521"},
+        ],
+        "provenance": {"endpoint": "https://example.test/tdx.zip"},
+    }
+    facts_path = tmp_path / "MARKET-FACTS.json"
+    facts_path.write_text(json.dumps(facts, ensure_ascii=False) + "\n")
+    package = operator_mail.build(sealed, tmp_path / "mail", market_facts=facts_path)
+    card = next(item for item in package["global_projection"]["fixed_global_cards"] if item["perspective"] == "market_temperature")
+    assert card["status"] == "READY"
+    assert package["market_facts_input"]["sha256"] == hashlib.sha256(facts_path.read_bytes()).hexdigest()
+    draft = (tmp_path / "mail/EMAIL-DRAFT.md").read_text()
+    assert "总判断背景" in draft
+    assert "市场背景：TDX 日包" in draft
+    assert "上涨 1534 家" in draft
+    assert "上证指数收3600.6209点" in draft
+    assert "深证成指收10599.238点" in draft
+
+
+def test_invalid_market_facts_do_not_render_or_touch_news_cards(tmp_path):
+    sealed = _fixture(tmp_path)
+    facts_path = tmp_path / "MARKET-FACTS.json"
+    facts_path.write_text(json.dumps({"schema": "wrong"}) + "\n")
+    with pytest.raises(ValueError, match="MARKET_FACTS_SCHEMA_MISMATCH"):
+        operator_mail.build(sealed, tmp_path / "mail", market_facts=facts_path)
+    assert not (tmp_path / "mail/EMAIL-DRAFT.md").exists()
+    package = operator_mail.build(sealed, tmp_path / "mail-no-facts")
+    assert len(package["cards"]) == 1
+    card = next(item for item in package["global_projection"]["fixed_global_cards"] if item["perspective"] == "market_temperature")
+    assert card["status"] == "UNAVAILABLE"

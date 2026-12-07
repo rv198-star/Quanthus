@@ -121,7 +121,7 @@ def _merge(brief: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
     return merged
 
 
-def build(sealed: Path, output: Path) -> dict[str, Any]:
+def build(sealed: Path, output: Path, *, market_facts: Path | None = None) -> dict[str, Any]:
     publication_path = sealed / "PUBLICATION.json"
     receipt_path = sealed / "SEALED.json"
     brief_path = sealed / "BRIEF-CARDS.json"
@@ -142,7 +142,13 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
         raise ValueError("BRIEF_DIGEST_MISMATCH")
     brief = read(brief_path)
     cards = _merge(brief)
-    global_projection = build_global_projection(cards, result_date=receipt["result_date"])
+    facts_payload = read(market_facts) if market_facts is not None else None
+    global_projection = build_global_projection(
+        cards,
+        result_date=receipt["result_date"],
+        market_facts=facts_payload,
+        seal_at=receipt["sealed_at"],
+    )
     counts = receipt.get("counts", {})
     summary = (
         f"{receipt['result_date']} 舆情评测已封存，"
@@ -165,6 +171,17 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
         "counts": counts,
         "missing_windows": receipt.get("missing_windows", []),
         "model_condition": receipt.get("model_condition"),
+        "market_facts_input": (
+            {
+                "schema": facts_payload.get("schema"),
+                "source_used": facts_payload.get("source_used"),
+                "market_date": facts_payload.get("market_date"),
+                "knowledge_cutoff": facts_payload.get("knowledge_cutoff"),
+                "sha256": hashlib.sha256(market_facts.read_bytes()).hexdigest(),
+            }
+            if facts_payload is not None
+            else None
+        ),
     }
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     json_path = output / "EMAIL-PACKAGE.json"
@@ -180,6 +197,10 @@ def build(sealed: Path, output: Path) -> dict[str, Any]:
         "Subject: Quanthus 舆情评测日报 " + receipt["result_date"],
         "",
         summary,
+        "",
+        "总判断背景",
+        "",
+        global_projection["overall_assessment"]["text"],
         "",
     ]
     lines.extend(["五张全局卡", ""])
@@ -238,6 +259,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sealed", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--market-facts", type=Path, default=None)
     args = parser.parse_args()
     sealed = args.sealed
     if not (sealed / "SEALED.json").is_file():
@@ -249,7 +271,11 @@ def main() -> None:
         if not candidates:
             raise SystemExit("SEALED_PACKAGE_NOT_FOUND")
         sealed = candidates[-1]
-    package = build(sealed, args.out / read(sealed / "SEALED.json")["result_date"])
+    package = build(
+        sealed,
+        args.out / read(sealed / "SEALED.json")["result_date"],
+        market_facts=args.market_facts,
+    )
     print(
         json.dumps(
             {

@@ -1,4 +1,4 @@
-"""Build P11's bounded market-temperature input from existing daily packages.
+"""Build P11's bounded market-temperature input from one verified TDX daily package.
 
 The adapter is read-only. It never refreshes market data, repairs a collection
 job, or treats a partial work directory as publishable input.
@@ -24,7 +24,6 @@ from typing import Any, Mapping
 SCHEMA = "quanthus.sentiment.market-temperature-facts.v1"
 CONTRACT_SCHEMA = "quanthus.sentiment.market-temperature-minimum.v1"
 TDX_EVIDENCE_SCHEMA = "tdx-presence-evidence.v1"
-DAILY_PACKAGE_SCHEMA = "astock-daily-package-v1"
 _CODE = re.compile(r"[0-9]{6}")
 
 
@@ -108,106 +107,6 @@ class SourceFacts:
     received_at: str
     bars: tuple[DailyBar, ...]
     provenance: dict[str, Any]
-
-
-def _split_security(value: str) -> tuple[str, str]:
-    parts = value.strip().lower().split(".", 1)
-    if len(parts) != 2 or parts[0] not in {"sh", "sz"} or not _CODE.fullmatch(parts[1]):
-        raise MarketFactsError(f"INVALID_SECURITY_ID:{value!r}")
-    return parts[0], parts[1]
-
-
-def load_daily_ready_package(root: Path, market_date: str) -> SourceFacts:
-    """Read one immutable READY BaoStock daily package, using only 1d rows."""
-
-    package = root / "package"
-    ready_path = package / "READY"
-    manifest_path = package / "manifest.json"
-    summary_path = package / "collection-summary.json"
-    for path in (ready_path, manifest_path, summary_path):
-        if not path.is_file():
-            raise MarketFactsError(f"DAILY_PACKAGE_MEMBER_MISSING:{path.name}")
-    manifest = read_json(manifest_path)
-    summary = read_json(summary_path)
-    if manifest.get("schema") != DAILY_PACKAGE_SCHEMA:
-        raise MarketFactsError("DAILY_PACKAGE_SCHEMA_MISMATCH")
-    if manifest.get("market_date") != market_date or summary.get("market_date") != market_date:
-        raise MarketFactsError("DAILY_PACKAGE_MARKET_DATE_MISMATCH")
-    if ready_path.read_text().strip() != sha256(manifest_path):
-        raise MarketFactsError("DAILY_PACKAGE_READY_DIGEST_MISMATCH")
-    summary_sha256 = sha256(summary_path)
-    declared_summary_sha256 = manifest.get("collection_summary_sha256")
-    if declared_summary_sha256 is not None and declared_summary_sha256 != summary_sha256:
-        raise MarketFactsError("DAILY_PACKAGE_SUMMARY_DIGEST_MISMATCH")
-    if summary.get("status") != "SUCCESS" or summary.get("failed") != 0:
-        raise MarketFactsError("DAILY_PACKAGE_NOT_COMPLETE")
-
-    members = manifest.get("members")
-    if not isinstance(members, dict) or not members:
-        raise MarketFactsError("DAILY_PACKAGE_MEMBERS_MISSING")
-    rows: dict[str, DailyBar] = {}
-    total_1d = 0
-    for member, meta in sorted(members.items()):
-        path = root / member
-        if not isinstance(meta, dict) or not path.is_file():
-            raise MarketFactsError(f"DAILY_PACKAGE_MEMBER_MISSING:{member}")
-        if meta.get("sha256") != sha256(path):
-            raise MarketFactsError(f"DAILY_PACKAGE_MEMBER_DIGEST_MISMATCH:{member}")
-        payload = read_json(path)
-        if payload.get("schema") != "baostock-batch-output.v1":
-            raise MarketFactsError(f"DAILY_BATCH_SCHEMA_MISMATCH:{member}")
-        for item in payload.get("results", []):
-            if not isinstance(item, dict) or item.get("status") != "SUCCESS":
-                continue
-            request = item.get("request") or {}
-            if request.get("frequency") != "1d":
-                continue
-            records = item.get("records")
-            if not isinstance(records, list) or len(records) != 1:
-                raise MarketFactsError("DAILY_1D_RECORD_COUNT_INVALID")
-            record = records[0]
-            if record.get("date") != market_date:
-                raise MarketFactsError("DAILY_1D_MARKET_DATE_MISMATCH")
-            market, code = _split_security(str(record.get("code") or request.get("code") or ""))
-            security_id = f"{market}.{code}"
-            if security_id in rows:
-                raise MarketFactsError(f"DAILY_DUPLICATE_1D_ROW:{security_id}")
-            close = _decimal(record.get("close"), "close")
-            pct_change = record.get("pctChg")
-            previous_close = None
-            if pct_change not in (None, ""):
-                ratio = _decimal(pct_change, "pctChg") / Decimal(100)
-                if ratio != Decimal(-1):
-                    previous_close = close / (Decimal(1) + ratio)
-            rows[security_id] = DailyBar(
-                market=market,
-                code=code,
-                close=close,
-                previous_close=previous_close,
-                volume=int(_decimal(record.get("volume", 0), "volume")),
-                amount=_decimal(record.get("amount", 0), "amount"),
-                price_state="PRICED" if close > 0 else "ZERO",
-            )
-            total_1d += 1
-    if not rows or total_1d != len(rows):
-        raise MarketFactsError("DAILY_1D_ROWS_INCOMPLETE")
-    return SourceFacts(
-        source_kind="daily-ready-1d",
-        market_date=market_date,
-        received_at=str(summary.get("finished_at") or ""),
-        bars=tuple(rows.values()),
-        provenance={
-            "package_root": str(root),
-            "manifest_sha256": sha256(manifest_path),
-            "collection_summary_sha256": summary_sha256,
-            "collection_summary_sha256_declared": declared_summary_sha256,
-            "run_id": manifest.get("run_id"),
-            "image": manifest.get("image"),
-            "source_revision": manifest.get("source_revision"),
-            "member_count": len(members),
-            "status": summary.get("status"),
-        },
-    )
 
 
 def _decode_gbk(value: bytes, market: str, code: str) -> str | None:
@@ -341,11 +240,9 @@ def compute_facts(
     contract: Mapping[str, Any],
     *,
     generated_at: str,
-    index_source: SourceFacts | None = None,
 ) -> dict[str, Any]:
     stocks = [row for row in source.bars if row.market in {"sh", "sz"} and _is_stock(row, contract)]
-    minimum_key = "daily_min_1d_rows" if source.source_kind == "daily-ready-1d" else "tdx_min_stock_rows"
-    minimum = int(contract.get("completeness", {}).get(minimum_key, 1))
+    minimum = int(contract.get("completeness", {}).get("tdx_min_stock_rows", 1))
     if len(stocks) < minimum:
         raise MarketFactsError("STOCK_ROW_COUNT_BELOW_CONTRACT")
     priced = [row for row in stocks if row.close > 0 and row.previous_close not in (None, Decimal(0))]
@@ -355,7 +252,7 @@ def compute_facts(
     amount = sum((row.amount for row in stocks), Decimal(0))
     volume = sum(row.volume for row in stocks)
 
-    index_rows = (index_source or source).bars
+    index_rows = source.bars
     by_identity = {(row.market, row.code): row for row in index_rows}
     indexes = []
     missing_indexes = []
@@ -389,10 +286,8 @@ def compute_facts(
         "knowledge_cutoff": source.received_at,
         "generated_at": generated_at,
         "source_used": source.source_kind,
-        "index_source_used": (index_source or source).source_kind,
         "source_priority": list(contract.get("source_priority", ())),
         "provenance": source.provenance,
-        "index_provenance": (index_source or source).provenance,
         "market_scope": contract.get("market_scope"),
         "stock_universe": {
             "rows": len(stocks),
@@ -420,67 +315,89 @@ def select_source(
     contract: Mapping[str, Any],
     market_date: str,
     *,
-    daily_package: Path | None,
     tdx_receipt: Path | None,
-) -> tuple[SourceFacts, list[dict[str, str]]]:
-    loaders = {
-        "daily-ready-1d": (daily_package, load_daily_ready_package),
-        "tdx-daily-package": (tdx_receipt, load_tdx_daily_package),
-    }
-    failures = []
-    for kind in contract.get("source_priority", ()):
-        path, loader = loaders.get(kind, (None, None))
-        if loader is None:
-            failures.append({"source": kind, "error": "UNKNOWN_SOURCE_KIND"})
-            continue
-        if path is None:
-            failures.append({"source": kind, "error": "SOURCE_PATH_NOT_CONFIGURED"})
-            continue
-        try:
-            return loader(path, market_date), failures
-        except (MarketFactsError, OSError, KeyError, TypeError, ValueError) as exc:
-            failures.append({"source": kind, "error": str(exc)})
-    raise MarketFactsError("NO_VERIFIED_MARKET_PACKAGE:" + json.dumps(failures, ensure_ascii=False, sort_keys=True))
+) -> SourceFacts:
+    if list(contract.get("source_priority", ())) != ["tdx-daily-package"]:
+        raise MarketFactsError("TDX_ONLY_SOURCE_CONTRACT_REQUIRED")
+    if tdx_receipt is None:
+        raise MarketFactsError("NO_VERIFIED_MARKET_PACKAGE:tdx-receipt-not-configured")
+    try:
+        return load_tdx_daily_package(tdx_receipt, market_date)
+    except (MarketFactsError, OSError, KeyError, TypeError, ValueError) as exc:
+        raise MarketFactsError("NO_VERIFIED_MARKET_PACKAGE:" + str(exc)) from exc
+
+
+def parse_instant(value: str, field: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError) as exc:
+        raise MarketFactsError(f"INVALID_INSTANT:{field}") from exc
+    if parsed.tzinfo is None:
+        raise MarketFactsError(f"TIMEZONE_REQUIRED:{field}")
+    return parsed
+
+
+def enforce_seal_cutoff(source: SourceFacts, seal_at: str) -> None:
+    seal = parse_instant(seal_at, "seal_at")
+    if not source.received_at:
+        raise MarketFactsError("TDX_RECEIVED_AT_MISSING")
+    received = parse_instant(source.received_at, "received_at")
+    if received > seal:
+        raise MarketFactsError("TDX_PACKAGE_RECEIVED_AFTER_SEAL")
+
+
+def validate_facts_snapshot(
+    facts: Mapping[str, Any],
+    *,
+    seal_at: str,
+    expected_market_date: str | None = None,
+) -> None:
+    """Validate one generated market-facts snapshot for a sealed consumer."""
+
+    if facts.get("schema") != SCHEMA:
+        raise MarketFactsError("MARKET_FACTS_SCHEMA_MISMATCH")
+    if facts.get("source_used") != "tdx-daily-package":
+        raise MarketFactsError("MARKET_FACTS_NOT_TDX_SINGLE_SOURCE")
+    market_date = facts.get("market_date")
+    if not isinstance(market_date, str):
+        raise MarketFactsError("MARKET_FACTS_MARKET_DATE_MISSING")
+    date.fromisoformat(market_date)
+    if expected_market_date is not None and market_date != expected_market_date:
+        raise MarketFactsError("MARKET_FACTS_MARKET_DATE_MISMATCH")
+    knowledge = facts.get("knowledge_cutoff")
+    if not isinstance(knowledge, str) or not knowledge:
+        raise MarketFactsError("MARKET_FACTS_KNOWLEDGE_CUTOFF_MISSING")
+    if parse_instant(knowledge, "knowledge_cutoff") > parse_instant(seal_at, "seal_at"):
+        raise MarketFactsError("MARKET_FACTS_KNOWLEDGE_AFTER_SEAL")
+    breadth = facts.get("breadth") or {}
+    turnover = facts.get("turnover") or {}
+    indexes = facts.get("broad_indexes") or []
+    if not all(isinstance(breadth.get(key), int) for key in ("advancing", "declining", "unchanged")):
+        raise MarketFactsError("MARKET_FACTS_BREADTH_MISSING")
+    if not turnover.get("amount_cny"):
+        raise MarketFactsError("MARKET_FACTS_TURNOVER_MISSING")
+    if len(indexes) < 4:
+        raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_COUNT_BELOW_CONTRACT")
 
 
 def build_facts(
     *,
     contract_path: Path,
     market_date: str,
-    daily_package: Path | None,
     tdx_receipt: Path | None,
+    seal_at: str | None = None,
     generated_at: datetime | None = None,
 ) -> dict[str, Any]:
     contract = load_contract(contract_path)
     date.fromisoformat(market_date)
-    source, failures = select_source(
-        contract, market_date, daily_package=daily_package, tdx_receipt=tdx_receipt
+    source = select_source(contract, market_date, tdx_receipt=tdx_receipt)
+    if seal_at is not None:
+        enforce_seal_cutoff(source, seal_at)
+    facts = compute_facts(
+        source,
+        contract,
+        generated_at=(generated_at or datetime.now(timezone.utc)).isoformat(),
     )
-    index_source = None
-    try:
-        facts = compute_facts(
-            source,
-            contract,
-            generated_at=(generated_at or datetime.now(timezone.utc)).isoformat(),
-        )
-    except MarketFactsError as exc:
-        if not str(exc).startswith("BROAD_INDEX_COUNT_BELOW_CONTRACT"):
-            raise
-        # BaoStock Daily deliberately contains equities only. The bounded
-        # contract may still use Daily for breadth/amount while a verified
-        # same-date TDX package supplies the at-most-five broad indexes.
-        if source.source_kind != "daily-ready-1d" or tdx_receipt is None:
-            raise
-        index_source = load_tdx_daily_package(tdx_receipt, market_date)
-        facts = compute_facts(
-            source,
-            contract,
-            generated_at=(generated_at or datetime.now(timezone.utc)).isoformat(),
-            index_source=index_source,
-        )
-        facts["index_source_fallback"] = str(exc)
-    if failures:
-        facts["source_fallbacks"] = failures
     return facts
 
 
@@ -488,15 +405,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--contract", type=Path, required=True)
     parser.add_argument("--market-date", required=True)
-    parser.add_argument("--daily-package", type=Path)
     parser.add_argument("--tdx-receipt", type=Path)
+    parser.add_argument("--seal-at")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     facts = build_facts(
         contract_path=args.contract,
         market_date=args.market_date,
-        daily_package=args.daily_package,
         tdx_receipt=args.tdx_receipt,
+        seal_at=args.seal_at,
     )
     atomic_json(args.output, facts)
     print(json.dumps({

@@ -77,6 +77,8 @@ def test_overall_assessment_marks_input_gaps_without_direction_invention():
     result = build_global_projection([], result_date="2026-12-04", titles={}, topic_config=TOPIC_CONFIG)
     assessment = result["overall_assessment"]
     assert assessment["status"] == "PARTIAL"
+    assert "PARTIAL" not in assessment["text"]
+    assert "部分输入" in assessment["text"]
     assert "缺合格输入" in assessment["text"]
     assert "不把缺失输入补成方向判断" in assessment["text"]
 

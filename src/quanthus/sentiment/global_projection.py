@@ -290,7 +290,8 @@ def _overall_assessment(
         risk_text = "未发现需要置顶的系统性硬风险"
     status = "PARTIAL" if gaps else "READY"
     gap_text = "；".join(gaps) if gaps else "四个固定视角输入完整"
-    text = f"{lead_text}；{risk_text}。{gap_text}，因此今日市场环境按{status}读取，不把缺失输入补成方向判断。"
+    status_label = {"READY": "完整", "PARTIAL": "部分输入", "UNAVAILABLE": "不可用"}.get(status, status)
+    text = f"{lead_text}；{risk_text}。{gap_text}，因此今日市场环境按{status_label}读取，不把缺失输入补成方向判断。"
     return {
         "status": status,
         "text": text,

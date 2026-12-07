@@ -90,9 +90,9 @@ Quanthus issue #797. Its current implementation identity is:
 | Item | Value |
 |---|---|
 | Candidate release | `sources-v0.9.12` (not published yet) |
-| Source commit | `0f49dfa2e164545466f6b28f2f9ecea6f6af91da` before independent audit and release publication |
-| Candidate wheel SHA256 | `1e644e17edac55ce6170d4d63f02dd2e035c177025aff2652343e69d3952be76` from the same source tree; replace with the published release asset hash before adoption |
-| Candidate sdist SHA256 | `d57053152d2e2a41fd6948d920fec56653c613c23d689f15a0c26437b2b8b1bb` |
+| Source commit | `73eb5c2e7cfc0547d6e7bda2ccb6cf86721607ed` before independent audit and release publication |
+| Candidate wheel SHA256 | `1a62ea0006d70ceb736811061126091cdd54c59ce5d20f34dbb43f028da2c949` from the same source tree; replace with the published release asset hash before adoption |
+| Candidate sdist SHA256 | `4bb61f3f1832d94a4d5a188c8cd70acbbeaced777f2980f0bc03aa74a4b99f6a` |
 | Python requirement | unchanged: `requires-python >=3.10` |
 | Declared source capabilities | 21, unchanged |
 | Python module files in the candidate wheel | 38, including 6 private helpers |
@@ -102,8 +102,10 @@ Quanthus issue #797. Its current implementation identity is:
 published wheel SHA-256, image digests, independent audit, and deployment receipts exist.
 Compatibility probes on 2026-12-07 showed the four historical policy declarations resolve
 all 21 keys against the 0.9.12 candidate wheel, and the 0.9.12 diff preserves the 0.9.11
-public interface while adding `astock.tdx` exports. Focused Python 3.10 and Python 3.12
-checks each passed 182 tests with 1 skipped in the Astock maintained suite.
+public interface while adding `astock.tdx` exports. Post-audit-fix checks on 2026-12-07:
+the full Python 3.10 suite passed 454 tests with 5 pre-existing fixed-date failures and
+5 skipped (the failures reproduce identically on the 0.9.11 baseline), and the focused
+TDX/transport battery passed 15 tests.
 
 The released 0.9.11 identity is:
 

@@ -54,10 +54,12 @@ def build_shadow_call(sealed_dir: Path, receipt: dict, session: dict) -> dict:
         "overall_background": (
             "市场背景：" + market_text if bound.facts else "市场背景资料不足；新闻判断不受影响。"
         ),
-        "news": {"cards": 1, "ordering": "unchanged"},
+        "news": {"cards": ["news-a", "news-b", "news-c"], "ordering": "unchanged"},
         "binding": {
             "market_date": bound.market_date,
             "seal_at": bound.seal_at,
+            "planned_cutoff": bound.planned_cutoff,
+            "effective_cutoff": bound.effective_cutoff,
             "member_sha256": bound.member_sha256,
             "actual_sha256": bound.actual_sha256,
         },
@@ -77,12 +79,32 @@ def base_facts() -> dict:
             {"id": "szse_component", "name": "深证成指", "security_id": "sz.399001", "close": "10599.238", "change_ratio": "-0.009515"},
             {"id": "csi_300", "name": "沪深300", "security_id": "sh.000300", "close": "3994.1096", "change_ratio": "-0.002916"},
             {"id": "chinext", "name": "创业板指", "security_id": "sz.399006", "close": "2301.0727", "change_ratio": "-0.022521"},
+            {"id": "star_50", "name": "科创50", "security_id": "sh.000688", "close": "1328.3672", "change_ratio": "-0.024037"},
         ],
         "provenance": {"endpoint": "https://www.tdx.com.cn/products/data/data/g4day/20261207.zip"},
     }
 
 
-def prepare_case(root: Path, facts: dict | None, *, seal_at="2026-12-08T09:29:58+08:00", result_date="2026-12-08", previous_session="2026-12-07", digest_mode="valid") -> tuple[Path, dict, dict]:
+def friday_facts() -> dict:
+    """Synthetic Friday snapshot proving session-calendar binding, labeled as such."""
+
+    snapshot = deepcopy(base_facts())
+    snapshot["market_date"] = "2026-12-04"
+    snapshot["knowledge_cutoff"] = "2026-12-04T14:24:03+00:00"
+    snapshot["provenance"]["synthetic_fixture"] = True
+    return snapshot
+
+
+def prepare_case(
+    root: Path,
+    facts: dict | None,
+    *,
+    seal_at="2026-12-08T09:29:58+08:00",
+    cutoff="2026-12-08T09:30:00+08:00",
+    result_date="2026-12-08",
+    previous_session="2026-12-07",
+    digest_mode="valid",
+) -> tuple[Path, dict, dict]:
     sealed = root / "sealed"
     members = {}
     if facts is not None:
@@ -94,6 +116,7 @@ def prepare_case(root: Path, facts: dict | None, *, seal_at="2026-12-08T09:29:58
         "result_date": result_date,
         "previous_session": previous_session,
         "sealed_at": seal_at,
+        "cutoff": cutoff,
         "members": members,
     }
     write_json(sealed / "SEALED.json", receipt)
@@ -108,7 +131,7 @@ def evaluate_case(name: str, root: Path, facts: dict | None, **kwargs) -> dict:
     result.update(
         {
             "sealed_member_sha256": receipt["members"].get(MEMBER_NAME),
-            "news_preserved": result["news"]["cards"] == 1,
+            "news_preserved": result["news"]["cards"] == ["news-a", "news-b", "news-c"],
         }
     )
     return result
@@ -132,16 +155,35 @@ def main() -> int:
     cases = {}
     cases["valid_same_day"] = evaluate_case("valid", out, facts)
     cases["weekend_monday_binds_friday"] = evaluate_case(
-        "weekend", out, facts, result_date="2026-12-07", previous_session="2026-12-04", seal_at="2026-12-07T09:29:58+08:00"
+        "weekend",
+        out,
+        friday_facts(),
+        result_date="2026-12-07",
+        previous_session="2026-12-04",
+        seal_at="2026-12-07T09:29:58+08:00",
+        cutoff="2026-12-07T09:30:00+08:00",
     )
-    stale = deepcopy(facts)
-    stale["market_date"] = "2026-12-04"
     cases["stale_daily_package_rejected"] = evaluate_case(
-        "stale", out, stale, result_date="2026-12-07", previous_session="2026-12-04", seal_at="2026-12-07T09:29:58+08:00"
+        "stale",
+        out,
+        friday_facts(),
+        result_date="2026-12-08",
+        previous_session="2026-12-07",
+        seal_at="2026-12-08T09:29:58+08:00",
+        cutoff="2026-12-08T09:30:00+08:00",
     )
     late = deepcopy(facts)
     late["knowledge_cutoff"] = "2026-12-08T09:30:00+08:00"
     cases["late_rejected"] = evaluate_case("late", out, late)
+    widened = deepcopy(facts)
+    widened["knowledge_cutoff"] = "2026-12-08T09:45:00+08:00"
+    cases["late_seal_does_not_widen"] = evaluate_case(
+        "late-seal",
+        out,
+        widened,
+        seal_at="2026-12-08T10:05:00+08:00",
+        cutoff="2026-12-08T09:30:00+08:00",
+    )
     cases["digest_mismatch_rejected"] = evaluate_case("digest-mismatch", out, deepcopy(facts), digest_mode="mismatch")
     cases["member_missing_degrades"] = evaluate_case("member-missing", out, None)
     malformed = deepcopy(facts)

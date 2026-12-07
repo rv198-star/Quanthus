@@ -25,12 +25,12 @@
   - 行情复审 **适配器限定 PASS，接入 FAIL**，以推送记录 `codex/p11-mvp-audit@926db770:docs/work-items/p11-mvp-audit-market-tdx-repair-941eb88a.md` 为准。TDX-only 删除了 Daily 相关路径；正式构建仍可能接纳旧包、因坏包中止整稿，正文丢失 UTC 标记，封存和通知器未绑定行情摘要。新实现尚无真实包重跑。
 - 第 28 条（`b253f9f7`）返修存证：北京时间 12-08 01:31，两个新回合均核为 `active/inProgress`。
   - `EXPLANATION-DETACH-D28`：原结构 Worker `01a24e7c-64ef-7860-b74a-994b1f6497a2`，回合 `01a2518f-143e-7603-8f77-0e653951cace`；从已过结构审计的 R5 `bcdc1ea6` 持有正式入口的唯一写入权。09:29–09:30 正式路径不发模型请求、不等待解释、不写解释缓存；已就绪且绑定事实的工件可消费，否则“暂缺”。统计口径或观察期不明确就分开。最后一轮复审失败或 12-11 09:29 前未能上线，窗口退回已过审模板句。
-  - `EXPLANATION-DETACH-D28`：原结构 Worker `01a24e7c-64ef-7860-b74a-994b1f6497a2`，回合 `01a2518f-143e-7603-8f77-0e653951cace`，12-08 01:55 固定头 `codex/p11-mvp-explanation-detach@7e21f0a29cc7df3b9d836030aec1d5dc8dc563bf`，实现 `12c344e00c1186347407efca75443f2e15958d03`、tree `f795c8962324a9c7ac55367d9dbac545e5b77630`。候选从 R5 实现 `bcdc1ea6` 开工，正式窗口零模型 I/O，窗口外 artifact 可选消费，统计合并按指标/观察期保守拆分。PM 核 GitHub 和 CN02 `/srv/quanthus/work/p11-mvp-explanation-detach-20261208/code` 固定检出，交付头仅追加文档。原独立席回合 `01a251a7-0131-74e3-ba3f-ff87368c572a` 已 `active/inProgress`，正在复审；行情写位未移交。
+  - `EXPLANATION-DETACH-D28`：原结构 Worker `01a24e7c-64ef-7860-b74a-994b1f6497a2`，回合 `01a2518f-143e-7603-8f77-0e653951cace`，12-08 01:55 固定头 `codex/p11-mvp-explanation-detach@7e21f0a29cc7df3b9d836030aec1d5dc8dc563bf`，实现 `12c344e00c1186347407efca75443f2e15958d03`、tree `f795c8962324a9c7ac55367d9dbac545e5b77630`。原独立席已复审 **PASS WITH RELEASE CONDITIONS**，审计记录 `codex/p11-mvp-audit@af5efcdb:docs/work-items/p11-mvp-audit-explanation-detach-7e21f0a.md`。正式窗口零模型 I/O，窗口外 artifact 可选消费，统计合并按指标/观察期保守拆分。放行需绑定预生成步骤、artifact 路径、结果日、SEALED 摘要、schema/policy、事实键覆盖；真实传输另行批准。行情写位可在本固定闭包上叠加。
   - `MARKET-TDX-INTEGRATION-D28`：原行情 Worker `01a25100-33d4-7223-8e49-dd8d1b0ed49c`，回合 `01a2518f-15e5-7df2-bca3-8dcff8b10544`；先准备 TDX 适配器和隔离验收等非共享改动，不另建正式入口。达到可接入状态即回 PM；先完成的一方先固定、独审、报上线，PM 将正式入口写入权和准确候选基线交给后续 Worker 叠加。目标 12-10 09:29，最晚 12-11 09:29。
   - 行情里程碑（12-08 01:49 修正固定）：`codex/p11-market-tdx-integration-d28@57056309a7f2b7afa64fea7f5e86d21109e8039b`，tree `54490008ca7267b9e57a45a82f77a4c2bf454b2a`，叠加 `f84c166a`，基底 `f7e3ed90`。PM 核 GitHub 头、OCI-US `/srv/quanthus/work/p11-mvp-market-tdx-integration-20261208/repo` 干净检出及差异；非共享层修正了未绑定 session/计划截止降级、单次读取摘要与解析、计划截止和实际封存取较早值、错日优先和五只宽基夹具。OCI-US 14/14、compileall、八用例样张通过，真实包在新代码上再生仍待授权。无正式入口改动，解释 Worker 仍运行且未固定，当前写位未移交。
   - 审计分支以已推送记录为准，PM 看到即处置，不等回传消息。维护检查、编译、测试和项目探针仍限 CN02 或 OCI-US 隔离目录；Mac 只协调、编辑、Git、SSH。
 - 并行任务：W1 `01a24bad-5758-7581-91c1-e820de73c611` 已交付 `P11/CN01-NEWS-PHASE1`。PM 复核 CN01 常驻并行采集，撤下超出第 13 条的 PDF 归档覆盖代码；修订后首轮持久化通过，完整小时对照待核。[PR #800](https://github.com/rv198-star/Quanthus/pull/800) 的节点分工已合并到 main `752ed338`，正式日报仍由 CN02 供数、封存和发信。
-- 下一步：12-08 封存前的既有批准范围仍只含 R4 原地代码切换；没有 Owner 批准则用 R2。实时 R6 已淘汰；若第 28 条新候选能在 12-08 封存前固定，审计通过后再用同输入做无发送新日影子，否则改用下一未参与调整的正式封存。解释/行情以通过审计的固定闭包各自请示，R2 对照和回退按第 19 条执行。
+- 下一步：12-08 封存前的既有批准范围仍只含 R4 原地代码切换；没有 Owner 批准则用 R2。解释 D28 已通过条件审计，先补齐 Owner 请示中的窗口外预生成与 artifact 绑定，再叠加行情正式入口并独审；两者通过后用正式封存做无发送新日影子。R2 对照和回退按第 19 条执行。
 - `/srv/quanthus/p11-daily` 是已知遗留生产路径，MVP 结论前不新增 CN02 生产路径；规范目录映射与两项布局问题改随第 13 条第二步在 CN01 迁移时一并报 Owner。
 
 ## 目标与验收口径
@@ -55,7 +55,7 @@
 | 持仓/观察清单个股卡 | 未实现 | 未实现 | 已实现 | 已实现 | 已实现 | 无新增事项时折叠为“无重大变化” |
 | 总判断 | 未实现 | 有内容待改 | 已实现但依据待增强 | 已实现但依据待增强 | 已实现 | 下一版继续点名三条事实和首要风险 |
 | 一句解释 | 未实现 | 模板句 | 模板句 | 模板句，待模型解释 | 隔离样张模型生成，部分暂缺 | 实时路线复审失败；改窗口外生成，正式入口只消费就绪解释；最后一轮不过或逾期用模板 |
-| 一句解释 | 未实现 | 模板句 | 模板句 | 模板句，待模型解释 | 窗口外 artifact，缺失行暂缺 | D28 已固定，原独立席复审中；再失败或逾期退回 R5 模板句 |
+| 一句解释 | 未实现 | 模板句 | 模板句 | 模板句，待模型解释 | 窗口外 artifact，缺失行暂缺 | D28 审计 PASS WITH RELEASE CONDITIONS；绑定预生成与 artifact 后申请上线，失败/逾期退回 R5 模板句 |
 
 ## R3 交付与生产边界
 

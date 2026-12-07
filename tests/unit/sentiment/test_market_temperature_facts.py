@@ -96,6 +96,14 @@ def cod_record(code: bytes, sequence: int, name: str) -> bytes:
     return bytes(record)
 
 
+def raw_name_cod_record(code: bytes, sequence: int, raw_name: bytes) -> bytes:
+    record = bytearray(150)
+    record[:6] = code
+    struct.pack_into("<H", record, 32, sequence)
+    record[40:40 + len(raw_name)] = raw_name
+    return bytes(record)
+
+
 def md1_block(previous: float, close: float, volume: int, amount: float) -> bytes:
     block = bytearray(512)
     struct.pack_into("<d", block, 4, previous)
@@ -122,6 +130,9 @@ def tdx_fixture(root: Path, market_date="2026-12-07") -> Path:
             selected = [row for row in rows if row[0] == market]
             cod = b"".join(cod_record(code, seq, name) for _, code, seq, name, *_ in selected)
             md1 = b"".join(md1_block(prev, close, volume, amount) for _, _, _, _, prev, close, volume, amount in selected)
+            if market == "sh":
+                cod += raw_name_cod_record(b"600001", 2, b"\xc9")
+                md1 += md1_block(0.0, 0.0, 0, 0.0)
             archive.writestr(f"{market}{ymd}.cod", cod)
             archive.writestr(f"{market}{ymd}.md1", md1)
     raw = (root / "tdx-package.zip").read_bytes()
@@ -135,7 +146,7 @@ def tdx_fixture(root: Path, market_date="2026-12-07") -> Path:
         "status": "SUCCESS",
         "raw_sha256": hashlib.sha256(raw).hexdigest(),
         "raw_bytes": len(raw),
-        "record_count": 4,
+        "record_count": 5,
         "priced_count": 4,
         "entries": {},
     })

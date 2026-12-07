@@ -257,7 +257,12 @@ def _parse_tdx_market(archive: zipfile.ZipFile, market: str, compact_date: str) 
         if min(previous_close, opening, high, low, close, amount) < 0:
             raise MarketFactsError(f"NEGATIVE_TDX_VALUE:{market}.{code}")
         volume = struct.unpack("<Q", block[56:64])[0]
-        _decode_gbk(record[40:72], market, code)
+        if close > 0:
+            # Zero/suspended vendor rows may truncate the final GBK byte in
+            # their display-name field. Names are diagnostic only and are not
+            # part of the market-facts contract, so match astock.tdx's
+            # boundary and validate them only for priced rows.
+            _decode_gbk(record[40:72], market, code)
         rows.append(
             DailyBar(
                 market=market,

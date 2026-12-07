@@ -99,7 +99,7 @@ def load_bound_market_facts(
             expected_sha256=member_sha,
             actual_sha256=actual_sha,
         )
-    except (OSError, json.JSONDecodeError, MarketFactsError, ValueError) as exc:
+    except (OSError, json.JSONDecodeError, MarketFactsError, ValueError, TypeError, AttributeError, KeyError) as exc:
         reason = str(exc) or exc.__class__.__name__
         return BoundMarketFacts(None, "UNAVAILABLE", reason, market_date, seal_at, planned, effective, member_sha, None)
     return BoundMarketFacts(facts, "READY", None, market_date, seal_at, planned, effective, member_sha, actual_sha)

@@ -376,6 +376,7 @@ def _overall_assessment(
     dynamic: dict[str, Any] | None,
     hard_risk: list[dict[str, Any]],
     title_missing_count: int,
+    market_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Judge the market environment from facts already present in fixed cards.
 
@@ -497,7 +498,16 @@ def _overall_assessment(
         input_text = f"输入状态为{status_label}：{gap_text}；该判断只覆盖已有事实，不把缺失输入补成方向判断。"
     else:
         input_text = f"{gap_text}；该判断覆盖四个固定视角已有事实。"
-    text = f"{fact_text}，{environment_text}。{risk_text}。{input_text}"
+    market_background = ""
+    if market_binding is not None and market_binding.get("status") == "READY":
+        facts = market_binding.get("facts") or {}
+        breadth = facts.get("breadth", {})
+        amount = int(float(facts.get("turnover", {}).get("amount_cny") or 0) / 100000000)
+        market_background = (
+            f"市场背景：{facts.get('market_date')} 沪深上涨 {breadth.get('advancing')} 家、"
+            f"下跌 {breadth.get('declining')} 家，成交额约 {amount} 亿元。"
+        )
+    text = f"{fact_text}，{environment_text}。{risk_text}。{input_text}" + market_background
 
     if dynamic is None:
         direction_label = "方向不明"
@@ -520,38 +530,97 @@ def _overall_assessment(
         "fixed_unavailable_count": unavailable,
         "hard_risk_count": len(hard_risk),
         "input_gaps": gaps,
+        "market_background": market_background,
     }
+
+
+def _market_facts_text(facts: dict[str, Any]) -> str:
+    """Render one TDX snapshot as reader-facing Beijing-time background text."""
+
+    from quanthus.sentiment.market_temperature_facts import display_instant
+
+    breadth = facts.get("breadth", {})
+    amount = int(float(facts.get("turnover", {}).get("amount_cny") or 0) / 100000000)
+    pieces = [
+        (
+            f"TDX 日包显示，{facts.get('market_date')} 沪深市场上涨 {breadth.get('advancing')} 家、"
+            f"下跌 {breadth.get('declining')} 家、平盘 {breadth.get('unchanged')} 家；成交额约 {amount} 亿元"
+        )
+    ]
+    pieces.extend(
+        f"{row.get('name')}收{row.get('close')}点，涨跌 {float(row.get('change_ratio')) * 100:.2f}%"
+        for row in facts.get("broad_indexes", [])
+    )
+    pieces.append(f"整包实际收到 {display_instant(facts.get('knowledge_cutoff'))}")
+    return "；".join(pieces) + "。"
 
 
 def _fixed_card(
     perspective_key: str,
     result_date: str,
     entries: list[dict[str, Any]],
+    market_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     key, title, _reason = next(p for p in PERSPECTIVES if p[0] == perspective_key)
+    market = None
+    market_text = None
+    market_reason = None
+    if perspective_key == "market_temperature" and market_binding is not None:
+        market_facts = market_binding.get("facts") if market_binding.get("status") == "READY" else None
+        market = {
+            "status": market_binding.get("status"),
+            "reason": market_binding.get("reason"),
+            "market_date": market_binding.get("market_date"),
+            "effective_cutoff": market_binding.get("effective_cutoff"),
+            "member_sha256": market_binding.get("member_sha256"),
+            "available": market_facts is not None,
+        }
+        if market_facts is not None:
+            market_text = _market_facts_text(market_facts)
+        else:
+            market_reason = market_binding.get("reason") or "MARKET_FACTS_UNBOUND"
     if not entries:
         missing = {
             "macro_policy": "合格宏观政策输入",
             "industry_supply_chain": "可归因行业事件输入",
             "external_cross_asset": "合格外部市场与跨资产输入",
         }.get(perspective_key)
+        if perspective_key == "market_temperature" and market_text is not None:
+            return {
+                "card_id": f"{result_date}:{perspective_key}",
+                "perspective": perspective_key,
+                "title": title,
+                "status": "READY",
+                "fact_summary": market_text,
+                "missing_items": [],
+                "events": [],
+                "market_facts": market,
+            }
         return {
             "card_id": f"{result_date}:{perspective_key}",
             "perspective": perspective_key,
             "title": title,
             "status": "UNAVAILABLE",
             "fact_summary": (
-                "资料不足：当日没有合格的沪深主要宽基、成交额、涨跌广度或波动代理数据，"
-                "本视角不形成市场温度判断。"
+                (
+                    "资料不足：当日没有合格的沪深主要宽基、成交额、涨跌广度数据，"
+                    "本视角不形成市场温度判断。"
+                    + (f"（行情快照降级原因：{market_reason}）" if market_reason else "")
+                )
                 if perspective_key == "market_temperature"
                 else "今日输入中没有可归入本视角的合格事件，保留资料缺口。"
             ),
             "missing_items": (
-                ["沪深主要宽基指数", "成交额", "涨跌广度", "波动代理"]
+                (
+                    ["沪深主要宽基指数", "成交额", "涨跌广度"]
+                    if market is not None
+                    else ["沪深主要宽基指数", "成交额", "涨跌广度", "波动代理"]
+                )
                 if perspective_key == "market_temperature"
                 else ([missing] if missing else [])
             ),
             "events": [],
+            **({"market_facts": market} if market is not None else {}),
         }
     status = "READY"
     events = []
@@ -576,6 +645,12 @@ def _fixed_card(
         )
     titles_joined = "；".join(e["title"] for e in events)
     fact = f"本视角今日命中 {len(events)} 条入卡事件：{titles_joined[:180]}"
+    if perspective_key == "market_temperature" and market is not None:
+        if market_text is not None:
+            fact = market_text + fact
+        elif market_reason:
+            status = "PARTIAL"
+            fact = f"行情快照资料不足（{market_reason}）；" + fact
     return {
         "card_id": f"{result_date}:{perspective_key}",
         "perspective": perspective_key,
@@ -584,6 +659,7 @@ def _fixed_card(
         "fact_summary": fact,
         "missing_items": [],
         "events": events,
+        **({"market_facts": market} if market is not None else {}),
     }
 
 
@@ -595,6 +671,7 @@ def build_global_projection(
     watchlist: dict[str, list[str]] | None = None,
     promotion_pool: list[dict[str, Any]] | None = None,
     topic_config: dict[str, Any] | None = None,
+    market_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return the four fixed perspectives, dynamic lead, hard risk and watchlist.
 
@@ -713,7 +790,7 @@ def build_global_projection(
     for key, _title, _reason in PERSPECTIVES:
         ranked = sorted(routed[key], key=fixed_rank_key)
         chosen_entries = [entry for _card, entry in ranked[:3]]
-        fixed.append(_fixed_card(key, result_date, chosen_entries))
+        fixed.append(_fixed_card(key, result_date, chosen_entries, market_binding if key == "market_temperature" else None))
 
     hard_risk = []
     for card, entry in entries:
@@ -759,7 +836,7 @@ def build_global_projection(
     return {
         "schema": SCHEMA,
         "result_date": result_date,
-        "overall_assessment": _overall_assessment(fixed, dynamic, hard_risk, title_missing_count),
+        "overall_assessment": _overall_assessment(fixed, dynamic, hard_risk, title_missing_count, market_binding),
         "fixed_global_cards": fixed,
         "dynamic_lead_card": dynamic,
         "hard_risk_alerts": hard_risk,

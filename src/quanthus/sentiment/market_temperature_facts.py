@@ -382,15 +382,38 @@ def validate_facts_snapshot(
         raise MarketFactsError("MARKET_FACTS_KNOWLEDGE_CUTOFF_MISSING")
     if parse_instant(knowledge, "knowledge_cutoff") > parse_instant(seal_at, "seal_at"):
         raise MarketFactsError("MARKET_FACTS_KNOWLEDGE_AFTER_SEAL")
-    breadth = facts.get("breadth") or {}
-    turnover = facts.get("turnover") or {}
-    indexes = facts.get("broad_indexes") or []
-    if not all(isinstance(breadth.get(key), int) for key in ("advancing", "declining", "unchanged")):
-        raise MarketFactsError("MARKET_FACTS_BREADTH_MISSING")
-    if not turnover.get("amount_cny"):
+    breadth = facts.get("breadth")
+    if not isinstance(breadth, dict) or not all(
+        type(breadth.get(key)) is int for key in ("advancing", "declining", "unchanged")
+    ):
+        raise MarketFactsError("MARKET_FACTS_BREADTH_INVALID")
+    turnover = facts.get("turnover")
+    if not isinstance(turnover, dict):
+        raise MarketFactsError("MARKET_FACTS_TURNOVER_INVALID")
+    amount_text = turnover.get("amount_cny")
+    if not isinstance(amount_text, str) or not amount_text:
         raise MarketFactsError("MARKET_FACTS_TURNOVER_MISSING")
-    if len(indexes) < 4:
+    try:
+        if float(amount_text) < 0:
+            raise MarketFactsError("MARKET_FACTS_TURNOVER_INVALID")
+    except (TypeError, ValueError) as exc:
+        raise MarketFactsError("MARKET_FACTS_TURNOVER_INVALID") from exc
+    indexes = facts.get("broad_indexes")
+    if not isinstance(indexes, list) or len(indexes) < 4:
         raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_COUNT_BELOW_CONTRACT")
+    for row in indexes:
+        if not isinstance(row, dict):
+            raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID")
+        if not isinstance(row.get("name"), str) or not row.get("name"):
+            raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID")
+        close = row.get("close")
+        ratio = row.get("change_ratio")
+        try:
+            if float(close) <= 0:
+                raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID")
+            float(ratio)
+        except (TypeError, ValueError) as exc:
+            raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID") from exc
     if expected_sha256 is not None:
         if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:
             raise MarketFactsError("MARKET_FACTS_MEMBER_DIGEST_INVALID")
@@ -418,6 +441,55 @@ def build_facts(
         generated_at=(generated_at or datetime.now(timezone.utc)).isoformat(),
     )
     return facts
+
+
+def produce_sealed_market_member(
+    *,
+    sealed_dir: Path,
+    market_date: str,
+    seal_at: str,
+    contract_path: Path,
+    receipt_root: Path | None = None,
+) -> Path | None:
+    """Write MARKET-FACTS.json into the sealed folder before digest binding.
+
+    Returns the written path when a same-session, in-time, contract-complete TDX
+    package exists; any missing, wrong-day, late, corrupt or below-coverage input
+    returns None so the sealer simply omits the member. Nothing is collected,
+    repaired or backfilled here; the receipt directory is read-only input.
+    """
+
+    if contract_path is None or not contract_path.is_file():
+        return None
+    root = receipt_root
+    if root is None:
+        root_text = load_contract(contract_path).get("tdx_receipt_root")
+        root = Path(root_text) if isinstance(root_text, str) and root_text else None
+    if root is None:
+        return None
+    receipt_dir = root / market_date.replace("-", "")
+    try:
+        facts = build_facts(
+            contract_path=contract_path,
+            market_date=market_date,
+            tdx_receipt=receipt_dir,
+            seal_at=seal_at,
+        )
+    except (MarketFactsError, OSError, KeyError, TypeError, ValueError):
+        return None
+    target = sealed_dir / "MARKET-FACTS.json"
+    data = (json.dumps(facts, ensure_ascii=False, indent=2, sort_keys=True) + "
+").encode()
+    import os
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(prefix=".market-facts.", dir=sealed_dir, delete=False) as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+        staging = Path(stream.name)
+    os.replace(staging, target)
+    return target
 
 
 def main(argv: list[str] | None = None) -> int:

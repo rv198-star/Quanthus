@@ -342,3 +342,96 @@ def test_late_snapshot_degrades_in_same_call(tmp_path):
     bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
     assert bound.status == "UNAVAILABLE"
     assert bound.reason == "MARKET_FACTS_KNOWLEDGE_AFTER_SEAL"
+
+
+
+def test_produce_sealed_market_member_writes_member(tmp_path):
+    contract = contract_file(tmp_path)
+    root = tmp_path / "receipts"
+    tdx_fixture(root / "20261207")
+    sealed = tmp_path / "sealed"
+    sealed.mkdir()
+    written = facts.produce_sealed_market_member(
+        sealed_dir=sealed,
+        market_date="2026-12-07",
+        seal_at="2026-12-08T09:30:00+08:00",
+        contract_path=contract,
+        receipt_root=root,
+    )
+    assert written is not None
+    assert written.name == "MARKET-FACTS.json"
+    payload = json.loads(written.read_bytes())
+    assert payload["market_date"] == "2026-12-07"
+
+
+def test_produce_sealed_market_member_omits_member_on_unqualified_input(tmp_path):
+    contract = contract_file(tmp_path)
+    root = tmp_path / "receipts"
+    tdx_fixture(root / "20261207", market_date="2026-12-04")
+    sealed = tmp_path / "sealed"
+    sealed.mkdir()
+    written = facts.produce_sealed_market_member(
+        sealed_dir=sealed,
+        market_date="2026-12-07",
+        seal_at="2026-12-08T09:30:00+08:00",
+        contract_path=contract,
+        receipt_root=root,
+    )
+    assert written is None
+    assert not (sealed / "MARKET-FACTS.json").exists()
+    tdx_fixture(root / "20261207", received_at="2026-12-08T09:31:00+08:00")
+    written = facts.produce_sealed_market_member(
+        sealed_dir=sealed,
+        market_date="2026-12-07",
+        seal_at="2026-12-08T09:30:00+08:00",
+        contract_path=contract,
+        receipt_root=root,
+    )
+    assert written is None
+
+
+def test_validate_rejects_type_corrupt_fields(tmp_path):
+    base = snapshot_fixture()
+    seal = "2026-12-08T09:29:58+08:00"
+    # breadth values must be real ints
+    corrupt = json.loads(json.dumps(base))
+    corrupt["breadth"]["advancing"] = "1534"
+    with pytest.raises(facts.MarketFactsError, match="BREADTH_INVALID"):
+        facts.validate_facts_snapshot(corrupt, seal_at=seal, expected_market_date="2026-12-07")
+    # turnover amount must parse as a non-negative number
+    corrupt = json.loads(json.dumps(base))
+    corrupt["turnover"]["amount_cny"] = "not-a-number"
+    with pytest.raises(facts.MarketFactsError, match="TURNOVER_INVALID"):
+        facts.validate_facts_snapshot(corrupt, seal_at=seal, expected_market_date="2026-12-07")
+    corrupt = json.loads(json.dumps(base))
+    corrupt["turnover"]["amount_cny"] = 1573883654225.70
+    with pytest.raises(facts.MarketFactsError, match="TURNOVER"):
+        facts.validate_facts_snapshot(corrupt, seal_at=seal, expected_market_date="2026-12-07")
+    # index close must be a positive parseable number and change_ratio parseable
+    corrupt = json.loads(json.dumps(base))
+    corrupt["broad_indexes"][0]["close"] = "abc"
+    with pytest.raises(facts.MarketFactsError, match="BROAD_INDEX_INVALID"):
+        facts.validate_facts_snapshot(corrupt, seal_at=seal, expected_market_date="2026-12-07")
+    corrupt = json.loads(json.dumps(base))
+    corrupt["broad_indexes"][0]["change_ratio"] = None
+    with pytest.raises(facts.MarketFactsError, match="BROAD_INDEX_INVALID"):
+        facts.validate_facts_snapshot(corrupt, seal_at=seal, expected_market_date="2026-12-07")
+    corrupt = json.loads(json.dumps(base))
+    corrupt["broad_indexes"][0]["name"] = ""
+    with pytest.raises(facts.MarketFactsError, match="BROAD_INDEX_INVALID"):
+        facts.validate_facts_snapshot(corrupt, seal_at=seal, expected_market_date="2026-12-07")
+    corrupt = json.loads(json.dumps(base))
+    corrupt["broad_indexes"] = "not-a-list"
+    with pytest.raises(facts.MarketFactsError, match="BROAD_INDEX"):
+        facts.validate_facts_snapshot(corrupt, seal_at=seal, expected_market_date="2026-12-07")
+    # the intact fixture still passes
+    facts.validate_facts_snapshot(base, seal_at=seal, expected_market_date="2026-12-07")
+
+
+def test_type_corrupt_member_degrades_in_binding_without_raise(tmp_path):
+    snap = json.loads(json.dumps(snapshot_fixture()))
+    snap["breadth"]["advancing"] = "1534"
+    sealed, receipt, session = write_bound_case(tmp_path, snap)
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
+    assert bound.status == "UNAVAILABLE"
+    assert "BREADTH_INVALID" in bound.reason

@@ -174,3 +174,94 @@ def test_input_window_incomplete_writes_named_skip_receipt(tmp_path, monkeypatch
     saved = json.loads(transport.read_text())
     assert saved["delivery_status"] == "not_sent_input_incomplete"
     assert saved["attempts"] == 0
+
+
+
+def _write_member(path, payload):
+    data = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + chr(10)).encode()
+    path.write_bytes(data)
+    return data
+
+
+def bind_market(sealed, payload):
+    receipt = json.loads((sealed / "SEALED.json").read_bytes())
+    receipt["previous_session"] = "2026-11-27"
+    receipt["cutoff"] = "2026-12-01T09:30:00+08:00"
+    session_bytes = _write_member(
+        sealed / "SESSION.json",
+        {"previous_session": "2026-11-27", "result_date": receipt["result_date"]},
+    )
+    receipt["members"]["SESSION.json"] = hashlib.sha256(session_bytes).hexdigest()
+    member_bytes = _write_member(sealed / "MARKET-FACTS.json", payload)
+    receipt["members"]["MARKET-FACTS.json"] = hashlib.sha256(member_bytes).hexdigest()
+    receipt_bytes = _write_member(sealed / "SEALED.json", receipt)
+    publication = {
+        "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+        "published_at": "2026-12-01T09:29:59+08:00",
+        "status": "ON_TIME",
+    }
+    _write_member(sealed / "PUBLICATION.json", publication)
+
+
+def market_facts_payload():
+    return {
+        "schema": "quanthus.sentiment.market-temperature-facts.v1",
+        "market_date": "2026-11-27",
+        "knowledge_cutoff": "2026-11-27T14:24:03+00:00",
+        "source_used": "tdx-daily-package",
+        "breadth": {"advancing": 1534, "declining": 3554, "unchanged": 134},
+        "turnover": {"amount_cny": "1573883654225.70", "volume_shares": 103469335896},
+        "broad_indexes": [
+            {"id": "sse_composite", "name": "上证指数", "close": "3600.6209", "change_ratio": "-0.004993"},
+            {"id": "szse_component", "name": "深证成指", "close": "10599.238", "change_ratio": "-0.009515"},
+            {"id": "csi_300", "name": "沪深300", "close": "3994.1096", "change_ratio": "-0.002916"},
+            {"id": "chinext", "name": "创业板指", "close": "2301.0727", "change_ratio": "-0.022521"},
+            {"id": "star_50", "name": "科创50", "close": "1328.3672", "change_ratio": "-0.024037"},
+        ],
+    }
+
+
+def test_notifier_no_send_builds_same_market_bound_package(tmp_path):
+    sealed = fixture(tmp_path)
+    bind_market(sealed, market_facts_payload())
+    out = tmp_path / "out"
+    result = resend.send(sealed, out, expected_result_date="2026-12-01", no_send=True)
+    assert result["status"] == "not_sent_no_transport_validation"
+    package = json.loads((out / "2026-12-01" / "EMAIL-PACKAGE.json").read_text())
+    binding = package["market_facts_binding"]
+    assert binding["status"] == "READY"
+    assert binding["member_sha256"] == binding["actual_sha256"]
+    card = next(
+        c for c in package["global_projection"]["fixed_global_cards"]
+        if c["perspective"] == "market_temperature"
+    )
+    assert card["status"] == "READY"
+    assert "上涨 1534 家" in card["fact_summary"]
+    assert "2026-11-27 22:24 北京时间" in card["fact_summary"]
+    assert "科创50收1328.3672点" in card["fact_summary"]
+    draft = (out / "2026-12-01" / "EMAIL-DRAFT.md").read_text()
+    assert "上涨 1534 家" in draft
+    assert not (out / "2026-12-01" / "TRANSPORT-RECEIPT.json").exists()
+
+
+def test_notifier_no_send_type_corrupt_member_never_blocks_draft(tmp_path):
+    # high-priority regression: SHA-valid but type-corrupt facts degrade the
+    # market temperature alone inside the same notifier build; draft survives
+    sealed = fixture(tmp_path)
+    payload = market_facts_payload()
+    payload["breadth"]["advancing"] = "1534"
+    payload["broad_indexes"] = "not-a-list"
+    bind_market(sealed, payload)
+    out = tmp_path / "out"
+    result = resend.send(sealed, out, expected_result_date="2026-12-01", no_send=True)
+    assert result["status"] == "not_sent_no_transport_validation"
+    package = json.loads((out / "2026-12-01" / "EMAIL-PACKAGE.json").read_text())
+    binding = package["market_facts_binding"]
+    assert binding["status"] == "UNAVAILABLE"
+    assert binding["reason"]
+    card = next(
+        c for c in package["global_projection"]["fixed_global_cards"]
+        if c["perspective"] == "market_temperature"
+    )
+    assert card["status"] == "UNAVAILABLE"
+    assert (out / "2026-12-01" / "EMAIL-DRAFT.md").is_file()

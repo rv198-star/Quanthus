@@ -456,3 +456,78 @@ def test_fixed_perspective_ranking_keeps_sector_material_over_unmapped_brief():
     industry = next(card for card in result["fixed_global_cards"] if card["perspective"] == "industry_supply_chain")
     assert industry["events"][0]["title"] == TITLES["quantum-event"]
 
+
+
+def _market_facts():
+    return {
+        "schema": "quanthus.sentiment.market-temperature-facts.v1",
+        "market_date": "2026-12-07",
+        "knowledge_cutoff": "2026-12-07T14:24:03+00:00",
+        "source_used": "tdx-daily-package",
+        "breadth": {"advancing": 1534, "declining": 3554, "unchanged": 134},
+        "turnover": {"amount_cny": "1573883654225.70", "volume_shares": 103469335896},
+        "broad_indexes": [
+            {"id": "sse_composite", "name": "上证指数", "close": "3600.6209", "change_ratio": "-0.004993"},
+            {"id": "szse_component", "name": "深证成指", "close": "10599.238", "change_ratio": "-0.009515"},
+            {"id": "csi_300", "name": "沪深300", "close": "3994.1096", "change_ratio": "-0.002916"},
+            {"id": "chinext", "name": "创业板指", "close": "2301.0727", "change_ratio": "-0.022521"},
+            {"id": "star_50", "name": "科创50", "close": "1328.3672", "change_ratio": "-0.024037"},
+        ],
+    }
+
+
+def test_market_binding_ready_renders_tdx_card_and_background():
+    binding = {"status": "READY", "facts": _market_facts(), "market_date": "2026-12-07"}
+    result = build_global_projection(
+        [],
+        result_date="2026-12-08",
+        titles=TITLES,
+        topic_config=TOPIC_CONFIG,
+        market_binding=binding,
+    )
+    card = next(c for c in result["fixed_global_cards"] if c["perspective"] == "market_temperature")
+    assert card["status"] == "READY"
+    assert "上涨 1534 家" in card["fact_summary"]
+    assert "下跌 3554 家" in card["fact_summary"]
+    assert "15738 亿元" in card["fact_summary"]
+    assert "科创50收1328.3672点，涨跌 -2.40%" in card["fact_summary"]
+    assert "2026-12-07 22:24 北京时间" in card["fact_summary"]
+    assert card["events"] == []
+    assert card["market_facts"]["available"] is True
+    background = result["overall_assessment"]["market_background"]
+    assert "上涨 1534 家" in background
+    assert "15738 亿元" in background
+
+
+def test_market_binding_unavailable_degrades_only_temperature():
+    binding = {
+        "status": "UNAVAILABLE",
+        "reason": "MARKET_FACTS_MARKET_DATE_MISMATCH",
+        "market_date": "2026-12-07",
+        "facts": None,
+    }
+    result = build_global_projection(
+        [],
+        result_date="2026-12-08",
+        titles=TITLES,
+        topic_config=TOPIC_CONFIG,
+        market_binding=binding,
+    )
+    card = next(c for c in result["fixed_global_cards"] if c["perspective"] == "market_temperature")
+    assert card["status"] == "UNAVAILABLE"
+    assert "MARKET_FACTS_MARKET_DATE_MISMATCH" in card["fact_summary"]
+    others = [c for c in result["fixed_global_cards"] if c["perspective"] != "market_temperature"]
+    assert all("行情快照" not in c["fact_summary"] for c in others)
+    assert result["overall_assessment"]["market_background"] == ""
+
+
+def test_market_binding_absent_keeps_prior_behavior():
+    result = build_global_projection(
+        [],
+        result_date="2026-12-04",
+        titles=TITLES,
+        topic_config=TOPIC_CONFIG,
+    )
+    card = next(c for c in result["fixed_global_cards"] if c["perspective"] == "market_temperature")
+    assert card["status"] == "UNAVAILABLE"
+    assert "market_facts" not in card

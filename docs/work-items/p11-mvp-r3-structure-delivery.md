@@ -8,9 +8,11 @@
 - 分支：codex/p11-mvp-r3-structure
 - 基底合并：origin/codex/p11-mvp@2d347b3333d152b426d72adddf005680e0e24821 + codex/p11-mvp-w1@1d97a6baff75a2f7d0dfc9f954587a7e13c3671d。
 - W2 起点材料：codex/p11-mvp-w2-r3@4d697d3cada5235275374ad8ddc83cd2d6ad6244；ee2d5c11 已确认为 R3.2 祖先，未重复引入。
-- 固定交付 commit：81c26809ee8d4793a045e48ca03ef5db61a571d8（见本文件最终提交；如后续只修正本记录中的事实错误，以最新交付提交为准）。
+- 固定交付对象：GitHub 分支 codex/p11-mvp-r3-structure 的最终头；本记录首次冻结时为
+  add0756acb1d5ab43ef14b12564a510907aa37b9，tree fb3c0c1710deaf8792369545ce9f2190c6bbe1e4。
+  若 PM 审计前本记录只做事实更正而再次追加，审计对象以 PM 转交的分支头为准，不另开实现提交。
 - 代码/配置/测试验证闭包 commit：b70008db98bdc07e1f671a1c1a647b3456879247，tree b68fb6b431cce2efcc5a23e5b37a57b1f93ce942。
-- 闭包一致性：81c26809 相对 b70008db 只新增/更新本交付记录 docs/work-items/p11-mvp-r3-structure-delivery.md；
+- 闭包一致性：交付头相对 b70008db 只新增/更新本交付记录 docs/work-items/p11-mvp-r3-structure-delivery.md；
   src/、config/、scripts/、tests/ 可执行与测试闭包逐字节一致，因此按本地验收规则复用 b70008db 的 CN02 验证结果。
 - CN02 检出：/srv/quanthus/work/p11-mvp-r3-structure-20261207/final-code，验证时 HEAD 为 b70008db、tree 为 b68fb6b431cce2efcc5a23e5b37a57b1f93ce942，工作树干净。
 

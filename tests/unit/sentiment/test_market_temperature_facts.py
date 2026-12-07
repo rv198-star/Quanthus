@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from quanthus.sentiment import market_temperature_facts as facts
+from quanthus.sentiment.market_temperature_binding import MEMBER_NAME, load_bound_market_facts
 
 
 def write_json(path: Path, payload):
@@ -14,13 +15,13 @@ def write_json(path: Path, payload):
     path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
 
 
-def contract_file(tmp_path: Path) -> Path:
+def contract_file(tmp_path: Path, *, minimum=1) -> Path:
     path = tmp_path / "contract.json"
     write_json(path, {
         "schema": facts.CONTRACT_SCHEMA,
         "contract_version": "test.v1",
         "market_scope": "sse-szse-a-share",
-        "source_priority": ["daily-ready-1d", "tdx-daily-package"],
+        "source_priority": ["tdx-daily-package"],
         "broad_indexes": [
             {"id": "sse_composite", "name": "上证指数", "market": "sh", "code": "000001"},
             {"id": "szse_component", "name": "深证成指", "market": "sz", "code": "399001"},
@@ -28,71 +29,9 @@ def contract_file(tmp_path: Path) -> Path:
         "stock_code_prefixes": {"sh": ["600"], "sz": ["000"]},
         "excluded_markets": ["bj"],
         "required_index_count": 2,
-        "completeness": {"daily_min_1d_rows": 1, "tdx_min_stock_rows": 1},
+        "completeness": {"tdx_min_stock_rows": minimum},
     })
     return path
-
-
-def daily_fixture(root: Path, market_date="2026-12-04") -> Path:
-    row = {
-        "amount": "200.00", "close": "11.0000", "code": "sh.600000",
-        "date": market_date, "pctChg": "10.0000", "volume": "20",
-    }
-    minute = {
-        "amount": "999.00", "close": "11.0000", "code": "sh.600000",
-        "date": market_date, "volume": "99",
-    }
-    payload = {
-        "schema": "baostock-batch-output.v1",
-        "results": [
-            {"status": "SUCCESS", "request": {"frequency": "1d", "code": "sh.600000"}, "records": [row]},
-            {"status": "SUCCESS", "request": {"frequency": "5m", "code": "sh.600000"}, "records": [minute]},
-        ],
-    }
-    member = root / "batch-000" / "stdout.json"
-    write_json(member, payload)
-    summary = {
-        "status": "SUCCESS", "failed": 0, "market_date": market_date,
-        "finished_at": "2026-12-05T01:27:30+08:00",
-    }
-    package = root / "package"
-    write_json(package / "collection-summary.json", summary)
-    manifest = {
-        "schema": facts.DAILY_PACKAGE_SCHEMA,
-        "market_date": market_date,
-        "run_id": "test",
-        "collection_summary_sha256": hashlib.sha256((package / "collection-summary.json").read_bytes()).hexdigest(),
-        "members": {"batch-000/stdout.json": {"sha256": hashlib.sha256(member.read_bytes()).hexdigest(), "bytes": member.stat().st_size}},
-    }
-    write_json(package / "manifest.json", manifest)
-    (package / "READY").write_text(hashlib.sha256((package / "manifest.json").read_bytes()).hexdigest() + "\n")
-    return root
-
-
-def test_daily_ready_uses_only_1d_and_hashes(tmp_path):
-    root = daily_fixture(tmp_path / "daily")
-    source = facts.load_daily_ready_package(root, "2026-12-04")
-    assert len(source.bars) == 1
-    row = source.bars[0]
-    assert row.amount == facts.Decimal("200.00")
-    assert row.previous_close == facts.Decimal("10.0000")
-    assert source.received_at == "2026-12-05T01:27:30+08:00"
-
-
-def test_daily_ready_rejects_member_tamper(tmp_path):
-    root = daily_fixture(tmp_path / "daily")
-    member = root / "batch-000" / "stdout.json"
-    member.write_text(member.read_text() + " ")
-    with pytest.raises(facts.MarketFactsError, match="MEMBER_DIGEST"):
-        facts.load_daily_ready_package(root, "2026-12-04")
-
-
-def test_daily_ready_rejects_declared_summary_tamper(tmp_path):
-    root = daily_fixture(tmp_path / "daily")
-    summary = root / "package" / "collection-summary.json"
-    summary.write_text(summary.read_text() + " ")
-    with pytest.raises(facts.MarketFactsError, match="SUMMARY_DIGEST"):
-        facts.load_daily_ready_package(root, "2026-12-04")
 
 
 def cod_record(code: bytes, sequence: int, name: str) -> bytes:
@@ -124,7 +63,13 @@ def md1_block(previous: float, close: float, volume: int, amount: float) -> byte
     return bytes(block)
 
 
-def tdx_fixture(root: Path, market_date="2026-12-07") -> Path:
+def tdx_fixture(
+    root: Path,
+    market_date="2026-12-07",
+    *,
+    received_at="2026-12-07T14:24:03+00:00",
+    tamper=False,
+) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     ymd = market_date.replace("-", "")[2:]
     rows = [
@@ -148,7 +93,7 @@ def tdx_fixture(root: Path, market_date="2026-12-07") -> Path:
         "schema": facts.TDX_EVIDENCE_SCHEMA,
         "provider": "tdx",
         "market_date": market_date,
-        "received_at": "2026-12-07T14:24:03+00:00",
+        "received_at": received_at,
         "endpoint": "https://example.test/package.zip",
         "http_status": 200,
         "status": "SUCCESS",
@@ -158,20 +103,29 @@ def tdx_fixture(root: Path, market_date="2026-12-07") -> Path:
         "priced_count": 4,
         "entries": {},
     })
+    if tamper:
+        with zipfile.ZipFile(root / "tdx-package.zip", "a") as archive:
+            archive.writestr("tamper.txt", "tamper")
     return root
+
+
+def build(contract, tdx, **kwargs):
+    kwargs.setdefault("seal_at", "2026-12-08T09:29:00+08:00")
+    return facts.build_facts(
+        contract_path=contract,
+        market_date="2026-12-07",
+        tdx_receipt=tdx,
+        generated_at=facts.datetime(2026, 12, 8, 1, 0, tzinfo=facts.timezone.utc),
+        **kwargs,
+    )
 
 
 def test_tdx_package_computes_breadth_turnover_and_indexes(tmp_path):
     contract = contract_file(tmp_path)
     tdx = tdx_fixture(tmp_path / "tdx")
-    out = facts.build_facts(
-        contract_path=contract,
-        market_date="2026-12-07",
-        daily_package=None,
-        tdx_receipt=tdx,
-        generated_at=facts.datetime(2026, 12, 8, 1, 0, tzinfo=facts.timezone.utc),
-    )
+    out = build(contract, tdx)
     assert out["source_used"] == "tdx-daily-package"
+    assert "index_source_used" not in out
     assert out["breadth"]["advancing"] == 1
     assert out["breadth"]["declining"] == 1
     assert out["breadth"]["unchanged"] == 0
@@ -180,28 +134,121 @@ def test_tdx_package_computes_breadth_turnover_and_indexes(tmp_path):
     assert out["broad_indexes"][0]["change_ratio"] == "0.01"
 
 
-def test_no_verified_package_fails_closed(tmp_path):
+def test_digest_or_member_tamper_fails_closed(tmp_path):
     contract = contract_file(tmp_path)
+    tdx = tdx_fixture(tmp_path / "tdx", tamper=True)
     with pytest.raises(facts.MarketFactsError, match="NO_VERIFIED_MARKET_PACKAGE"):
-        facts.build_facts(
-            contract_path=contract,
-            market_date="2026-12-07",
-            daily_package=None,
-            tdx_receipt=None,
-        )
+        build(contract, tdx)
 
 
-def test_daily_breadth_can_use_same_date_tdx_indexes(tmp_path):
+def test_wrong_market_date_fails_closed(tmp_path):
     contract = contract_file(tmp_path)
-    daily = daily_fixture(tmp_path / "daily", market_date="2026-12-07")
-    tdx = tdx_fixture(tmp_path / "tdx", market_date="2026-12-07")
-    out = facts.build_facts(
-        contract_path=contract,
-        market_date="2026-12-07",
-        daily_package=daily,
-        tdx_receipt=tdx,
-    )
-    assert out["source_used"] == "daily-ready-1d"
-    assert out["index_source_used"] == "tdx-daily-package"
-    assert out["index_source_fallback"].startswith("BROAD_INDEX_COUNT_BELOW_CONTRACT")
-    assert len(out["broad_indexes"]) == 2
+    tdx = tdx_fixture(tmp_path / "tdx", market_date="2026-12-04")
+    with pytest.raises(facts.MarketFactsError, match="TDX_MARKET_DATE_MISMATCH"):
+        build(contract, tdx)
+
+
+def test_late_or_missing_receipt_clock_fails_closed(tmp_path):
+    contract = contract_file(tmp_path)
+    tdx = tdx_fixture(tmp_path / "tdx", received_at="2026-12-08T09:30:00+08:00")
+    with pytest.raises(facts.MarketFactsError, match="RECEIVED_AFTER_SEAL"):
+        build(contract, tdx, seal_at="2026-12-08T09:29:00+08:00")
+    tdx_missing = tdx_fixture(tmp_path / "tdx-missing", received_at="")
+    with pytest.raises(facts.MarketFactsError, match="RECEIVED_AT_MISSING"):
+        build(contract, tdx_missing, seal_at="2026-12-08T09:29:00+08:00")
+
+
+def test_coverage_floor_and_no_package_fail_closed(tmp_path):
+    contract = contract_file(tmp_path, minimum=99)
+    tdx = tdx_fixture(tmp_path / "tdx")
+    with pytest.raises(facts.MarketFactsError, match="STOCK_ROW_COUNT_BELOW_CONTRACT"):
+        build(contract, tdx)
+    with pytest.raises(facts.MarketFactsError, match="tdx-receipt-not-configured"):
+        build(contract, None)
+
+
+def test_second_source_path_is_not_reachable(tmp_path):
+    contract = contract_file(tmp_path)
+    write_json(contract, {
+        **json.loads(contract.read_text()),
+        "source_priority": ["daily-ready-1d", "tdx-daily-package"],
+    })
+    tdx = tdx_fixture(tmp_path / "tdx")
+    with pytest.raises(facts.MarketFactsError, match="TDX_ONLY_SOURCE_CONTRACT_REQUIRED"):
+        build(contract, tdx)
+
+
+def snapshot_fixture() -> dict:
+    return {
+        "schema": facts.SCHEMA,
+        "market_date": "2026-12-07",
+        "knowledge_cutoff": "2026-12-07T14:24:03+00:00",
+        "source_used": "tdx-daily-package",
+        "breadth": {"advancing": 1534, "declining": 3554, "unchanged": 134},
+        "turnover": {"amount_cny": "1573883654225.70", "volume_shares": 103469335896},
+        "broad_indexes": [
+            {"id": "a", "name": "上证指数", "close": "1", "change_ratio": "0"},
+            {"id": "b", "name": "深证成指", "close": "1", "change_ratio": "0"},
+            {"id": "c", "name": "沪深300", "close": "1", "change_ratio": "0"},
+            {"id": "d", "name": "创业板指", "close": "1", "change_ratio": "0"},
+        ],
+    }
+
+
+def write_bound_case(root: Path, snapshot: dict | None, *, previous="2026-12-07", seal="2026-12-08T09:29:58+08:00"):
+    sealed = root / "sealed"
+    members = {}
+    if snapshot is not None:
+        data = (json.dumps(snapshot, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+        sealed.mkdir(parents=True, exist_ok=True)
+        (sealed / MEMBER_NAME).write_bytes(data)
+        members[MEMBER_NAME] = hashlib.sha256(data).hexdigest()
+    receipt = {"result_date": "2026-12-08", "previous_session": previous, "sealed_at": seal, "members": members}
+    session = {"previous_session": previous, "result_date": "2026-12-08"}
+    return sealed, receipt, session
+
+
+def test_bound_snapshot_ready_and_beijing_display(tmp_path):
+    sealed, receipt, session = write_bound_case(tmp_path, snapshot_fixture())
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
+    assert bound.status == "READY"
+    assert bound.facts is not None
+    assert facts.display_instant(bound.facts["knowledge_cutoff"]) == "2026-12-07 22:24 北京时间"
+
+
+def test_weekend_uses_session_previous_not_result_minus_one(tmp_path):
+    sealed, receipt, session = write_bound_case(tmp_path, snapshot_fixture(), previous="2026-12-04")
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
+    assert bound.status == "UNAVAILABLE"
+    assert "MARKET_DATE_MISMATCH" in bound.reason
+
+
+def test_digest_mismatch_missing_and_bad_json_degrade_without_raise(tmp_path):
+    sealed, receipt, session = write_bound_case(tmp_path, snapshot_fixture())
+    receipt["members"][MEMBER_NAME] = "0" * 64
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
+    assert bound.status == "UNAVAILABLE"
+    assert bound.reason == "MARKET_FACTS_MEMBER_DIGEST_MISMATCH"
+
+    sealed2, receipt2, session2 = write_bound_case(tmp_path / "missing", None)
+    receipt2["members"][MEMBER_NAME] = "a" * 64
+    bound2 = load_bound_market_facts(sealed_dir=sealed2, sealed_receipt=receipt2, session=session2)
+    assert bound2.status == "UNAVAILABLE"
+    assert bound2.reason == "MARKET_FACTS_FILE_MISSING"
+
+    sealed3, receipt3, session3 = write_bound_case(tmp_path / "badjson", snapshot_fixture())
+    (sealed3 / MEMBER_NAME).write_text("{")
+    actual = "x" * 64
+    receipt3["members"][MEMBER_NAME] = actual
+    bound3 = load_bound_market_facts(sealed_dir=sealed3, sealed_receipt=receipt3, session=session3)
+    assert bound3.status == "UNAVAILABLE"
+    assert bound3.reason
+
+
+def test_late_snapshot_degrades_in_same_call(tmp_path):
+    snap = snapshot_fixture()
+    snap["knowledge_cutoff"] = "2026-12-08T09:30:00+08:00"
+    sealed, receipt, session = write_bound_case(tmp_path, snap)
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
+    assert bound.status == "UNAVAILABLE"
+    assert bound.reason == "MARKET_FACTS_KNOWLEDGE_AFTER_SEAL"

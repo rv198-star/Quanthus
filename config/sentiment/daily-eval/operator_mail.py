@@ -13,9 +13,16 @@ import json
 import os
 import tempfile
 from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from quanthus.sentiment.explanations import (
+    apply_explanations,
+    chat_json_completion,
+    load_cache as load_explanation_cache,
+    write_cache as write_explanation_cache,
+)
 from quanthus.sentiment.global_projection import build_global_projection, load_topic_config
 from quanthus.sentiment.route_promotion import repair_promotion_pool
 
@@ -373,6 +380,8 @@ def build(
     control: Path | None = None,
     watchlist: Path | None = None,
     market_evidence: Path | None = None,
+    explanation_cache: Path | None = None,
+    explanation_live: bool = False,
 ) -> dict[str, Any]:
     publication_path = sealed / "PUBLICATION.json"
     receipt_path = sealed / "SEALED.json"
@@ -430,6 +439,47 @@ def build(
         promotion_pool=promotion_pool,
         topic_config=topic_config,
     )
+    cache_rows = load_explanation_cache(explanation_cache)
+    update_rows: dict[str, dict[str, str]] = dict(cache_rows)
+    generator = None
+    explanation_model = os.environ.get("QUANTHUS_P11_EXPLANATION_MODEL", "deepseek-v4.1-flash")
+    explanation_error = None
+    if explanation_live:
+        api_key = os.environ.get("QUANTHUS_DECISION_KEY_MAGPIE", "").strip()
+        if not api_key:
+            explanation_error = "QUANTHUS_DECISION_KEY_MAGPIE missing"
+        else:
+            base_url = os.environ.get("QUANTHUS_P11_EXPLANATION_BASE_URL", "https://gw.72live.com")
+            completion = chat_json_completion
+
+            def generator(messages: list[dict[str, str]]) -> str:
+                return completion(
+                    messages,
+                    api_key=api_key,
+                    base_url=base_url,
+                    model=explanation_model,
+                )
+
+    global_projection = apply_explanations(
+        global_projection,
+        cache=cache_rows if explanation_cache is not None else None,
+        generator=generator,
+        update_cache=update_rows,
+    )
+    layer = global_projection.get("explanation_layer", {})
+    layer["cache_path"] = str(explanation_cache) if explanation_cache is not None else None
+    layer["live_requested"] = bool(explanation_live)
+    layer["model"] = explanation_model if explanation_live else None
+    if explanation_error:
+        layer["setup_error"] = explanation_error
+    global_projection["explanation_layer"] = layer
+    if explanation_cache is not None and update_rows != cache_rows:
+        write_explanation_cache(
+            explanation_cache,
+            update_rows,
+            model=explanation_model,
+            generated_at=datetime.now(timezone.utc).isoformat(),
+        )
     evidence_source = market_evidence if market_evidence is not None else MARKET_CONTRACT
     package_evidence = None
     if evidence_source is not None and evidence_source.is_file():
@@ -501,6 +551,8 @@ def main() -> None:
     parser.add_argument("--control", type=Path, default=None)
     parser.add_argument("--watchlist", type=Path, default=None)
     parser.add_argument("--market-evidence", type=Path, default=None)
+    parser.add_argument("--explanation-cache", type=Path, default=None)
+    parser.add_argument("--explanation-live", action="store_true")
     args = parser.parse_args()
     sealed = args.sealed
     if not (sealed / "SEALED.json").is_file():
@@ -518,6 +570,8 @@ def main() -> None:
         control=args.control,
         watchlist=args.watchlist,
         market_evidence=args.market_evidence,
+        explanation_cache=args.explanation_cache,
+        explanation_live=args.explanation_live,
     )
     print(
         json.dumps(

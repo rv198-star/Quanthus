@@ -11,7 +11,7 @@ import re
 import unicodedata
 from typing import Any
 
-SCHEMA = "quanthus.sentiment.global-projection.v7"
+SCHEMA = "quanthus.sentiment.global-projection.v8"
 
 # Perspective identity and reader-facing reason only. Routing keywords live in the
 # versioned topic-family configuration; there is deliberately no embedded keyword
@@ -200,54 +200,6 @@ def _event_entry(card: dict[str, Any], titles: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def _why_matters(perspective_key: str, entry: dict[str, Any]) -> str:
-    direction = entry["direction"]
-    scope = "、".join(entry["impact_labels"])
-    anchor = entry.get("anchor")
-    if direction == "TAILWIND":
-        if anchor:
-            return (
-                f"{anchor}若兑现，{scope}的供需、成本或政策环境改善，"
-                f"其幅度看{entry.get('watch_condition', '后续事实')}。"
-            )
-        return (
-            f"{scope}因该事件获得正向预期：传导链条是事件事实改善{scope}的供需、"
-            f"成本或政策环境，幅度看{entry.get('watch_condition', '后续事实')}。"
-        )
-    if direction == "HEADWIND":
-        if anchor:
-            return (
-                f"{anchor}若成立，{scope}的基本面或风险偏好承压，"
-                f"压力大小看{entry.get('watch_condition', '后续事实')}及是否扩散到关联环节。"
-            )
-        return (
-            f"{scope}因该事件承压：事件事实削弱{scope}的基本面或风险偏好，"
-            f"压力大小看{entry.get('watch_condition', '后续事实')}及是否扩散到关联环节。"
-        )
-    if anchor:
-        return (
-            f"{anchor}对{scope}的方向影响未定：现有证据同时支持多空解读，"
-            f"定性看{entry.get('watch_condition', '后续事实')}。"
-        )
-    return (
-        f"该事件对{scope}的方向影响未定：现有证据同时支持多空解读，"
-        f"定性看{entry.get('watch_condition', '后续事实')}。"
-    )
-
-
-def _event_explanation(perspective_key: str, entry: dict[str, Any]) -> str:
-    """Return one bounded explanation sentence from sealed card facts."""
-    perspective = PERSPECTIVE_TITLES.get(perspective_key, "该视角")
-    scope = "、".join(entry["impact_labels"])
-    direction = entry["direction_label"]
-    if entry["title_missing"]:
-        return f"这条事件标题缺失，只能按{perspective}的候选记录保守处理，证据完整性不足。"
-    return (
-        f"这条事件属于{perspective}的高材料性候选，方向判断为{direction}，"
-        f"主要影响{scope}；其重要性取决于后续披露是否证实该事实。"
-    )
-
-
 def _anchor_and_condition(title: str) -> tuple[str, str]:
     """Return the frozen object-driven explanation inputs.
 
@@ -276,6 +228,100 @@ def _dedupe_key(title: str, event_id: str) -> str:
     normalized = normalized.replace("据悉", "")
     compact = "".join(re.findall(r"[\w]+", normalized, flags=re.UNICODE))
     return "title:" + compact if compact else "missing:" + event_id
+
+
+_MERGE_STOP_TOKENS = {
+    "官员", "表示", "认为", "预计", "预期", "可能", "将会", "或将", "据悉", "消息",
+    "市场", "最新", "日内", "突破", "上涨", "下跌", "升至", "跌至", "数据", "意外",
+    "扰动", "下周", "本周", "美国", "中国", "全球", "国债", "价格", "收益率", "影响",
+    "推动", "继续", "已经", "成为", "出现", "投资者", "分析", "机构", "报道", "显示",
+    "称", "将", "在", "对", "为", "和", "与", "的", "了", "是",
+}
+
+
+def _normalized_merge_text(title: str) -> str:
+    normalized = unicodedata.normalize("NFKC", title).lower().replace("据悉", "")
+    # Domain-neutral wording aliases for recurring macro statistics; these are
+    # spelling variants of the same indicator, not case-derived smoke terms.
+    normalized = normalized.replace("非农就业", "就业")
+    normalized = normalized.replace("非农", "就业")
+    normalized = re.sub(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])", "<n>", normalized)
+    normalized = normalized.replace("<n><n>", "<n>")
+    return normalized
+
+
+def _merge_tokens(title: str) -> frozenset[str]:
+    """Return stable semantic tokens used only for exact same-matter grouping.
+
+    Tokens are short character n-grams after numeric normalization. Generic market
+    verbs, attribution words and time fillers are excluded so related but distinct
+    headlines do not merge merely because they share a broad topic.
+    """
+    normalized = _normalized_merge_text(title)
+    segments = [part for part in re.split(r"[^\w<nc]+", normalized) if part]
+    grams: set[str] = set()
+    for segment in segments:
+        if len(segment) >= 4:
+            grams.update(segment[index : index + 4] for index in range(len(segment) - 3))
+        elif len(segment) >= 2:
+            grams.add(segment)
+    return frozenset(token for token in grams if token not in _MERGE_STOP_TOKENS)
+
+
+def _same_matter_key(entry: dict[str, Any]) -> str:
+    if entry.get("title_missing"):
+        return "missing:" + str(entry.get("event_id") or "")
+    title = str(entry.get("title") or "")
+    anchor = _macro_stat_anchor(title)
+    if anchor is not None:
+        return anchor
+    tokens = _merge_tokens(title)
+    if tokens:
+        normalized = _normalized_merge_text(title)
+        segments = [part for part in re.split(r"[^\w<nc]+", normalized) if part]
+        short: set[str] = set()
+        for segment in segments:
+            if len(segment) >= 3:
+                short.update(segment[index : index + 3] for index in range(len(segment) - 2))
+        specific = sorted(token for token in short if len(token) == 3 and token not in _MERGE_STOP_TOKENS)
+        if specific:
+            return "tokens3:" + ",".join(specific)
+        return "tokens:" + ",".join(sorted(tokens))
+    return _dedupe_key(str(entry.get("title") or ""), str(entry.get("event_id") or ""))
+
+
+_MACRO_COUNTRIES = ("美国", "中国", "日本", "欧元区", "英国", "德国", "法国")
+_MACRO_STATS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("就业", ("非农", "就业")),
+    ("通胀", ("cpi", "通胀", "消费者物价")),
+    ("利率决议", ("利率决议", "加息", "降息", "美联储议息")),
+    ("经济增长", ("gdp", "国内生产总值")),
+    ("零售销售", ("零售销售",)),
+    ("景气指数", ("pmi", "采购经理")),
+)
+
+
+def _macro_stat_anchor(title: str) -> str | None:
+    """Canonicalize month-specific major macro statistics across wording variants.
+
+    This is a small controlled vocabulary of recurring official statistics, not a
+    case-derived smoke keyword list. The month number remains part of the key, so
+    different months never merge.
+    """
+    normalized = unicodedata.normalize("NFKC", title).lower()
+    month = re.search(r"(?<![\d.])(\d{1,2})月(?![\d.])", normalized)
+    if not month:
+        return None
+    country = next((name for name in _MACRO_COUNTRIES if name in normalized), None)
+    if country is None:
+        return None
+    stat = next(
+        (name for name, terms in _MACRO_STATS if any(term in normalized for term in terms)),
+        None,
+    )
+    if stat is None:
+        return None
+    return f"macrostat:{country}:{int(month.group(1))}月:{stat}"
 
 
 def _merge_directions(directions: list[str]) -> str:
@@ -327,6 +373,7 @@ def _merge_pair_group(group: list[tuple[dict[str, Any], dict[str, Any]]]) -> tup
             "merged_event_ids": sorted(str(entry.get("event_id") or "") for _card, entry in group),
         }
     )
+    merged["routing_titles"] = sorted({str(entry.get("title") or "") for _card, entry in group if entry.get("title")})
     merged["watch"] = _watch(direction, "、".join(impact_labels), merged["watch_condition"], merged.get("anchor") or "")
 
     def repair_rank(route: str) -> int:
@@ -356,7 +403,7 @@ def merge_duplicate_pairs(
     order: list[str] = []
     for pair in pairs:
         entry = pair[1]
-        key = _dedupe_key("" if entry.get("title_missing") else str(entry.get("title") or ""), str(entry.get("event_id") or ""))
+        key = _same_matter_key(entry)
         if key not in groups:
             groups[key] = []
             order.append(key)
@@ -563,10 +610,10 @@ def _fixed_card(
                 "direction": entry["direction"],
                 "direction_label": entry["direction_label"],
                 "impact": "、".join(entry["impact_labels"]),
-                "why_matters": _why_matters(perspective_key, entry),
-                "explanation_sentence": _event_explanation(perspective_key, entry),
+                "why_matters": "暂缺",
+                "explanation_sentence": "暂缺",
                 "reliability": entry["reliability"],
-                "watch": entry["watch"],
+                "watch": "暂缺",
                 "watch_condition": entry["watch_condition"],
                 "title_missing": entry["title_missing"],
                 "evidence_time": entry["evidence_time"],
@@ -660,37 +707,27 @@ def build_global_projection(
     lead_key = None
     if candidates:
         lead_card, lead = candidates[0]
-        lead_key = _dedupe_key(
-            "" if lead.get("title_missing") else str(lead.get("title") or ""),
-            str(lead.get("event_id") or ""),
-        )
+        lead_key = _same_matter_key(lead)
         lead = dict(lead)
         lead["repair"] = (lead_card.get("repair") or None)
         dynamic = {
+            "event_id": lead["event_id"],
             "title": lead["title"],
             "direction_label": lead["direction_label"],
             "impact": "、".join(lead["impact_labels"]),
             "fact_summary": f"{lead['title']}（{lead['direction_label']}）",
-            "why_matters": (
-                f"在今日高影响晋升候选中，该事件按影响范围、预期外程度、持续性与证据质量"
-                f"四维排序居首：其影响对象为{'、'.join(lead['impact_labels'])}，"
-                f"是否构成主导取决于{lead['watch_condition']}。"
-                if lead_source in ("repair_promoted_dynamic", "high_impact_pool")
-                else f"今日没有高影响晋升候选，该事件按同一四维规则在入卡事件中居前，"
-                f"影响对象为{'、'.join(lead['impact_labels'])}。"
-            ),
-            "explanation_sentence": (
-                f"这条事件在今日高影响候选中按四维排序居前，方向判断为{lead['direction_label']}，"
-                f"主要影响{'、'.join(lead['impact_labels'])}；其主导性取决于后续事实是否延续。"
-            ),
+            "why_matters": "暂缺",
+            "explanation_sentence": "暂缺",
             "reliability": lead["reliability"],
-            "watch": lead["watch"],
+            "watch": "暂缺",
             "title_missing": lead["title_missing"],
             "evidence_time": lead["evidence_time"],
             "direction": lead["direction"],
             "impact_scope": lead["impact_scope"],
             "promotion_source": lead_source,
             "repair": lead.get("repair"),
+            "merged_event_count": lead.get("merged_event_count", 1),
+            "merged_event_ids": lead.get("merged_event_ids", [lead.get("event_id")]),
         }
 
     # When topic configuration is absent the explicit behavior is no routing:
@@ -699,13 +736,15 @@ def build_global_projection(
         key: [] for key, _title, _reason in PERSPECTIVES
     }
     for card, entry in pool_entries:
-        entry_key = _dedupe_key(
-            "" if entry.get("title_missing") else str(entry.get("title") or ""),
-            str(entry.get("event_id") or ""),
-        )
+        entry_key = _same_matter_key(entry)
         if lead_key is not None and entry_key == lead_key:
             continue
-        key = _route(entry["title"], families) if not entry["title_missing"] else None
+        key = None
+        if not entry["title_missing"]:
+            for routing_title in entry.get("routing_titles") or [entry["title"]]:
+                key = _route(routing_title, families)
+                if key is not None:
+                    break
         if key is not None:
             routed[key].append((card, entry))
 
@@ -729,7 +768,7 @@ def build_global_projection(
                     "impact": "、".join(entry["impact_labels"]),
                     "risk_family": risk_family,
                     "reliability": entry["reliability"],
-                    "watch": entry["watch"],
+                    "watch": "暂缺",
                     "title_missing": entry["title_missing"],
                 }
             )

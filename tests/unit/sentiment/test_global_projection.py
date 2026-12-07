@@ -147,7 +147,7 @@ def test_overall_assessment_marks_input_gaps_without_direction_invention():
     assert "不把缺失输入补成方向判断" in assessment["text"]
 
 
-def test_fixed_events_carry_one_explanation_sentence():
+def test_fixed_events_default_to_explicit_missing_explanation_not_template():
     cards_input = [
         _card("fed-event", "TAILWIND", "000300.SH", score="0.9"),
         _card("quantum-event", "HEADWIND", "515880"),
@@ -161,8 +161,9 @@ def test_fixed_events_carry_one_explanation_sentence():
     )
     industry = next(card for card in result["fixed_global_cards"] if card["perspective"] == "industry_supply_chain")
     sentence = industry["events"][0]["explanation_sentence"]
-    assert sentence.startswith("这条事件属于")
-    assert sentence.endswith("证实该事实。")
+    assert sentence == "暂缺"
+    assert industry["events"][0]["why_matters"] == "暂缺"
+    assert industry["events"][0]["watch"] == "暂缺"
 
 
 def test_same_matter_flash_updates_merge_to_one_position():
@@ -194,6 +195,29 @@ def test_same_matter_flash_updates_merge_to_one_position():
     ][0]
     assert merged["merged_event_count"] == 2
     assert merged["merged_event_ids"] == ["same-event-a", "same-event-b"]
+
+
+def test_same_matter_merges_numeric_wording_variants():
+    first = _card("jobs-event-a", "TAILWIND", "000300.SH")
+    second = _card("jobs-event-b", "TAILWIND", "000300.SH")
+    titles = dict(TITLES)
+    titles["jobs-event-a"] = "美国11月就业意外负增长 扰动下周美联储议息"
+    titles["jobs-event-b"] = "11月非农就业数据意外萎缩，美国国债价格飙升。"
+    blocker = _card("fed-event", "TAILWIND", "000300.SH", score="0.9")
+    result = build_global_projection(
+        [],
+        result_date="2026-12-04",
+        titles=titles,
+        promotion_pool=[blocker, first, second],
+        topic_config=TOPIC_CONFIG,
+    )
+    titles_out = [
+        event["title"]
+        for card in result["fixed_global_cards"]
+        for event in card["events"]
+    ] + ([result["dynamic_lead_card"]["title"]] if result["dynamic_lead_card"] else [])
+    jobs = [title for title in titles_out if "就业" in title]
+    assert len(jobs) == 1
 
 
 def test_same_matter_merge_is_deterministic_across_input_order():

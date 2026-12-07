@@ -223,6 +223,67 @@ def test_dynamic_lead_comes_from_high_ordinal_promotion_pool(tmp_path):
     assert lead["promotion_source"] in ("high_impact_pool", "repair_promoted_dynamic")
 
 
+def test_default_explanation_layer_is_missing_not_template(tmp_path):
+    sealed = _fixture(tmp_path)
+    package = operator_mail.build(sealed, tmp_path / "mail")
+    layer = package["global_projection"]["explanation_layer"]
+    assert layer["mode"] == "model_generated"
+    assert layer["missing_count"] == layer["row_count"]
+    draft = (tmp_path / "mail/EMAIL-DRAFT.md").read_text()
+    assert "这条事件属于" not in draft
+    assert "暂缺" in draft
+
+
+def test_live_explanation_generator_uses_cache_and_writes_artifact(tmp_path, monkeypatch):
+    sealed = _fixture(tmp_path)
+    monkeypatch.setenv("QUANTHUS_DECISION_KEY_MAGPIE", "offline-test-key")
+    calls = []
+
+    def fake_completion(messages, **kwargs):
+        calls.append(messages)
+        user = json.loads(messages[1]["content"])
+        items = []
+        for row in user["items"]:
+            fact = row["事实标题"]
+            short = fact[:12]
+            items.append(
+                {
+                    "id": row["id"],
+                    "explanation_sentence": short + "这一事实说明事件本身已经出现可验证进展。",
+                    "why_matters": short + "影响" + row["影响对象"] + "的预期，重要性来自事实本身的传导。",
+                    "watch": "接下来看" + short + "是否有后续公告、数据或官方确认。",
+                }
+            )
+        return json.dumps({"items": items}, ensure_ascii=False)
+
+    monkeypatch.setattr(operator_mail, "chat_json_completion", fake_completion)
+    cache_path = tmp_path / "explanations.json"
+    package = operator_mail.build(
+        sealed,
+        tmp_path / "mail",
+        explanation_cache=cache_path,
+        explanation_live=True,
+    )
+    assert calls
+    assert cache_path.is_file()
+    layer = package["global_projection"]["explanation_layer"]
+    assert layer["live_requested"] is True
+    assert layer["missing_count"] == 0
+    draft = (tmp_path / "mail/EMAIL-DRAFT.md").read_text()
+    assert "暂缺" not in draft
+    first_text = draft
+    calls.clear()
+    package2 = operator_mail.build(
+        sealed,
+        tmp_path / "mail2",
+        explanation_cache=cache_path,
+        explanation_live=True,
+    )
+    assert calls == []
+    assert package2["global_projection"]["explanation_layer"]["cache_used"] is True
+    assert (tmp_path / "mail2/EMAIL-DRAFT.md").read_text() == first_text
+
+
 def test_route_promotion_repair_is_bound_to_sealed_forecasts(tmp_path):
     sealed = _fixture(tmp_path)
     package = operator_mail.build(sealed, tmp_path / "mail")

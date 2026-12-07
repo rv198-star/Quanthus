@@ -40,6 +40,7 @@ def replay_day(
     day: str,
     isolated_root: Path,
     watchlist: Path | None,
+    explanation_live: bool = False,
 ) -> dict[str, object]:
     """Copy one result day into isolation, reseal if needed, build the draft."""
     from quanthus.sentiment.daily_eval import Day, seal, verify_versions
@@ -95,6 +96,8 @@ def replay_day(
         out_root / day,
         control=control_path,
         watchlist=watchlist,
+        explanation_cache=out_root / day / "EXPLANATIONS.json",
+        explanation_live=explanation_live,
     )
     draft = out_root / day / "EMAIL-DRAFT.md"
     bundle = out_root / day / "EMAIL-PACKAGE.json"
@@ -120,6 +123,7 @@ def main() -> None:
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--days", nargs="+", required=True)
     parser.add_argument("--watchlist", type=Path, default=None)
+    parser.add_argument("--explanation-live", action="store_true")
     args = parser.parse_args()
     started = datetime.now().astimezone().isoformat(timespec="seconds")
     args.work.mkdir(parents=True, exist_ok=True)
@@ -135,6 +139,7 @@ def main() -> None:
                     day,
                     args.work,
                     args.watchlist,
+                    explanation_live=args.explanation_live,
                 )
             )
         except Exception as error:  # noqa: BLE001 - record bounded failure evidence

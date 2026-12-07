@@ -187,15 +187,33 @@ def snapshot_fixture() -> dict:
         "breadth": {"advancing": 1534, "declining": 3554, "unchanged": 134},
         "turnover": {"amount_cny": "1573883654225.70", "volume_shares": 103469335896},
         "broad_indexes": [
-            {"id": "a", "name": "上证指数", "close": "1", "change_ratio": "0"},
-            {"id": "b", "name": "深证成指", "close": "1", "change_ratio": "0"},
-            {"id": "c", "name": "沪深300", "close": "1", "change_ratio": "0"},
-            {"id": "d", "name": "创业板指", "close": "1", "change_ratio": "0"},
+            {"id": "sse_composite", "name": "上证指数", "security_id": "sh.000001", "close": "3600.6209", "change_ratio": "-0.004993"},
+            {"id": "szse_component", "name": "深证成指", "security_id": "sz.399001", "close": "10599.238", "change_ratio": "-0.009515"},
+            {"id": "csi_300", "name": "沪深300", "security_id": "sh.000300", "close": "3994.1096", "change_ratio": "-0.002916"},
+            {"id": "chinext", "name": "创业板指", "security_id": "sz.399006", "close": "2301.0727", "change_ratio": "-0.022521"},
+            {"id": "star_50", "name": "科创50", "security_id": "sh.000688", "close": "1328.3672", "change_ratio": "-0.024037"},
         ],
     }
 
 
-def write_bound_case(root: Path, snapshot: dict | None, *, previous="2026-12-07", seal="2026-12-08T09:29:58+08:00"):
+def friday_snapshot() -> dict:
+    """Synthetic Friday package used only to prove session-calendar binding."""
+
+    snapshot = snapshot_fixture()
+    snapshot["market_date"] = "2026-12-04"
+    snapshot["knowledge_cutoff"] = "2026-12-04T14:24:03+00:00"
+    return snapshot
+
+
+def write_bound_case(
+    root: Path,
+    snapshot: dict | None,
+    *,
+    previous="2026-12-07",
+    result_date="2026-12-08",
+    seal="2026-12-08T09:29:58+08:00",
+    cutoff="2026-12-08T09:30:00+08:00",
+):
     sealed = root / "sealed"
     members = {}
     if snapshot is not None:
@@ -203,8 +221,14 @@ def write_bound_case(root: Path, snapshot: dict | None, *, previous="2026-12-07"
         sealed.mkdir(parents=True, exist_ok=True)
         (sealed / MEMBER_NAME).write_bytes(data)
         members[MEMBER_NAME] = hashlib.sha256(data).hexdigest()
-    receipt = {"result_date": "2026-12-08", "previous_session": previous, "sealed_at": seal, "members": members}
-    session = {"previous_session": previous, "result_date": "2026-12-08"}
+    receipt = {
+        "result_date": result_date,
+        "previous_session": previous,
+        "sealed_at": seal,
+        "cutoff": cutoff,
+        "members": members,
+    }
+    session = {"previous_session": previous, "result_date": result_date}
     return sealed, receipt, session
 
 
@@ -217,10 +241,76 @@ def test_bound_snapshot_ready_and_beijing_display(tmp_path):
 
 
 def test_weekend_uses_session_previous_not_result_minus_one(tmp_path):
-    sealed, receipt, session = write_bound_case(tmp_path, snapshot_fixture(), previous="2026-12-04")
+    # A Monday-morning seal must bind the Friday session: the Friday package is
+    # accepted even though result_date minus one day would be Sunday.
+    sealed, receipt, session = write_bound_case(
+        tmp_path,
+        friday_snapshot(),
+        previous="2026-12-04",
+        result_date="2026-12-07",
+        seal="2026-12-07T09:29:58+08:00",
+        cutoff="2026-12-07T09:30:00+08:00",
+    )
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
+    assert bound.status == "READY"
+    assert bound.market_date == "2026-12-04"
+
+
+def test_stale_package_with_ontime_arrival_hits_date_mismatch(tmp_path):
+    # A Friday package sealed into a Tuesday run was received before the
+    # effective cutoff, so the rejection must be the date mismatch alone.
+    sealed, receipt, session = write_bound_case(
+        tmp_path,
+        friday_snapshot(),
+        previous="2026-12-07",
+        result_date="2026-12-08",
+        seal="2026-12-08T09:29:58+08:00",
+        cutoff="2026-12-08T09:30:00+08:00",
+    )
     bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
     assert bound.status == "UNAVAILABLE"
-    assert "MARKET_DATE_MISMATCH" in bound.reason
+    assert bound.reason == "MARKET_FACTS_MARKET_DATE_MISMATCH"
+
+
+def test_late_seal_never_widens_knowledge(tmp_path):
+    # The package arrived after the planned 09:30 cutoff but before the actual
+    # late seal at 10:05; the effective cutoff stays at the planned time.
+    snap = snapshot_fixture()
+    snap["knowledge_cutoff"] = "2026-12-08T09:45:00+08:00"
+    sealed, receipt, session = write_bound_case(
+        tmp_path,
+        snap,
+        seal="2026-12-08T10:05:00+08:00",
+        cutoff="2026-12-08T09:30:00+08:00",
+    )
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
+    assert bound.status == "UNAVAILABLE"
+    assert bound.reason == "MARKET_FACTS_KNOWLEDGE_AFTER_SEAL"
+    assert bound.effective_cutoff == "2026-12-08T09:30:00+08:00"
+
+
+def test_missing_or_unbound_session_degrades_without_raise(tmp_path):
+    sealed, receipt, session = write_bound_case(tmp_path, snapshot_fixture())
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=None)
+    assert bound.status == "UNAVAILABLE"
+    assert bound.reason == "PREVIOUS_SESSION_MISSING"
+
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session={"result_date": "2026-12-08"})
+    assert bound.status == "UNAVAILABLE"
+    assert bound.reason == "PREVIOUS_SESSION_MISSING"
+
+    mismatch = dict(receipt, previous_session="2026-12-03")
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=mismatch, session=session)
+    assert bound.status == "UNAVAILABLE"
+    assert bound.reason == "PREVIOUS_SESSION_MISMATCH"
+
+
+def test_missing_planned_cutoff_degrades_without_raise(tmp_path):
+    sealed, receipt, session = write_bound_case(tmp_path, snapshot_fixture())
+    del receipt["cutoff"]
+    bound = load_bound_market_facts(sealed_dir=sealed, sealed_receipt=receipt, session=session)
+    assert bound.status == "UNAVAILABLE"
+    assert bound.reason == "PLANNED_CUTOFF_MISSING"
 
 
 def test_digest_mismatch_missing_and_bad_json_degrade_without_raise(tmp_path):

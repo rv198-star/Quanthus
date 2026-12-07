@@ -2,6 +2,14 @@
 
 状态：非共享部分固定候选。只涉及 P11 行情适配器、行情配置、聚焦测试和独立验证辅助；不写正式入口 `launch.py`、`daily_eval.py`、`resend_notifier.py`、`operator_mail.py`、`global_projection.py`。
 
+## 绑定语义修正（PM 回件后收拢）
+
+- `load_bound_market_facts` 对一切失败模式只降级行情、永不抛出：缺/错/未绑定 session、缺 sealed_at 或缺计划截止 cutoff、缺成员、缺文件、坏 JSON、摘要缺/不符、错日、覆盖不足、迟到、schema/来源错误，全部返回 UNAVAILABLE 与单一原因，新闻链路不受影响。
+- 有效知识截止取 min(计划截止 receipt.cutoff, 实际封存 receipt.sealed_at)：晚封存不能放宽 PIT。回执缺 cutoff 时 fail-closed（PLANNED_CUTOFF_MISSING），不以实际封存代替计划截止。
+- 成员文件一次读取相同字节，同时计算 SHA256 并解析 JSON，消除摘要与解析分读的不一致窗口。
+- 校验顺序：错日（MARKET_FACTS_MARKET_DATE_MISMATCH）先于迟到（MARKET_FACTS_KNOWLEDGE_AFTER_SEAL），因此截止前有效收到时间的错日包单独命中错日原因。
+- 样张与测试的合成证据边界：周五包为合成 fixture（沿用真实数值改日期），错日/晚封存/周末场景均明确标注；news_preserved 对比多卡新闻序列不变；真实 TDX 包在此固定实现再生仍待验。
+
 ## 非共享交付文件
 
 - `config/sentiment/market-temperature-minimum.v1.json`：TDX 单源合同，明确 formal session calendar 的 `previous_session` 与显式 `sealed_at` 是消费边界；禁止用 result_date 固定减日或晚封存放宽。

@@ -7,7 +7,7 @@
 - 2026-12-07 换席：现 PM `01a24e77-ac70-72d0-8a1c-d855b9811f3d`，从 `origin/codex/p11-mvp@3a350474` 接续；第 7 至 12 条已落档 `16abe19f`。原 PM 和 W2 已停用；原 worktree 保留至 MVP 结论。原 PM 未提交的 R3.3 解释层修法已被决议取代。
 - 生产：CN02 `/srv/quanthus/p11-daily` 的运行版本为 R2 `e63291ca3949c974584cecba50946b7891cc81c0`（tree `6a209e08be056e478b4e939af1585b44dbbfae52`）。12-07 09:29 未封存、无发信回执，记缺失日，不追补。事故与采集绑定见下文。
 - R3.2 固定版本 `codex/p11-mvp-w1@1d97a6ba` 未过审；独立审计见 `codex/p11-mvp-audit@f7f9e6fb:docs/work-items/p11-mvp-audit-w1-r32-1d97a6ba.md`。历史 R2 部署申请、此前各轮证据索引保留在 `3a350474:docs/work-items/p11-mvp.md`。
-- R3 派发意图：由一个新 Worker 关闭实际生产调用链与板块缺口；基底 R3.2，`codex/p11-mvp-w2-r3@4d697d3c` 取作路由/晋升材料，原 W2 首选执行已卡死，按第 3、12 条启用 SWE-2.1 · high。W1 待命，审计席只收一个固定版本，交付对象为现 PM。
+- R3 结构 Worker `01a24e7c-64ef-7860-b74a-994b1f6497a2`（SWE-2.1 · high）已接单，Git 起点 `2d347b33`；预计交付分支 `codex/p11-mvp-r3-structure`，以 R3.2 为实现基底，`codex/p11-mvp-w2-r3@4d697d3c` 为路由/晋升材料。原 W2 首选执行已卡死，按第 3、12 条启用备选。W1 待命；PM 从 Worker 最终回复和固定 GitHub 版本收取交付，提交 GLM-5.4 · max 审计席，审计仅收一个固定版本。
 - 下一步：先做 R3 结构收尾的固定交付；12-08 09:25 冻结前检查新闻供给，09:29 R2 封存，09:35 核对封存、发布和发信。以 12-08 生产封存输入做隔离影子对照，拿 Owner 一行反馈再排 R3 之后的解释层。审计和 Owner 批准齐备后才切生产，目标 12-09 09:29 前。
 
 ## 目标与验收口径
@@ -35,7 +35,7 @@ R3 上线后首份完整日报开始计五个连续交易日。至少三天可�
 
 - 同一个固定版本覆盖封存→路由/晋升→正式渲染入口，固定视角各用自己的晋升候选；删 `global_projection.py` 等生产回落中的案例词。硬风险只收退市、停牌、重整、重大监管、重大诉讼、违约等事项；普通利空不入硬风险。动态排序保持四维。通过同一封存输入验证样张和生产入口输出一致。
 - 删除数值锚点拼句；观察条件错配回落到已经审计通过的对象驱动通用句。其余通过的 R3.2 文案冻结；新解释层、总判断和硬风险置顶不进 R3 审计门。
-- 先写定现场失败条件。用 12-08 正式 `SEALED` 及其绑定成员做新交易日影子对照，盐值、配置、证据/PIT 边界和版本留痕；保留输入中有但未入卡的事件分桶。DAG/Flash 结论还需同输入的完整 Flash 对照与 Owner 独立事件清单；前次 21 批中 11 批失败须补齐后再裁定。12-08 未成包则如实记录，安排下一个未经调参的真实交易日。
+- 先写定现场失败条件。用 12-08 正式 `SEALED` 及其绑定成员做新交易日影子对照，保留输入摘要、配置、证据/PIT 边界和版本；保留输入中有但未入卡的事件分桶。DAG/Flash 结论还需同输入的完整 Flash 对照与 Owner 独立事件清单；前次 21 批中 11 批失败须补齐后再裁定。12-08 未成包则如实记录，安排下一个未经调参的真实交易日。
 - 先复用现有策略、入口和对照器，删除案例词和拼句分支；新承载仅在现有入口无法保持绑定时引入，需写清冲突风险、兼容退场与同输入字节级核对。单项一个工作日无板块推进则停并换路线；同一事项连续两轮审计失败后停、换或砍。
 - 节点隔离：CN02 `/srv/quanthus/work/p11-mvp-<任务>-<日期>/`，从 GitHub 固定版本检出；Mac 仅协调、读写文档、git 和 SSH。R3 部署申请按规范映射 `code/`、`config/node/cn02/`、`run/`、`logs/`、`receipts/`、`data/`，带确切 cron 差异、无发送再生校验和回退到 R2 的步骤。既有邮件凭证读取是共享遗留例外。
 - 生产 cron、版本、正式邮件格式/发信、系统服务和端口、付费或新外部服务、共享文件、合并 main 均须 Owner 批准。新源接入继续冻结，只有已归因的 `NOT_IN_INPUT` 才可按第 3 条评估。
@@ -44,8 +44,8 @@ R3 上线后首份完整日报开始计五个连续交易日。至少三天可�
 
 - 12-07 11:08 只读复核：`quanthus-p10-forward-news-trial-c2f96fc2` 为 active/running 的临时 systemd 单元，启动于 10:54:35。代码检出为 `/srv/agentdock/quanthus-ops/p10-news-code-c2f96fc2@c2f96fc20a8984c8b434c4ada379f1a30f6b314d`；状态与产出在 `/srv/agentdock/quanthus-ops/p10-forward-news-trial-20261124/` 的 `state.sqlite3`、`runs/` 等。11:07 已有新运行目录。
 - 持久化缺口 12-07 06:47:44–10:54:35；恢复首轮新增 199 条、SQLite quick_check 通过，均见决议第 12 条。缺口内新闻按实际首次可见时间记入；事故备份 `/srv/quanthus/work/p10-news-restart-20261207/`，连续正常 24 小时后再按决议删除。
-- 下游 R2 读取 `/srv/agentdock/quanthus-ops/p10-sentiment-supply-owner/daily-eval/news` 的逐小时 owner return；12-08 目录已有 12-07 09:00、10:00、11:00 包。供给盘点继续补齐具体打包调用点和非密配置来源。
-- 12-08 09:25 前检查进程、最后持久运行和封存应有小时窗，登记异常与影响；09:35 的现有工作日 heartbeat 已指向现 PM，在 09:29 后检查 `SEALED.json`、`PUBLICATION.json`、`BRIEF-CARDS.json`、邮件状态与 `TRANSPORT-RECEIPT.json`，记录版本、时间与摘要。MVP 结论后删除 heartbeat。
+- 供给读取：R2 滚动 cron 经 `config/sentiment/daily-eval/launch.py:load_p10_slot` 读取生产根 `P10-INTERFACE.json`；从锁定的 `daily-eval/code-6e089b79@6e089b79` 调 `quanthus.forward_news_window` 读取既存采集归档，按声明的起止时间从 `daily-eval/news/<日报日>/<批次>/P10-OWNER-RETURN.json` 取回执，校验日期、批次、路径和摘要后写进日报 control。12-08 目录已见 12-07 09:00、10:00、11:00 包。
+- 现有工作日 heartbeat 已复核指向现 PM：09:15 查进程、最后持久运行和截至当时应有小时窗，在 09:25 冻结前登记异常；09:35 检查 09:29 封存的 `SEALED.json`、`PUBLICATION.json`、`BRIEF-CARDS.json`、邮件状态与 `TRANSPORT-RECEIPT.json`，记录版本、时间与摘要。MVP 结论后删除 heartbeat。
 - R3 上线后再向 Owner 提交新闻规范迁移方案：新旧并行核对重叠窗口，切换读取方后停旧单元；把常驻、开机自启一并提交批准。CNBC 影子不续跑；P10 保留 Base 2.7 准入职责。
 
 ## 每日判定记录

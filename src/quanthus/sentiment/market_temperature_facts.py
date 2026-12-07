@@ -336,7 +336,13 @@ def _ratio(close: Decimal, previous_close: Decimal | None) -> str | None:
     return format((close / previous_close) - Decimal(1), "f")
 
 
-def compute_facts(source: SourceFacts, contract: Mapping[str, Any], *, generated_at: str) -> dict[str, Any]:
+def compute_facts(
+    source: SourceFacts,
+    contract: Mapping[str, Any],
+    *,
+    generated_at: str,
+    index_source: SourceFacts | None = None,
+) -> dict[str, Any]:
     stocks = [row for row in source.bars if row.market in {"sh", "sz"} and _is_stock(row, contract)]
     minimum_key = "daily_min_1d_rows" if source.source_kind == "daily-ready-1d" else "tdx_min_stock_rows"
     minimum = int(contract.get("completeness", {}).get(minimum_key, 1))
@@ -349,7 +355,8 @@ def compute_facts(source: SourceFacts, contract: Mapping[str, Any], *, generated
     amount = sum((row.amount for row in stocks), Decimal(0))
     volume = sum(row.volume for row in stocks)
 
-    by_identity = {(row.market, row.code): row for row in source.bars}
+    index_rows = (index_source or source).bars
+    by_identity = {(row.market, row.code): row for row in index_rows}
     indexes = []
     missing_indexes = []
     for spec in contract["broad_indexes"]:
@@ -382,8 +389,10 @@ def compute_facts(source: SourceFacts, contract: Mapping[str, Any], *, generated
         "knowledge_cutoff": source.received_at,
         "generated_at": generated_at,
         "source_used": source.source_kind,
+        "index_source_used": (index_source or source).source_kind,
         "source_priority": list(contract.get("source_priority", ())),
         "provenance": source.provenance,
+        "index_provenance": (index_source or source).provenance,
         "market_scope": contract.get("market_scope"),
         "stock_universe": {
             "rows": len(stocks),
@@ -447,11 +456,29 @@ def build_facts(
     source, failures = select_source(
         contract, market_date, daily_package=daily_package, tdx_receipt=tdx_receipt
     )
-    facts = compute_facts(
-        source,
-        contract,
-        generated_at=(generated_at or datetime.now(timezone.utc)).isoformat(),
-    )
+    index_source = None
+    try:
+        facts = compute_facts(
+            source,
+            contract,
+            generated_at=(generated_at or datetime.now(timezone.utc)).isoformat(),
+        )
+    except MarketFactsError as exc:
+        if not str(exc).startswith("BROAD_INDEX_COUNT_BELOW_CONTRACT"):
+            raise
+        # BaoStock Daily deliberately contains equities only. The bounded
+        # contract may still use Daily for breadth/amount while a verified
+        # same-date TDX package supplies the at-most-five broad indexes.
+        if source.source_kind != "daily-ready-1d" or tdx_receipt is None:
+            raise
+        index_source = load_tdx_daily_package(tdx_receipt, market_date)
+        facts = compute_facts(
+            source,
+            contract,
+            generated_at=(generated_at or datetime.now(timezone.utc)).isoformat(),
+            index_source=index_source,
+        )
+        facts["index_source_fallback"] = str(exc)
     if failures:
         facts["source_fallbacks"] = failures
     return facts

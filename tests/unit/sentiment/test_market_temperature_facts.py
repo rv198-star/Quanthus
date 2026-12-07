@@ -189,3 +189,19 @@ def test_no_verified_package_fails_closed(tmp_path):
             daily_package=None,
             tdx_receipt=None,
         )
+
+
+def test_daily_breadth_can_use_same_date_tdx_indexes(tmp_path):
+    contract = contract_file(tmp_path)
+    daily = daily_fixture(tmp_path / "daily", market_date="2026-12-07")
+    tdx = tdx_fixture(tmp_path / "tdx", market_date="2026-12-07")
+    out = facts.build_facts(
+        contract_path=contract,
+        market_date="2026-12-07",
+        daily_package=daily,
+        tdx_receipt=tdx,
+    )
+    assert out["source_used"] == "daily-ready-1d"
+    assert out["index_source_used"] == "tdx-daily-package"
+    assert out["index_source_fallback"].startswith("BROAD_INDEX_COUNT_BELOW_CONTRACT")
+    assert len(out["broad_indexes"]) == 2

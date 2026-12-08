@@ -209,10 +209,21 @@ def verify_batch(path: Path, requested: list[dict], root: Path, *, allow_failed:
     return counts
 
 
+def docker_command(*arguments: str) -> list[str]:
+    """Resolve the container CLI invocation for this deployment shape.
+
+    The host runner uses sudo because agentdock is not in the docker group.
+    The compose orchestrator runs with the docker socket mounted and group
+    access instead, so it sets ASTOCK_DOCKER=docker.
+    """
+
+    return os.environ.get("ASTOCK_DOCKER", "sudo -n docker").split() + list(arguments)
+
+
 def stop_batch(name: str) -> None:
     try:
         stop = subprocess.run(
-            ["sudo", "-n", "docker", "rm", "-f", name],
+            docker_command("rm", "-f", name),
             capture_output=True, check=False, timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -246,7 +257,7 @@ def download_tdx_presence(
     name = f"{directory.name}-tdx"
     try:
         run = subprocess.run([
-            "sudo", "-n", "docker", "run", "--rm", "--name", name,
+            *docker_command("run", "--rm", "--name", name),
             "--pull=never", "--network=host", "--user", f"{os.geteuid()}:{os.getegid()}",
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--pids-limit=64", "--memory=512m", "--cpus=1.0",
@@ -301,7 +312,7 @@ def collect(
         try:
             with pending.open("xb") as out, (batch / "stderr.log").open("xb") as err:
                 run = subprocess.run([
-                    "sudo", "-n", "docker", "run", "--rm", "--name", name,
+                    *docker_command("run", "--rm", "--name", name),
                     "--pull=never", "--network=host",
                     "--user", f"{os.geteuid()}:{os.getegid()}", "--read-only", "--cap-drop=ALL",
                     "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=512m",
@@ -398,7 +409,7 @@ def collect_pending(
             try:
                 with pending_output.open("xb") as out, (attempt / "stderr.log").open("xb") as err:
                     run = subprocess.run([
-                        "sudo", "-n", "docker", "run", "--rm", "--name", name,
+                        *docker_command("run", "--rm", "--name", name),
                         "--pull=never", "--network=host",
                         "--user", f"{os.geteuid()}:{os.getegid()}", "--read-only",
                         "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=64",

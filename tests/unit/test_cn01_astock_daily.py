@@ -716,9 +716,10 @@ def test_evidenceless_empty_rows_are_blocked_by_collect_pending_itself(
     counts = daily.collect_pending(tmp_path, "image", "2026-12-04", ("sz.000001",), None,
                                    cutoff=job_clock[0] + timedelta(hours=1), round_number=1)
     assert counts["EMPTY"] == 2 and counts["_BLOCKED_EMPTY"] == 2
+    # The blocked count never expires: unexplained EMPTY rows are never final.
     late = daily.collect_pending(tmp_path, "image", "2026-12-04", ("sz.000001",), None,
                                  cutoff=job_clock[0] + timedelta(hours=1), round_number=11)
-    assert late["EMPTY"] == 2 and late["_BLOCKED_EMPTY"] == 0
+    assert late["EMPTY"] == 2 and late["_BLOCKED_EMPTY"] == 2
 
 
 def test_batch_width_extends_beyond_three_digits_for_small_batch_sizes():

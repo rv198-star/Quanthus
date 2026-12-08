@@ -444,18 +444,19 @@ def collect_pending(
                 continue
             # An EMPTY row is final only when TDX explains it: the security
             # was absent from the market that day or suspended with zero
-            # turnover. EMPTY rows TDX prices (or cannot classify) mean the
-            # vendor has not posted yet, so they block completion and retry.
-            # Without verified evidence every EMPTY row is unexplainable, so
-            # an early-starting node can never publish an empty release in its
-            # first rounds; once the ordinary budget is exhausted the pre-TDX
-            # semantics resume as a bounded escape hatch, so a TDX outage can
-            # never deadlock the main pipeline.
+            # turnover. Suspended securities still produce a 1d tradestatus=0
+            # row, so a legitimate EMPTY only exists for securities missing
+            # from the market entirely. Every unexplained EMPTY - priced,
+            # unclassified, or collected without any evidence - means the
+            # vendor has not posted yet; it blocks completion permanently
+            # rather than letting a partial release masquerade as complete.
+            # A TDX outage therefore degrades to retries and a loud cutoff
+            # failure instead of silently publishing empty data.
             explained = (
                 evidence is not None
                 and evidence.entries.get(row["request"]["code"]) in ("ABSENT", "PRESENT_ZERO")
             )
-            if not explained and round_number < _MAX_ROUNDS:
+            if not explained:
                 all_counts["_BLOCKED_EMPTY"] += 1
         pending_count += sum(
             1 for request in full_batch

@@ -504,6 +504,30 @@ def test_manual_exhaustion_reports_without_mail_or_event(tmp_path, monkeypatch, 
     assert not (daily.RECEIPTS / "events").exists()
 
 
+def test_checkpoint_reset_skips_existing_attempt_rounds(tmp_path, monkeypatch, job_clock):
+    work = daily.WORK / "astock-daily-20261204-manual"
+    (work / "attempts" / "round-01" / "batch-000").mkdir(parents=True)
+    (work / "attempts" / "round-01" / "batch-000" / "stdout.json").write_text("interrupted")
+    calls = []
+
+    def collect_pending(work_arg, image, market_date, codes, evidence, *, cutoff, round_number):
+        calls.append(round_number)
+        return Counter(SUCCESS=2)
+
+    monkeypatch.setattr(daily, "collect_pending", collect_pending)
+    from quanthus.tdx_presence import TdxEvidence
+    evidence = TdxEvidence("2026-12-04", "a" * 64, 1, {"sz.000001": "PRESENT_PRICED"})
+    monkeypatch.setattr(daily, "load_tdx_presence", lambda *a: evidence)
+    monkeypatch.setattr(daily, "publish", lambda work_arg, output, summary, **options: work_arg)
+    release = daily.manual_collection(
+        argparse.Namespace(image="sha256:" + "a" * 64, source_revision="b" * 40,
+                           roster_sha256="c" * 64, roster=tmp_path / "roster.json"),
+        "2026-12-04",
+    )
+    assert release is not None
+    assert calls == [2]
+
+
 def test_manual_resume_reuses_checkpoint_and_verified_release(tmp_path, monkeypatch, job_clock):
     identity = {
         "market_date": "2026-12-04", "image": "sha256:" + "a" * 64,

@@ -599,6 +599,17 @@ def collection_loop(
     if state["in_progress"]:
         state.update(in_progress=False, retry_at=(now() + _RETRY_WAIT).isoformat())
         atomic_json(checkpoint, state)
+    highest_attempt = 0
+    attempts_dir = work / "attempts"
+    if attempts_dir.is_dir():
+        for entry in attempts_dir.iterdir():
+            match = re.fullmatch(r"round-([0-9]+)", entry.name)
+            if match and entry.is_dir():
+                highest_attempt = max(highest_attempt, int(match.group(1)))
+    if state["rounds"] < highest_attempt:
+        # A supported checkpoint reset must never reuse an attempt namespace
+        # that still holds an interrupted round's partial output.
+        state["rounds"] = highest_attempt
     try:
         codes = read_codes(args.roster, args.roster_sha256) if _in_window(cutoff) else ()
     except (OSError, ValueError, KeyError, TypeError) as exc:

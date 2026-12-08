@@ -409,6 +409,10 @@ def collect_pending(
     width = batch_width(len(requests), size)
     outer_timeout, inner_timeout = batch_timeouts()
     pace = batch_pace()
+    # Pacing constrains only real container dispatches: a slot starts when the
+    # previous dispatch slot started plus pace, so a fast batch absorbs into
+    # its slot and a slow batch overflows naturally. Slots without a request
+    # never advance the clock and cost nothing.
     slot_start = now()
     for offset in range(0, len(requests), size):
         full_batch = requests[offset:offset + size]
@@ -428,6 +432,19 @@ def collect_pending(
         if pending:
             if cutoff is not None and (cutoff - now()).total_seconds() < 1:
                 break
+            if pace > 0:
+                # Sleep in bounded chunks so a long pace still responds to the
+                # cutoff within a minute instead of overrunning the window.
+                while _in_window(cutoff):
+                    remaining_window = (
+                        float("inf") if cutoff is None else (cutoff - now()).total_seconds()
+                    )
+                    delay = min((slot_start - now()).total_seconds(), 60.0, remaining_window)
+                    if delay <= 0:
+                        break
+                    sleep(delay)
+                if not _in_window(cutoff):
+                    break
             attempt = attempts_root / f"batch-{batch_number:0{width}d}"
             (attempt / "evidence").mkdir(parents=True, exist_ok=True)
             write_json(attempt / "requests.json", pending)
@@ -459,14 +476,10 @@ def collect_pending(
                 print(f"BATCH_TIMEOUT: {attempt.name}", file=sys.stderr)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 print(f"BATCH_NOT_ACCEPTED: {attempt.name}: {exc}", file=sys.stderr)
+            slot_start += timedelta(seconds=pace)
         if rows:
             _write_canonical_batch(root, batch_number, full_batch, rows, width)
         all_counts.update(row["status"] for row in rows.values())
-        if pace > 0:
-            slot_start += timedelta(seconds=pace)
-            delay = (slot_start - now()).total_seconds()
-            if delay > 0 and _in_window(cutoff):
-                sleep(delay)
         for row in rows.values():
             if row["status"] != "EMPTY":
                 continue

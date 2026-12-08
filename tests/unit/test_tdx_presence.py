@@ -56,7 +56,11 @@ class TdxPresenceTests(unittest.TestCase):
              "sh.600002": "ABSENT"},
         )
         self.assertTrue(tdx_presence.should_retry("sh.600000", "1d", "EMPTY", evidence))
-        self.assertFalse(tdx_presence.should_retry("sh.600001", "1d", "FAILED", evidence))
+        # A suspended row that never answered (FAILED, including receiptless
+        # batch-level failures) is unanswered evidence and keeps retrying
+        # inside the ordinary budget; only its answered EMPTY is terminal.
+        self.assertTrue(tdx_presence.should_retry("sh.600001", "1d", "FAILED", evidence))
+        self.assertFalse(tdx_presence.should_retry("sh.600001", "1d", "EMPTY", evidence))
         self.assertFalse(tdx_presence.should_retry("sh.600002", "1d", "EMPTY", evidence))
         self.assertTrue(tdx_presence.should_retry("sh.600002", "1d", "FAILED", evidence))
         self.assertTrue(tdx_presence.should_retry("sh.600000", "5m", "FAILED", evidence))

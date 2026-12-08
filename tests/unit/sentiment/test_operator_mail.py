@@ -206,6 +206,18 @@ def test_chinese_draft_is_complete_five_plus_one_layout(tmp_path):
         "来源等级未知",
         "清单外行业",
         "主导事件是",
+        "高材料性",
+        "四维排序",
+        "晋升候选",
+        "三个版本",
+        "入卡事件",
+        "operator-only",
+        "候选记录",
+        "未映射",
+        "既有行业清单",
+        "归因复核",
+        "UNAVAILABLE",
+        "PARTIAL",
     ):
         assert forbidden not in draft
     assert "偏利好" in draft
@@ -321,7 +333,7 @@ def test_missing_control_keeps_placeholder_and_title_gap(tmp_path):
     assert projection["title_missing_count"] == 1
     draft = (tmp_path / "mail/EMAIL-DRAFT.md").read_text()
     assert "标题缺失" in draft
-    assert "UNAVAILABLE" in draft
+    assert "不可用" in draft
 
 
 def test_rejects_unbound_brief(tmp_path):

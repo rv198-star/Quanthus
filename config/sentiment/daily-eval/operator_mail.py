@@ -288,7 +288,7 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
         "",
     ]
     if not projection["hard_risk_alerts"]:
-        lines.extend(["今日入卡事件中没有触发硬风险列示的事件。", ""])
+        lines.extend(["今日已确认事实中没有需要单独提示的系统性硬风险。", ""])
     else:
         for index, alert in enumerate(projection["hard_risk_alerts"], start=1):
             lines.append(
@@ -304,10 +304,7 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
     for card in projection["fixed_global_cards"]:
         status = card["status"]
         label = STATUS_LABELS.get(status, status)
-        if status in DISPLAY_STATUSES:
-            lines.append(f"【{card['title']}】状态：{status}（{label}）")
-        else:
-            lines.append(f"【{card['title']}】状态：{label}")
+        lines.append(f"【{card['title']}】状态：{label}")
         lines.append(f"　{card['fact_summary']}")
         if card["missing_items"]:
             lines.append("　缺少输入：" + "、".join(card["missing_items"]))
@@ -317,7 +314,7 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
     lines.extend(["四、动态主导事件", ""])
     dynamic = projection["dynamic_lead_card"]
     if dynamic is None:
-        lines.extend(["今日没有合格的动态主导事件候选。", ""])
+        lines.extend(["今日没有可确认的动态主导事件。", ""])
     else:
         _render_event(lines, dynamic)
     lines.extend(["五、持仓与观察清单", ""])
@@ -334,7 +331,7 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
                     f"- 【{kind}】{entry['label']}：今日相关事件 " + "；".join(entry["matched_titles"])
                 )
             else:
-                lines.append(f"- 【{kind}】{entry['label']}：今日无相关入卡事件。")
+                lines.append(f"- 【{kind}】{entry['label']}：今日无相关事件。")
         lines.append("")
     lines.extend(["六、数据缺口与限制", ""])
     slot_status = package.get("slot_status") or {}
@@ -353,14 +350,14 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
         lines.append(f"　另有 {len(gaps) - 6} 段未列出，详见封存回执。")
     missing = projection.get("title_missing_count", 0)
     if missing:
-        lines.append(f"- {missing} 张入卡事件未能从输入解析出标题，相应位置标为标题缺失。")
-    lines.append("- 固定视角的事件归属使用确定性关键词近似，归属偏差按归因流程修正，不逐案改排版。")
+        lines.append(f"- {missing} 条事件未能从输入解析出标题，相应位置标为标题缺失。")
+    lines.append("- 事件所属行业按既定主题口径归类，个别事件可能归属不准。")
     lines.append("")
     lines.extend(
         [
             f"封存时间：{_clock(package['sealed_at'])}",
             f"发布时间：{_clock(package['published_at'])}",
-            "发送状态：operator-only 只读通告，不构成任何交易建议。",
+            "发送状态：内部只读通告，不构成任何交易建议。",
         ]
     )
     return "\n".join(lines) + "\n"
@@ -445,7 +442,7 @@ def build(
     status_label = PUBLICATION_LABELS.get(publication["status"], publication["status"])
     summary = (
         f"{receipt['result_date']} 舆情日报已封存（{status_label}），"
-        f"今日入卡事件 {len(cards)} 条；"
+        f"今日确认事件 {len(cards)} 条；"
         "四个固定视角中"
         + "、".join(
             f"{card['title']}{STATUS_LABELS.get(card['status'], card['status'])}"

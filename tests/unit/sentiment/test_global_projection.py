@@ -161,8 +161,10 @@ def test_fixed_events_carry_one_explanation_sentence():
     )
     industry = next(card for card in result["fixed_global_cards"] if card["perspective"] == "industry_supply_chain")
     sentence = industry["events"][0]["explanation_sentence"]
-    assert sentence.startswith("这条事件属于")
-    assert sentence.endswith("证实该事实。")
+    assert sentence.startswith("这条行业与产业链事实")
+    assert sentence.endswith("。")
+    for banned in ("高材料性", "候选", "四维排序", "晋升", "入卡"):
+        assert banned not in sentence
 
 
 def test_same_matter_flash_updates_merge_to_one_position():

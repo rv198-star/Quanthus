@@ -51,7 +51,7 @@ TARGET_LABELS = {
     "GOLD": "黄金",
     "NONFERROUS": "有色金属",
     "HIGH_DIVIDEND": "红利与高股息",
-    "OTHER_SECTOR": "其他行业（未映射到既有行业清单）",
+    "OTHER_SECTOR": "其他行业",
     "NONE": "无明确对象",
 }
 
@@ -111,7 +111,7 @@ def _impact_labels(card: dict[str, Any]) -> list[str]:
         if str(scope) in ("UNAVAILABLE", "None", ""):
             continue
         labels.append(TARGET_LABELS.get(str(scope), INSTRUMENT_LABELS.get(str(scope), str(scope))))
-    return labels or ["未映射对象"]
+    return labels or ["无明确对象"]
 
 
 def _flatten_families(config: dict[str, Any]) -> dict[str, list[tuple[str, str, str]]]:
@@ -155,11 +155,7 @@ def _evidence_reliability(card: dict[str, Any], grade: str) -> str:
     parts.append(GRADE_LABELS.get(grade, GRADE_LABELS["UNGRADED"]))
     direction = consensus_direction(card)
     if direction == "CONFLICT":
-        parts.append("三个版本判断不一致，证据分歧大")
-    elif direction in ("TAILWIND", "HEADWIND"):
-        parts.append("三个版本方向一致" if len(set(card.get("direction", {}).values())) == 1 else "版本判断基本一致")
-    else:
-        parts.append("方向未判定")
+        parts.append("不同判断存在分歧")
     times = sorted(t for t in card.get("evidence_time", []) if t not in (None, "UNAVAILABLE"))
     if times:
         parts.append(f"证据时点 {times[0][:16].replace('T', ' ')}")
@@ -241,11 +237,8 @@ def _event_explanation(perspective_key: str, entry: dict[str, Any]) -> str:
     scope = "、".join(entry["impact_labels"])
     direction = entry["direction_label"]
     if entry["title_missing"]:
-        return f"这条事件标题缺失，只能按{perspective}的候选记录保守处理，证据完整性不足。"
-    return (
-        f"这条事件属于{perspective}的高材料性候选，方向判断为{direction}，"
-        f"主要影响{scope}；其重要性取决于后续披露是否证实该事实。"
-    )
+        return f"这条{perspective}事实缺少标题，只能按已有记录保守处理，证据完整性不足。"
+    return f"这条{perspective}事实的方向判断为{direction}，主要影响{scope}。"
 
 
 def _anchor_and_condition(title: str) -> tuple[str, str]:
@@ -393,7 +386,7 @@ def _overall_assessment(
     if partial:
         gaps.append(f"{partial} 个固定视角只有部分输入")
     if title_missing_count:
-        gaps.append(f"{title_missing_count} 张入卡事件标题缺失")
+        gaps.append(f"{title_missing_count} 条事件标题缺失")
 
     direction_counts = {"TAILWIND": 0, "HEADWIND": 0, "CONFLICT": 0}
     fact_titles: list[str] = []
@@ -455,30 +448,30 @@ def _overall_assessment(
         )
         basis = "、".join(fact_titles)
         fact_text = (
-            f"固定视角主要事实：{named_facts}。按{basis}卡已入卡事实计，"
+            f"固定视角主要事实：{named_facts}。按{basis}卡已确认的事实计，"
             f"偏利好 {tailwind} 条、偏利空 {headwind} 条、多空冲突 {conflict} 条"
         )
     else:
-        fact_text = "固定视角卡没有足够已入卡方向事实，无法点名主要事实"
+        fact_text = "固定视角卡没有足够已确认的方向事实，无法点名主要事实"
 
     if hard_risk:
         top_risk = hard_risk[0]
         risk_text = (
             f"最该盯的风险是{top_risk.get('risk_family', '系统性硬风险')}："
-            f"{_short_fact(str(top_risk.get('title') or '标题缺失'))}，影响{top_risk.get('impact', '未映射对象')}"
+            f"{_short_fact(str(top_risk.get('title') or '标题缺失'))}，影响{top_risk.get('impact', '无明确对象')}"
         )
     elif headwind_fact is not None:
         risk_card, risk_event = headwind_fact
         risk_text = (
             f"最该盯的风险是{risk_card.get('title', '固定视角')}中的偏利空事实"
-            f"{_short_fact(str(risk_event.get('title') or '标题缺失'))}，影响{risk_event.get('impact', '未映射对象')}，"
+            f"{_short_fact(str(risk_event.get('title') or '标题缺失'))}，影响{risk_event.get('impact', '无明确对象')}，"
             f"后续看{risk_event.get('watch_condition', '后续事实是否延续')}"
         )
     elif conflict_fact is not None:
         risk_card, risk_event = conflict_fact
         risk_text = (
             f"最该盯的风险是{risk_card.get('title', '固定视角')}中的多空分歧事实"
-            f"{_short_fact(str(risk_event.get('title') or '标题缺失'))}，影响{risk_event.get('impact', '未映射对象')}，"
+            f"{_short_fact(str(risk_event.get('title') or '标题缺失'))}，影响{risk_event.get('impact', '无明确对象')}，"
             "后续看单一事实能否落地"
         )
     elif gaps:
@@ -501,10 +494,10 @@ def _overall_assessment(
 
     if dynamic is None:
         direction_label = "方向不明"
-        impact = "未映射对象"
+        impact = "无明确对象"
     else:
         direction_label = str(dynamic.get("direction_label") or "方向不明")
-        impact = str(dynamic.get("impact") or "未映射对象")
+        impact = str(dynamic.get("impact") or "无明确对象")
     return {
         "status": status,
         "text": text,
@@ -575,7 +568,7 @@ def _fixed_card(
             }
         )
     titles_joined = "；".join(e["title"] for e in events)
-    fact = f"本视角今日命中 {len(events)} 条入卡事件：{titles_joined[:180]}"
+    fact = f"本视角今日确认 {len(events)} 条相关事实：{titles_joined[:180]}"
     return {
         "card_id": f"{result_date}:{perspective_key}",
         "perspective": perspective_key,
@@ -617,7 +610,10 @@ def build_global_projection(
     def rank_key(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[int, int, int, int, str]:
         entry = pair[1]
         broad = {"BROAD_MARKET", "000300.SH"} & set(entry["impact_scope"])
-        scope_rank = 0 if broad else (2 if entry["impact_labels"] == ["未映射对象"] else 1)
+        has_valid_scope = any(
+            str(scope) not in ("UNAVAILABLE", "None", "") for scope in entry["impact_scope"]
+        )
+        scope_rank = 0 if broad else (2 if not has_valid_scope else 1)
         surprise_rank = -int(entry.get("ordinal_max") or 0)
         persistence_rank = -int(entry.get("document_count") or 1)
         quality_rank = {"official": 0, "attributed": 1}.get(entry.get("grade"), 2)
@@ -672,16 +668,14 @@ def build_global_projection(
             "impact": "、".join(lead["impact_labels"]),
             "fact_summary": f"{lead['title']}（{lead['direction_label']}）",
             "why_matters": (
-                f"在今日高影响晋升候选中，该事件按影响范围、预期外程度、持续性与证据质量"
-                f"四维排序居首：其影响对象为{'、'.join(lead['impact_labels'])}，"
-                f"是否构成主导取决于{lead['watch_condition']}。"
+                f"该事件在今日动态事实中影响范围和证据强度居前，影响对象为{'、'.join(lead['impact_labels'])}；"
+                f"后续重点看{lead['watch_condition']}。"
                 if lead_source in ("repair_promoted_dynamic", "high_impact_pool")
-                else f"今日没有高影响晋升候选，该事件按同一四维规则在入卡事件中居前，"
+                else f"今日没有更高影响的动态事实，该事件在已确认事实中居前，"
                 f"影响对象为{'、'.join(lead['impact_labels'])}。"
             ),
             "explanation_sentence": (
-                f"这条事件在今日高影响候选中按四维排序居前，方向判断为{lead['direction_label']}，"
-                f"主要影响{'、'.join(lead['impact_labels'])}；其主导性取决于后续事实是否延续。"
+                f"这条动态事实的方向判断为{lead['direction_label']}，主要影响{'、'.join(lead['impact_labels'])}。"
             ),
             "reliability": lead["reliability"],
             "watch": lead["watch"],

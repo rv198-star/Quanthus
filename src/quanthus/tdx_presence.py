@@ -78,9 +78,12 @@ def should_retry(
         return False
     if status is None:
         return True
-    if frequency == "1d" and classification == "PRESENT_ZERO":
-        return False
     if frequency == "1d" and status == "EMPTY" and classification != "PRESENT_PRICED":
+        # An answered EMPTY is terminal for suspended (PRESENT_ZERO), absent
+        # and unknown rows alike; a FAILED row instead means no per-request
+        # answer was ever received, so even PRESENT_ZERO rows keep retrying
+        # inside the ordinary budget - BaoStock can still return a zeroed
+        # success row or an EMPTY answer for a suspended symbol.
         return False
     return status in {"FAILED", "EMPTY"}
 

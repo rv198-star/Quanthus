@@ -766,4 +766,31 @@ def test_compose_and_dropins_use_node_parameterized_identities():
     tdx_dropin = (root / "ops/systemd/astock-tdx@.service.d-0913-compose.conf").read_text()
     assert "TimeoutStartSec=30min" in tdx_dropin
 
+def test_receipt_paths_and_event_run_id_follow_node_identity(monkeypatch, tmp_path):
+    monkeypatch.setenv("QUANTHUS_NODE", "oci-1c")
+    import importlib
+    import quanthus.cn01_astock_daily as daily_mod
+    importlib.reload(daily_mod)
+    try:
+        assert "oci-1c-daily-collection" in str(daily_mod.RECEIPTS)
+        assert daily_mod.node_id() == "oci-1c"
+    finally:
+        monkeypatch.delenv("QUANTHUS_NODE", raising=False)
+        importlib.reload(daily_mod)
+    assert "cn01-daily-collection" in str(daily.RECEIPTS)
+
+
+def test_manifest_binds_node_collection_parameters(tmp_path):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+    release = daily.publish(work, root, completed_summary("2026-12-04"))
+    inputs = json.loads((release / "package" / "manifest.json").read_bytes())["inputs"]
+    assert inputs["node"] == "cn01"
+    assert inputs["batch_size"] == 128
+    assert inputs["batch_timeout_seconds"] == 180
+
 

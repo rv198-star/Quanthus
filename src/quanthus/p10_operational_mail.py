@@ -29,7 +29,10 @@ EVENT_KEYS = {
     "execution_authorized",
 }
 STATUSES = {"complete", "partial", "closed", "busy", "failed"}
-CN01_DAILY_RECEIPTS = Path("/srv/quanthus/receipts/cn01-daily-collection")
+CN01_DAILY_RECEIPTS = (
+    Path("/srv/quanthus/receipts")
+    / f"{os.environ.get('QUANTHUS_NODE', 'cn01')}-daily-collection"
+)
 
 
 def atomic(path: Path, value: dict[str, Any]) -> None:
@@ -97,7 +100,7 @@ def render_event(value: dict[str, Any]) -> tuple[str, str]:
             "采集或构建任务未完成。本通知没有具体故障详情，需要查看对应运行日志。"
         ),
         ("failed", "ASTOCK_DAILY_CUTOFF"): (
-            "CN01 Astock Daily 到北京时间 21:00 仍未采集完成，已停止当日自动采集。"
+            "Astock Daily 到北京时间 21:00 仍未采集完成，已停止当日自动采集。"
         ),
     }
     fallback = {
@@ -306,7 +309,8 @@ def notify_cn01_daily_failure(event: Path) -> str:
         raise ValueError("CN01_DAILY_MAIL_EVENT_DESTINATION_INVALID")
     value = json.loads(event.read_bytes())
     validate(value)
-    run_id = f"daily-{value['market_date']}-cn01-astock"
+    node = os.environ.get("QUANTHUS_NODE", "cn01")
+    run_id = f"daily-{value['market_date']}-{node}-astock"
     if (
         value["role"] != "daily" or value["status"] != "failed"
         or value["reason"] != "ASTOCK_DAILY_CUTOFF"

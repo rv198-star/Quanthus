@@ -243,13 +243,15 @@ def _market_facts_payload(market_date="2026-11-27", cutoff="2026-11-27T14:24:03+
 
 
 def _bind_market(sealed, payload=None, *, previous="2026-11-27", cutoff="2026-12-01T09:30:00+08:00",
-                 seal="2026-12-01T09:29:58+08:00", digest_mode="valid", write_file=True):
+                 seal="2026-12-01T09:29:58+08:00", digest_mode="valid", write_file=True, declare_member=None):
     receipt = json.loads((sealed / "SEALED.json").read_bytes())
     receipt["previous_session"] = previous
     receipt["cutoff"] = cutoff
     receipt["sealed_at"] = seal
     session_bytes = _write(sealed / "SESSION.json", {"previous_session": previous, "result_date": receipt["result_date"]})
     receipt["members"]["SESSION.json"] = hashlib.sha256(session_bytes).hexdigest()
+    if declare_member and payload is None and write_file:
+        receipt["members"]["MARKET-FACTS.json"] = "b" * 64
     if payload is not None and write_file:
         member_bytes = _write(sealed / "MARKET-FACTS.json", payload)
         receipt["members"]["MARKET-FACTS.json"] = (
@@ -346,7 +348,7 @@ def test_formal_entry_digest_mismatch_missing_member_and_bad_json_degrade(tmp_pa
         root.mkdir()
         sealed = _fixture(root)
         payload = None if name == "member-missing" else _market_facts_payload()
-        _bind_market(sealed, payload, digest_mode=mutate.get("digest_mode", "valid"), write_file=mutate.get("write_file", True))
+        _bind_market(sealed, payload, digest_mode=mutate.get("digest_mode", "valid"), write_file=mutate.get("write_file", True), declare_member=(name == "member-missing"))
         package = _build(sealed, root)
         binding = package["market_facts_binding"]
         assert binding["status"] == "UNAVAILABLE"

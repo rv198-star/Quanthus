@@ -793,4 +793,19 @@ def test_manifest_binds_node_collection_parameters(tmp_path):
     assert inputs["batch_size"] == 128
     assert inputs["batch_timeout_seconds"] == 180
 
+def test_invalid_node_identity_fails_at_import(tmp_path):
+    import os
+    import sys
+
+    import subprocess as sp
+    result = sp.run(
+        [sys.executable, "-c",
+         "import os; os.environ['QUANTHUS_NODE'] = '../evil';"
+         "import quanthus.cn01_astock_daily"],
+        capture_output=True, text=True, env={**os.environ, "QUANTHUS_NODE": "../evil",
+                                              "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")},
+    )
+    assert result.returncode != 0
+    assert "QUANTHUS_NODE_INVALID" in result.stderr
+
 

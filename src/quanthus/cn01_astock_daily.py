@@ -516,7 +516,7 @@ def publish(work: Path, daily: Path, summary: dict, *, cutoff: datetime | None =
         "members": members,
     })
     digest = sha(manifest)
-    (work / "README.md").write_text("CN01 Astock Daily. See package/manifest.json.\n")
+    (work / "README.md").write_text(f"{node_id()} Astock Daily. See package/manifest.json.\n")
     (work / "chang.log").write_text(f"{summary['finished_at']} sealed {digest}\n")
     checksums = {
         "package/manifest.json": digest, "package/collection-summary.json": sha(summary_path),

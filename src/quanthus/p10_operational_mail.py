@@ -309,8 +309,7 @@ def notify_cn01_daily_failure(event: Path) -> str:
         raise ValueError("CN01_DAILY_MAIL_EVENT_DESTINATION_INVALID")
     value = json.loads(event.read_bytes())
     validate(value)
-    node = os.environ.get("QUANTHUS_NODE", "cn01")
-    run_id = f"daily-{value['market_date']}-{node}-astock"
+    run_id = f"daily-{value['market_date']}-{_NODE}-astock"
     if (
         value["role"] != "daily" or value["status"] != "failed"
         or value["reason"] != "ASTOCK_DAILY_CUTOFF"

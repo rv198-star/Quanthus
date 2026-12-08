@@ -452,7 +452,7 @@ def validate_facts_snapshot(
     if not isinstance(turnover, Mapping):
         raise MarketFactsError("MARKET_FACTS_TURNOVER_TYPE_INVALID")
     amount = _strict_decimal(turnover.get("amount_cny"), "turnover.amount_cny")
-    if amount < 0 or amount > _MAX_TURNOVER_CNY:
+    if amount < 0 or amount >= _MAX_TURNOVER_CNY:
         raise MarketFactsError("MARKET_FACTS_TURNOVER_INVALID")
 
     indexes = facts.get("broad_indexes")

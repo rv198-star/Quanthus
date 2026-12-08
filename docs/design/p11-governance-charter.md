@@ -503,3 +503,15 @@ Owner 12-08 晚决定复工，并允许适量使用 GPT-6.2 Sol。依据：origi
 6. 模型：PM 用 GPT-6.2 Sol · high；Worker 用 SWE-2.1 · high，需要时一条实现线可用 GPT-6.2 Sol · high；审计席用 GPT-6.2 Sol · xhigh，被审版本由 GPT-6.2 Sol 产出时换 GLM-5.4 · max 或 DeepSeek V4.1 Flash · xhigh。Sol 6.2 同时最多两席，不铺开到每条线。
 7. 恢复 09:15 供应核对和 09:35 验收简报，挂在 PM 会话。Worker 和审计席按需重开，各自独立会话和 worktree，从 codex/p11-mvp 切出。
 8. 先追加本条、提交推送，再重开会话和 heartbeat。状态文档把停工状态改为“已复工”，保留停工记录作历史。
+
+### 2026-12-09 第 32 条：R5 获批上线；市场温度卡由 PM 与 Owner 直接讨论
+
+Owner 12-09 00:10 在负责人会话中说：“市场温度卡的问题是在哪里？让PM和我讨论下，按说应该能从AStock的每日采集数据获取，都不用舆情模块自己采集啊。R5上吧”。依据：origin/codex/p11-mvp@72313175 的状态文档；CN02 生产 R4 ddd935f9；CN01 /srv/quanthus/data/daily/current/CURRENT.json（12-08 22:52 指向 releases/astock-daily-20261208-manual，12-07 另有 releases/astock-daily-20261207-d1d15279-…，均 SUCCESS 10,448/10,450）；CN01 astock-daily 定时单元 12-08 21:00 仍以失败结束，12-08 的发布是手动补跑；CN01 TDX 日包 12-07、12-08 都在。
+
+1. R5 获批。按第 31 条第 3 项，12-09 08:30 前在 CN02 /srv/quanthus/p11-daily 把 R4 ddd935f9 原地换成 R5 b12df522：只换代码、CODE-REVISION 和 PRE-RUN.json 的提交与 tree 绑定，cron 三行、rolling 输入、control 都不动；失败原地回 R4，不补发。今天 09:29 那封计入新窗口第一天。切换回执写进状态文档。D29 照第 31 条在 R5 之后单独报批。
+
+2. 市场温度卡：在 PM 会话里直接和 Owner 讨论，今天给出。先用三五句话把问题说清：数据本身有没有（CN01 Astock Daily 已经有每天的 CURRENT.json 和带成交额的全市场日K，TDX 日包也每天都在）；上两轮卡在哪里（审计不过的是坏数据防护和封存绑定，不是取不到数）；跨节点怎么拿（数据在 CN01，日报在 CN02）；Daily 定时任务的稳定性（12-04、12-07、12-08 的定时运行都失败，靠手动补跑）。再给 Owner 一到两个最小可行做法，各写明工作量、能上线的最早日期、需要 Owner 批准的事项。
+
+3. 讨论前不派新 Worker、不开新版本；Owner 定了方案之后，按定下的方案开一条新路线，不算第 7 条说的第三轮原路线。Owner 选择的读数来源为准，Daily 和 TDX 都可以。
+
+4. 舆情模块不自己采集行情，也不修 Astock 和 Daily 任务。Daily 定时任务反复失败的问题记下来，转给负责采集的那一线，不在本项目里修。

@@ -147,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         "reason": document["reason"],
         "received_at": document["received_at"],
         "raw_sha256": document["raw_sha256"],
+        "raw_bytes": document["raw_bytes"],
         "records_sha256": hashlib.sha256(document_text).hexdigest(),
         "record_count": document["record_count"],
         "priced_count": document["priced_count"],

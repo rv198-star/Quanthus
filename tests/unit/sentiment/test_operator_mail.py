@@ -233,11 +233,11 @@ def _market_facts_payload(market_date="2026-11-27", cutoff="2026-11-27T14:24:03+
         "breadth": {"advancing": 1534, "declining": 3554, "unchanged": 134},
         "turnover": {"amount_cny": "1573883654225.70", "volume_shares": 103469335896},
         "broad_indexes": [
-            {"id": "sse_composite", "name": "上证指数", "close": "3600.6209", "change_ratio": "-0.004993"},
-            {"id": "szse_component", "name": "深证成指", "close": "10599.238", "change_ratio": "-0.009515"},
-            {"id": "csi_300", "name": "沪深300", "close": "3994.1096", "change_ratio": "-0.002916"},
-            {"id": "chinext", "name": "创业板指", "close": "2301.0727", "change_ratio": "-0.022521"},
-            {"id": "star_50", "name": "科创50", "close": "1328.3672", "change_ratio": "-0.024037"},
+            {"id": "sse_composite", "name": "上证指数", "security_id": "sh.000001", "close": "3600.6209", "change_ratio": "-0.004993"},
+            {"id": "szse_component", "name": "深证成指", "security_id": "sz.399001", "close": "10599.238", "change_ratio": "-0.009515"},
+            {"id": "csi_300", "name": "沪深300", "security_id": "sh.000300", "close": "3994.1096", "change_ratio": "-0.002916"},
+            {"id": "chinext", "name": "创业板指", "security_id": "sz.399006", "close": "2301.0727", "change_ratio": "-0.022521"},
+            {"id": "star_50", "name": "科创50", "security_id": "sh.000688", "close": "1328.3672", "change_ratio": "-0.024037"},
         ],
     }
 
@@ -319,7 +319,8 @@ def test_formal_entry_wrong_day_package_degrades_temperature_news_preserved(tmp_
     projection = package["global_projection"]
     card = next(c for c in projection["fixed_global_cards"] if c["perspective"] == "market_temperature")
     assert card["status"] == "UNAVAILABLE"
-    assert "MARKET_FACTS_MARKET_DATE_MISMATCH" in card["fact_summary"]
+    assert "资料不足" in card["fact_summary"]
+    assert "MARKET_FACTS" not in card["fact_summary"]
     assert package["market_facts_binding"]["reason"] == "MARKET_FACTS_MARKET_DATE_MISMATCH"
     assert _news_face(package) == _news_face(baseline)
 
@@ -402,13 +403,66 @@ def test_formal_entry_type_corrupt_member_degrades_news_preserved(tmp_path):
 def test_formal_entry_unbound_session_degrades_temperature_news_preserved(tmp_path):
     sealed = _fixture(tmp_path)
     package = _build(sealed, tmp_path)
-    binding = package["market_facts_binding"]
-    assert binding["status"] == "UNAVAILABLE"
-    assert binding["reason"] == "PREVIOUS_SESSION_MISSING"
     card = next(c for c in package["global_projection"]["fixed_global_cards"] if c["perspective"] == "market_temperature")
     assert card["status"] == "UNAVAILABLE"
     assert package["cards"]
     assert package["global_projection"]["dynamic_lead_card"] is not None
+
+
+def test_formal_entry_no_member_is_byte_stable_without_binding(tmp_path):
+    """Without a MARKET-FACTS member the package stays exactly in the R5 shape:
+    no binding field, no market metadata, and the plain reader wording."""
+
+    sealed = _fixture(tmp_path)
+    package = _build(sealed, tmp_path)
+    assert "market_facts_binding" not in package
+    projection = package["global_projection"]
+    assert "market_background" not in projection["overall_assessment"]
+    card = next(c for c in projection["fixed_global_cards"] if c["perspective"] == "market_temperature")
+    assert "market_facts" not in card
+    assert card["fact_summary"].startswith("资料不足：当日没有合格的沪深主要宽基")
+    assert "行情快照降级原因" not in card["fact_summary"]
+    assert "MARKET_FACTS" not in card["fact_summary"]
+    draft = (tmp_path / "out" / "EMAIL-DRAFT.md").read_text()
+    assert "MARKET_FACTS" not in draft
+
+
+def test_formal_entry_member_without_bound_session_degrades_news_preserved(tmp_path):
+    """A present member never trusts an unbound or mismatched SESSION digest."""
+
+    base_root = tmp_path / "base-root"
+    base_root.mkdir()
+    baseline = _build(_fixture(base_root), base_root, name="baseline-out")
+    sealed = _fixture(tmp_path)
+    payload = _market_facts_payload()
+    member_bytes = _write(sealed / "MARKET-FACTS.json", payload)
+    session_bytes = _write(sealed / "SESSION.json", {"previous_session": "2026-11-27", "result_date": "2026-12-01"})
+    receipt = json.loads((sealed / "SEALED.json").read_bytes())
+    receipt["previous_session"] = "2026-11-27"
+    receipt["cutoff"] = "2026-12-01T09:30:00+08:00"
+    receipt["sealed_at"] = "2026-12-01T09:29:58+08:00"
+    receipt["members"]["MARKET-FACTS.json"] = hashlib.sha256(member_bytes).hexdigest()
+    receipt_bytes = _write(sealed / "SEALED.json", receipt)
+    publication = {
+        "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+        "published_at": "2026-12-01T09:29:59+08:00",
+        "status": "ON_TIME",
+    }
+    _write(sealed / "PUBLICATION.json", publication)
+    package = _build(sealed, tmp_path)
+    binding = package["market_facts_binding"]
+    assert binding["status"] == "UNAVAILABLE"
+    assert binding["reason"] == "PREVIOUS_SESSION_MISSING"
+    assert _news_face(package) == _news_face(baseline)
+
+    # A mismatched SESSION digest is just as untrusted.
+    receipt["members"]["SESSION.json"] = "f" * 64
+    assert hashlib.sha256(session_bytes).hexdigest() != "f" * 64
+    receipt_bytes = _write(sealed / "SEALED.json", receipt)
+    publication["receipt_sha256"] = hashlib.sha256(receipt_bytes).hexdigest()
+    _write(sealed / "PUBLICATION.json", publication)
+    package = _build(sealed, tmp_path, name="out2")
+    assert package["market_facts_binding"]["reason"] == "PREVIOUS_SESSION_MISSING"
 
 
 def test_route_promotion_repair_is_bound_to_sealed_forecasts(tmp_path):

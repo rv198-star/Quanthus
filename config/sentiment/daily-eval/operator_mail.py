@@ -429,24 +429,31 @@ def build(
         bound_session = members.get("SESSION.json")
         try:
             candidate = read(session_path)
-            if bound_session is None or bound_session == digest(session_path):
+            if (
+                isinstance(bound_session, str)
+                and len(bound_session) == 64
+                and bound_session == digest(session_path)
+            ):
                 session_payload = candidate
         except (OSError, ValueError):
             session_payload = None
-    market_bound = load_bound_market_facts(
-        sealed_dir=sealed,
-        sealed_receipt=receipt,
-        session=session_payload,
-    )
-    market_binding = {
-        "status": market_bound.status,
-        "reason": market_bound.reason,
-        "market_date": market_bound.market_date,
-        "effective_cutoff": market_bound.effective_cutoff,
-        "member_sha256": market_bound.member_sha256,
-        "actual_sha256": market_bound.actual_sha256,
-        "facts": market_bound.facts,
-    }
+    market_bound = None
+    market_binding = None
+    if members.get("MARKET-FACTS.json"):
+        market_bound = load_bound_market_facts(
+            sealed_dir=sealed,
+            sealed_receipt=receipt,
+            session=session_payload,
+        )
+        market_binding = {
+            "status": market_bound.status,
+            "reason": market_bound.reason,
+            "market_date": market_bound.market_date,
+            "effective_cutoff": market_bound.effective_cutoff,
+            "member_sha256": market_bound.member_sha256,
+            "actual_sha256": market_bound.actual_sha256,
+            "facts": market_bound.facts,
+        }
     global_projection = build_global_projection(
         cards,
         result_date=receipt["result_date"],
@@ -505,7 +512,9 @@ def build(
         "slot_status": receipt.get("slots", {}),
         "model_condition": receipt.get("model_condition"),
         "market_data_input": package_evidence,
-        "market_facts_binding": {
+    }
+    if market_bound is not None:
+        package["market_facts_binding"] = {
             "status": market_bound.status,
             "reason": market_bound.reason,
             "market_date": market_bound.market_date,
@@ -516,8 +525,7 @@ def build(
             "actual_sha256": market_bound.actual_sha256,
             "sealed_member": "MARKET-FACTS.json",
             "sealed_member_digest": members.get("MARKET-FACTS.json"),
-        },
-    }
+        }
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     json_path = output / "EMAIL-PACKAGE.json"
     md_path = output / "EMAIL-DRAFT.md"

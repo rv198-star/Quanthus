@@ -499,7 +499,7 @@ def _overall_assessment(
         input_text = f"输入状态为{status_label}：{gap_text}；该判断只覆盖已有事实，不把缺失输入补成方向判断。"
     else:
         input_text = f"{gap_text}；该判断覆盖四个固定视角已有事实。"
-    market_background = ""
+    market_background = None
     if market_binding is not None and market_binding.get("status") == "READY":
         facts = market_binding.get("facts") or {}
         breadth = facts.get("breadth") if isinstance(facts.get("breadth"), dict) else {}
@@ -509,7 +509,7 @@ def _overall_assessment(
             f"市场背景：{facts.get('market_date')} 沪深上涨 {breadth.get('advancing')} 家、"
             f"下跌 {breadth.get('declining')} 家，成交额约 {amount} 亿元。"
         )
-    text = f"{fact_text}，{environment_text}。{risk_text}。{input_text}" + market_background
+    text = f"{fact_text}，{environment_text}。{risk_text}。{input_text}" + (market_background or "")
 
     if dynamic is None:
         direction_label = "方向不明"
@@ -517,7 +517,7 @@ def _overall_assessment(
     else:
         direction_label = str(dynamic.get("direction_label") or "方向不明")
         impact = str(dynamic.get("impact") or "未映射对象")
-    return {
+    assessment = {
         "status": status,
         "text": text,
         "environment_judgment": environment,
@@ -532,8 +532,10 @@ def _overall_assessment(
         "fixed_unavailable_count": unavailable,
         "hard_risk_count": len(hard_risk),
         "input_gaps": gaps,
-        "market_background": market_background,
     }
+    if market_background is not None:
+        assessment["market_background"] = market_background
+    return assessment
 
 
 def _market_facts_text(facts: dict[str, Any]) -> str:
@@ -571,7 +573,6 @@ def _fixed_card(
     key, title, _reason = next(p for p in PERSPECTIVES if p[0] == perspective_key)
     market = None
     market_text = None
-    market_reason = None
     if perspective_key == "market_temperature" and market_binding is not None:
         market_facts = market_binding.get("facts") if market_binding.get("status") == "READY" else None
         market = {
@@ -584,8 +585,6 @@ def _fixed_card(
         }
         if market_facts is not None:
             market_text = _market_facts_text(market_facts)
-        else:
-            market_reason = market_binding.get("reason") or "MARKET_FACTS_UNBOUND"
     if not entries:
         missing = {
             "macro_policy": "合格宏观政策输入",
@@ -611,7 +610,6 @@ def _fixed_card(
             "fact_summary": (
                 "资料不足：当日没有合格的沪深主要宽基、成交额、涨跌广度或波动代理数据，"
                 "本视角不形成市场温度判断。"
-                + (f"（行情快照降级原因：{market_reason}）" if market_reason else "")
                 if perspective_key == "market_temperature"
                 else "今日输入中没有可归入本视角的合格事件，保留资料缺口。"
             ),
@@ -649,9 +647,6 @@ def _fixed_card(
     if perspective_key == "market_temperature" and market is not None:
         if market_text is not None:
             fact = market_text + fact
-        elif market_reason:
-            status = "PARTIAL"
-            fact = f"行情快照资料不足（{market_reason}）；" + fact
     return {
         "card_id": f"{result_date}:{perspective_key}",
         "perspective": perspective_key,

@@ -42,7 +42,7 @@ def sealed_session_fields(sealed_receipt: Mapping[str, Any], session: Mapping[st
         raise MarketFactsError("PREVIOUS_SESSION_MISSING")
     previous = session["previous_session"]
     receipt_previous = sealed_receipt.get("previous_session")
-    if receipt_previous not in (None, previous):
+    if not isinstance(receipt_previous, str) or receipt_previous != previous:
         raise MarketFactsError("PREVIOUS_SESSION_MISMATCH")
     seal_at = sealed_receipt.get("sealed_at")
     if not isinstance(seal_at, str) or not seal_at:

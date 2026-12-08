@@ -27,10 +27,13 @@ def contract_file(tmp_path: Path, *, minimum=1) -> Path:
         "broad_indexes": [
             {"id": "sse_composite", "name": "上证指数", "market": "sh", "code": "000001"},
             {"id": "szse_component", "name": "深证成指", "market": "sz", "code": "399001"},
+            {"id": "csi_300", "name": "沪深300", "market": "sh", "code": "000300"},
+            {"id": "chinext", "name": "创业板指", "market": "sz", "code": "399006"},
+            {"id": "star_50", "name": "科创50", "market": "sh", "code": "000688"},
         ],
         "stock_code_prefixes": {"sh": ["600"], "sz": ["000"]},
         "excluded_markets": ["bj"],
-        "required_index_count": 2,
+        "required_index_count": 5,
         "completeness": {"tdx_min_stock_rows": minimum},
     })
     return path
@@ -42,6 +45,9 @@ FIXTURE_ROWS = [
     ("sh", "000001", "上证指数", "100.0", "101.0", 10, "100.0", "PRICED"),
     ("sz", "000001", "平安银行", "20.0", "19.0", 30, "300.0", "PRICED"),
     ("sz", "399001", "深证成指", "200.0", "202.0", 10, "100.0", "PRICED"),
+    ("sh", "000300", "沪深300", "300.0", "303.0", 10, "100.0", "PRICED"),
+    ("sz", "399006", "创业板指", "400.0", "396.0", 10, "100.0", "PRICED"),
+    ("sh", "000688", "科创50", "500.0", "505.0", 10, "100.0", "PRICED"),
     ("sh", "600001", "停牌样本", "5.0", "0.0", 0, "0.0", "ZERO"),
 ]
 
@@ -111,7 +117,18 @@ def astock_fixture(
     body = synthetic_package_body()
     (root / facts.PACKAGE_NAME).write_bytes(body)
     document = synthetic_records_document(market_date, received_at=received_at, package_body=body, rows=rows)
-    write_json(root / facts.RECORDS_NAME, document)
+    document_bytes = write_json(root / facts.RECORDS_NAME, document)
+    write_json(root / facts.ADAPTER_RECEIPT_NAME, {
+        "schema": facts.ADAPTER_RECEIPT_SCHEMA,
+        "market_date": document["market_date"],
+        "status": document["status"],
+        "received_at": document["received_at"],
+        "raw_sha256": document["raw_sha256"],
+        "raw_bytes": document["raw_bytes"],
+        "records_sha256": hashlib.sha256(document_bytes).hexdigest(),
+        "record_count": document["record_count"],
+        "priced_count": document["priced_count"],
+    })
     if tamper:
         (root / facts.PACKAGE_NAME).write_bytes(body + b"tamper")
     return root
@@ -140,7 +157,7 @@ def test_astock_records_compute_breadth_turnover_and_indexes(tmp_path):
     # 600000 + 000001 + the zero-priced suspended fixture row
     assert out["stock_universe"]["rows"] == 3
     assert out["stock_universe"]["priced_rows"] == 2
-    assert len(out["broad_indexes"]) == 2
+    assert len(out["broad_indexes"]) == 5
     assert out["broad_indexes"][0]["change_ratio"] == "0.01"
     assert out["provenance"]["parser"] == "astock.tdx"
 
@@ -150,7 +167,7 @@ def test_computed_snapshot_passes_consumer_validation(tmp_path):
     receipt = astock_fixture(tmp_path / "tdx")
     out = build(contract, receipt)
     facts.validate_facts_snapshot(
-        {**out, "broad_indexes": out["broad_indexes"] * 2},
+        out,
         seal_at="2026-12-08T09:29:00+08:00",
         expected_market_date="2026-12-07",
     )
@@ -161,6 +178,33 @@ def test_digest_or_member_tamper_fails_closed(tmp_path):
     receipt = astock_fixture(tmp_path / "tdx", tamper=True)
     with pytest.raises(facts.MarketFactsError, match="NO_VERIFIED_MARKET_PACKAGE"):
         build(contract, receipt)
+
+
+def test_adapter_receipt_missing_or_tampered_fails_closed(tmp_path):
+    """Tampering records or received_at while keeping the package intact is caught."""
+
+    contract = contract_file(tmp_path)
+
+    missing = astock_fixture(tmp_path / "missing")
+    (missing / facts.ADAPTER_RECEIPT_NAME).unlink()
+    with pytest.raises(facts.MarketFactsError, match="ADAPTER_RECEIPT_MISSING"):
+        build(contract, missing)
+
+    tampered_records = astock_fixture(tmp_path / "tampered-records")
+    document_path = tampered_records / facts.RECORDS_NAME
+    document = json.loads(document_path.read_text())
+    document["records"][0]["close"] = "9999.0"
+    write_json(document_path, document)
+    with pytest.raises(facts.MarketFactsError, match="RECEIPT_MISMATCH"):
+        build(contract, tampered_records)
+
+    tampered_clock = astock_fixture(tmp_path / "tampered-clock")
+    clock_path = tampered_clock / facts.RECORDS_NAME
+    clock_document = json.loads(clock_path.read_text())
+    clock_document["received_at"] = "2026-12-07T01:00:00+00:00"
+    write_json(clock_path, clock_document)
+    with pytest.raises(facts.MarketFactsError, match="RECEIPT_MISMATCH"):
+        build(contract, tampered_clock)
 
 
 def test_wrong_market_date_fails_closed(tmp_path):
@@ -414,6 +458,26 @@ def test_digest_valid_breadth_must_reconcile_with_priced_rows(tmp_path):
         "negative-rows": lambda s: s["stock_universe"].update({"rows": -1}),
         "missing-universe": lambda s: s.pop("stock_universe"),
         "bool-breadth": lambda s: s["breadth"].update({"advancing": True}),
+    }
+    for name, mutate in cases.items():
+        root = tmp_path / name
+        root.mkdir()
+        snap = snapshot_fixture()
+        mutate(snap)
+        bound = _validated(root, snap)
+        assert bound.status == "UNAVAILABLE", name
+
+
+def test_digest_valid_index_identity_set_is_exactly_five(tmp_path):
+    """Dropping one index or duplicating an identity degrades the card."""
+
+    cases = {
+        "dropped-index": lambda s: s["broad_indexes"].pop(),
+        "duplicate-security-id": lambda s: s["broad_indexes"][1].update({"security_id": "sh.000001"}),
+        "null-ratio": lambda s: s["broad_indexes"][2].update({"change_ratio": None}),
+        "missing-security-id": lambda s: s["broad_indexes"][3].pop("security_id"),
+        "missing-name": lambda s: s["broad_indexes"][4].update({"name": ""}),
+        "six-indexes": lambda s: s["broad_indexes"].append(dict(s["broad_indexes"][0], security_id="sh.000016", name="上证50")),
     }
     for name, mutate in cases.items():
         root = tmp_path / name

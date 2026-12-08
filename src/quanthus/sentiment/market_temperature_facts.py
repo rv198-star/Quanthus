@@ -26,6 +26,9 @@ CONTRACT_SCHEMA = "quanthus.sentiment.market-temperature-minimum.v1"
 RECORDS_SCHEMA = "quanthus.sentiment.astock-tdx-package-records.v1"
 RECORDS_NAME = "astock-package-records.json"
 PACKAGE_NAME = "tdx-package.zip"
+ADAPTER_RECEIPT_NAME = "ADAPTER-RECEIPT.json"
+ADAPTER_RECEIPT_SCHEMA = "quanthus.sentiment.astock-tdx-adapter-receipt.v1"
+REQUIRED_INDEX_COUNT = 5
 _CODE = re.compile(r"[0-9]{6}")
 BJT = timezone(timedelta(hours=8))
 
@@ -82,7 +85,9 @@ def load_contract(path: Path) -> dict[str, Any]:
         raise MarketFactsError("MARKET_FACTS_CONTRACT_SCHEMA_MISMATCH")
     indexes = contract.get("broad_indexes")
     prefixes = contract.get("stock_code_prefixes")
-    if not isinstance(indexes, list) or not 1 <= len(indexes) <= 5:
+    if not isinstance(indexes, list) or len(indexes) != REQUIRED_INDEX_COUNT:
+        raise MarketFactsError("MARKET_FACTS_INDEX_SCOPE_INVALID")
+    if int(contract.get("required_index_count", REQUIRED_INDEX_COUNT)) != REQUIRED_INDEX_COUNT:
         raise MarketFactsError("MARKET_FACTS_INDEX_SCOPE_INVALID")
     if set(prefixes or {}) != {"sh", "sz"}:
         raise MarketFactsError("MARKET_FACTS_STOCK_SCOPE_INVALID")
@@ -164,15 +169,24 @@ def load_astock_tdx_records(receipt_dir: Path, market_date: str) -> SourceFacts:
     """Load and validate one Astock-parsed TDX record document.
 
     The document is accepted only when its declared schema, provider success,
-    market date, retained package digest and internal counts all agree. Every
-    row is type- and range-checked so corrupt input fails closed here instead
-    of reaching aggregation.
+    market date, retained package digest and internal counts all agree, and
+    the adapter receipt binds the exact records document bytes, the package
+    digest identity and the acquisition instant. Tampering with records or
+    received_at while keeping the package bytes intact breaks the receipt
+    binding and fails closed here. Every row is type- and range-checked so
+    corrupt input fails closed here instead of reaching aggregation.
     """
 
     document_path = receipt_dir / RECORDS_NAME
     package_path = receipt_dir / PACKAGE_NAME
+    receipt_path = receipt_dir / ADAPTER_RECEIPT_NAME
     if not document_path.is_file():
         raise MarketFactsError("ASTOCK_RECORDS_MISSING")
+    if not receipt_path.is_file():
+        raise MarketFactsError("ASTOCK_ADAPTER_RECEIPT_MISSING")
+    adapter_receipt = read_json(receipt_path)
+    if adapter_receipt.get("schema") != ADAPTER_RECEIPT_SCHEMA:
+        raise MarketFactsError("ASTOCK_ADAPTER_RECEIPT_SCHEMA_MISMATCH")
     document = read_json(document_path)
     if document.get("schema") != RECORDS_SCHEMA:
         raise MarketFactsError("ASTOCK_RECORDS_SCHEMA_MISMATCH")
@@ -185,8 +199,17 @@ def load_astock_tdx_records(receipt_dir: Path, market_date: str) -> SourceFacts:
     if not package_path.is_file():
         raise MarketFactsError("TDX_PACKAGE_MISSING")
     body = package_path.read_bytes()
-    if len(body) != document.get("raw_bytes") or hashlib.sha256(body).hexdigest() != document.get("raw_sha256"):
+    package_sha = hashlib.sha256(body).hexdigest()
+    if len(body) != document.get("raw_bytes") or package_sha != document.get("raw_sha256"):
         raise MarketFactsError("TDX_PACKAGE_DIGEST_MISMATCH")
+    document_sha = hashlib.sha256(document_path.read_bytes()).hexdigest()
+    for field in ("raw_sha256", "received_at", "market_date"):
+        if adapter_receipt.get(field) != document.get(field):
+            raise MarketFactsError("ASTOCK_ADAPTER_RECEIPT_MISMATCH:" + field)
+    if adapter_receipt.get("records_sha256") != document_sha:
+        raise MarketFactsError("ASTOCK_ADAPTER_RECEIPT_MISMATCH:records_sha256")
+    if adapter_receipt.get("raw_sha256") != package_sha:
+        raise MarketFactsError("ASTOCK_ADAPTER_RECEIPT_MISMATCH:raw_sha256")
     rows_raw = document.get("records")
     if not isinstance(rows_raw, list):
         raise MarketFactsError("ASTOCK_RECORDS_ROWS_TYPE_INVALID")
@@ -413,19 +436,30 @@ def validate_facts_snapshot(
     indexes = facts.get("broad_indexes")
     if not isinstance(indexes, list):
         raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_TYPE_INVALID")
-    if len(indexes) < 4:
+    if len(indexes) != REQUIRED_INDEX_COUNT:
         raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_COUNT_BELOW_CONTRACT")
+    security_ids = []
     for index, row in enumerate(indexes):
         if not isinstance(row, Mapping):
             raise MarketFactsError(f"MARKET_FACTS_BROAD_INDEX_ROW_TYPE_INVALID:{index}")
+        security_id = row.get("security_id")
+        if not isinstance(security_id, str) or not security_id:
+            raise MarketFactsError(f"MARKET_FACTS_BROAD_INDEX_IDENTITY_INVALID:{index}")
+        security_ids.append(security_id)
+        name = row.get("name")
+        if not isinstance(name, str) or not name:
+            raise MarketFactsError(f"MARKET_FACTS_BROAD_INDEX_IDENTITY_INVALID:{index}")
         close = _strict_decimal(row.get("close"), f"broad_indexes[{index}].close")
         if close <= 0 or close >= _MAX_INDEX_CLOSE:
             raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID")
         ratio_value = row.get("change_ratio")
-        if ratio_value is not None:
-            ratio = _strict_decimal(ratio_value, f"broad_indexes[{index}].change_ratio")
-            if abs(ratio) > _MAX_INDEX_RATIO_ABS:
-                raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID")
+        if ratio_value is None:
+            raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID")
+        ratio = _strict_decimal(ratio_value, f"broad_indexes[{index}].change_ratio")
+        if abs(ratio) > _MAX_INDEX_RATIO_ABS:
+            raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID")
+    if len(set(security_ids)) != REQUIRED_INDEX_COUNT:
+        raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_IDENTITY_INVALID:duplicate")
 
     if expected_sha256 is not None:
         if not isinstance(expected_sha256, str) or len(expected_sha256) != 64:

@@ -218,6 +218,10 @@ def test_chinese_draft_is_complete_five_plus_one_layout(tmp_path):
         "归因复核",
         "UNAVAILABLE",
         "PARTIAL",
+        "已确认",
+        "今日确认",
+        "证据领先",
+        "强度居前",
     ):
         assert forbidden not in draft
     assert "偏利好" in draft
@@ -233,6 +237,9 @@ def test_dynamic_lead_comes_from_high_ordinal_promotion_pool(tmp_path):
     assert lead is not None
     assert "美联储" in lead["title"]
     assert lead["promotion_source"] in ("high_impact_pool", "repair_promoted_dynamic")
+    for forbidden in ("证据强度", "证据领先", "居前"):
+        assert forbidden not in lead["why_matters"]
+        assert forbidden not in lead["explanation_sentence"]
 
 
 def test_route_promotion_repair_is_bound_to_sealed_forecasts(tmp_path):

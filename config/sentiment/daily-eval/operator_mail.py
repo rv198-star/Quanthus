@@ -288,7 +288,7 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
         "",
     ]
     if not projection["hard_risk_alerts"]:
-        lines.extend(["今日已确认事实中没有需要单独提示的系统性硬风险。", ""])
+        lines.extend(["本报列出的消息中没有需要单独提示的系统性硬风险。", ""])
     else:
         for index, alert in enumerate(projection["hard_risk_alerts"], start=1):
             lines.append(
@@ -314,7 +314,7 @@ def render_markdown(package: dict[str, Any], projection: dict[str, Any]) -> str:
     lines.extend(["四、动态主导事件", ""])
     dynamic = projection["dynamic_lead_card"]
     if dynamic is None:
-        lines.extend(["今日没有可确认的动态主导事件。", ""])
+        lines.extend(["今日没有列出动态主导事件。", ""])
     else:
         _render_event(lines, dynamic)
     lines.extend(["五、持仓与观察清单", ""])
@@ -442,7 +442,7 @@ def build(
     status_label = PUBLICATION_LABELS.get(publication["status"], publication["status"])
     summary = (
         f"{receipt['result_date']} 舆情日报已封存（{status_label}），"
-        f"今日确认事件 {len(cards)} 条；"
+        f"本报关注事件 {len(cards)} 条；"
         "四个固定视角中"
         + "、".join(
             f"{card['title']}{STATUS_LABELS.get(card['status'], card['status'])}"

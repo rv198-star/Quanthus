@@ -448,11 +448,11 @@ def _overall_assessment(
         )
         basis = "、".join(fact_titles)
         fact_text = (
-            f"固定视角主要事实：{named_facts}。按{basis}卡已确认的事实计，"
+            f"固定视角主要事实：{named_facts}。按{basis}卡列出的事实计，"
             f"偏利好 {tailwind} 条、偏利空 {headwind} 条、多空冲突 {conflict} 条"
         )
     else:
-        fact_text = "固定视角卡没有足够已确认的方向事实，无法点名主要事实"
+        fact_text = "固定视角卡没有足够列出的方向事实，无法点名主要事实"
 
     if hard_risk:
         top_risk = hard_risk[0]
@@ -568,7 +568,7 @@ def _fixed_card(
             }
         )
     titles_joined = "；".join(e["title"] for e in events)
-    fact = f"本视角今日确认 {len(events)} 条相关事实：{titles_joined[:180]}"
+    fact = f"本视角今日列出 {len(events)} 条相关消息：{titles_joined[:180]}"
     return {
         "card_id": f"{result_date}:{perspective_key}",
         "perspective": perspective_key,
@@ -667,15 +667,9 @@ def build_global_projection(
             "direction_label": lead["direction_label"],
             "impact": "、".join(lead["impact_labels"]),
             "fact_summary": f"{lead['title']}（{lead['direction_label']}）",
-            "why_matters": (
-                f"该事件在今日动态事实中影响范围和证据强度居前，影响对象为{'、'.join(lead['impact_labels'])}；"
-                f"后续重点看{lead['watch_condition']}。"
-                if lead_source in ("repair_promoted_dynamic", "high_impact_pool")
-                else f"今日没有更高影响的动态事实，该事件在已确认事实中居前，"
-                f"影响对象为{'、'.join(lead['impact_labels'])}。"
-            ),
+            "why_matters": f"该事件主要影响{'、'.join(lead['impact_labels'])}；后续重点看{lead['watch_condition']}。",
             "explanation_sentence": (
-                f"这条动态事实的方向判断为{lead['direction_label']}，主要影响{'、'.join(lead['impact_labels'])}。"
+                f"这条动态消息的方向判断为{lead['direction_label']}，主要影响{'、'.join(lead['impact_labels'])}。"
             ),
             "reliability": lead["reliability"],
             "watch": lead["watch"],

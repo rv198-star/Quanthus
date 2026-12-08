@@ -1,8 +1,33 @@
 # P11 舆情专家 MVP 项目状态
 
-状态：`ACTIVE_2026-12-06`。MVP 结论期限：2026-12-18（北京时间）。治理依据：[P11 治理约定](../design/p11-governance-charter.md)，当前执行决议第 7 至 29 条。
+状态：`STOPPED_2026-12-08`。阶段结论：**停工，未完成五日验收**。当前执行依据：[P11 治理约定第 30 条](../design/p11-governance-charter.md#2026-12-08-第-30-条模块停工只保留数据采集)，原验收日程终止。
 
 ## Current recovery checkpoint
+
+- 当前仅适用下方“停工状态”。R5 `b12df522` 和 D29 `5deb9bf6` 的上线请示已撤回，旧请示和旧审批不用于后续部署。生产保持 R4 `ddd935f9` 及原三个 cron 条目，09:29 日报暂按原调度运行，停发等 Owner 单独指示。保留既有采集；不再派工、修版、审计或收集逐日判定。
+
+## 停工状态
+
+2026-12-08（北京时间），Owner 按第 30 条 `46dd9812` 终止舆情专家模块的推进，保留既有采集与待另行决定是否停发的当前日报。**停工，未完成五日验收。**
+
+| 线 | 终止点与最后审计／验收 | 已交付、未关闭事项 |
+|---|---|---|
+| 正式日报与验收 | R4 `codex/p11-mvp-r4-structure@ddd935f9` 在 CN02 生产；独审 `525887b2` PASS；R2 `e63291ca` 仅为同封存无发送对照 | 12-08 09:29:09 正式封存，09:29:12 邮件服务接受；有总判断、四个固定视角、动态事件、硬风险置顶及观察清单折叠。只完成一次正式运行核对，实际收件时间及 Owner 业务判定未完成，不追评。市场温度缺行情、正文仍含部分流程词、已知后量子/MiniMax 冒烟仍未满足；万科展期及其他可能漏项未由 Owner 判定 |
+| R5 结构调整 | `codex/p11-mvp-r5-structure@b12df522`（实现 `bcdc1ea6`）；独审 `5cc15a09` PASS，12-08 同封存影子通过 | 样张已交付，生产请示撤回，未上线；不同措辞的同事件合并仍有限，解释仍是模板句 |
+| R6 / 模型解释 | `codex/p11-mvp-r6-structure@51c81e2f` 独审 `8f7f8b22` FAIL；返修 `codex/p11-mvp-r6-repair@7d5b455e` 复审 `1380a377` FAIL；窗口外改道 `codex/p11-mvp-explanation-detach@7e21f0a2` 条件通过 `af5efcdb`，共同闭包 `87da7255` 最终独审 `51bde4e2` FAIL | 保留隔离样张与失败证据，模型解释未上线；预生成工件没有绑定同一次最终封存，正式入口未核对该绑定 |
+| 行情 #801 | `codex/p11-market-only-d28@252a0176` 独审 `947b5d0f` FAIL，最终 `6f547be5` 复审 `fa76f199` FAIL | 已用真实 TDX 日包核验最低行情计算；未接生产。广度与有价样本未对账、布尔指数值可误判合格；市场温度继续显示“资料不足” |
+| 正文措辞 D29 | `codex/p11-mvp-reader-language-d29@5deb9bf6`；首版 `7dd16b10` 独审 `3b229173` FAIL，返修独审 `54c8ed96` PASS | 固定样张、同封存无发送对照与隔离回退演练已交付；生产请示撤回，未上线。12-08 正式邮件不回写、不补发 |
+| 现有数据采集 | CN02 `quanthus-p10-forward-news-trial-c2f96fc2` 与 CN01 `quanthus-cn01-news-collect.service` 固定 `c2f96fc2`；CN01 并行第一步 PM 验收回执已留存。CN01 `astock-daily.timer`、`astock-tdx.timer` 保留既有版本和任务 | 双节点继续采集，故障走原告警。CN01 的日报封存、发信与归档迁移未执行；不再因舆情项目改造采集、迁移节点或改变任务 |
+
+- 一次性停工核对（12-08 13:16，北京时间）：CN02 生产 Git 和 `CODE-REVISION` 均为 R4，crontab SHA256 为 `dee2023d19d2823e8033b85d9df32f066985df82dc2e748bd774167ef879bc2c`，两个滚动条目及 09:29 条目原样。两个新闻单元为 active；CN01 列有 Astock Daily 与 TDX 两个原定时器。只读核对，未改生产版本、cron、配置或目录。Owner 单独决定前保持 09:29 发信，失败不人工补发。
+- 保留分支与固定提交：主线 `codex/p11-mvp`、上表各发布及候选分支、行情共同分支 `codex/p11-market-tdx-integration-d28-final@87da7255`、`codex/p11-mvp-audit@54c8ed96` 及所列审计历史、R2 `codex/p11-mvp-w1@e63291ca`。保留 PM、Worker 与审计的 Git worktree，不删分支、不清理证据。
+- 保留节点证据：CN02 正式 `/srv/quanthus/p11-daily/{sealed,operator-mail}/2026-12-08/`，及 `/srv/quanthus/work/` 下的 `p11-mvp-r4-cutover-20261208/`（含正式对照、切换回执与 R2 回退副本）、`p11-mvp-r5-shadow-20261208/`、`p11-mvp-audit-r5-20261207/`、`p11-mvp-r3-structure-20261207/`（R6 首审）、`p11-mvp-r6-repair-20261208/`、`p11-mvp-audit-explanation-detach-20261208.KnebsM/`、`p11-mvp-audit-market-tdx-final-20261208.4sHteI/`、`p11-mvp-reader-language-d29-20261208/` 和 `p11-mvp-reader-language-d29-repair-20261208/`；CN01 `/srv/quanthus/receipts/p11-news-collect/`、`/srv/quanthus/work/p11-mvp-market-only-d28-20261208/audit.4iF1ep/`；OCI-US `/srv/quanthus/work/p11-mvp-market-only-d28-20261208/audit.hS11Vo/` 与 `/srv/quanthus/work/p11-mvp-market-only-d28-repair-20261208/audit.6F547be/`。保留期：本次停工不设置清理日期，保留到 Owner 单独批准清理或重启时重新明确；各采集服务原有数据保留规则不变。
+- 不再执行：09:15 供应核对、09:35 验收简报、实际收件追查、Owner 一行判定、日报追评、同封存影子和 DAG/Flash 对照、后续修版及审计、任何 R5/R6/行情/D29 上线或旧回退计划。`p11-mvp-daily-acceptance` 已暂停（`PAUSED`）；3 个 Worker 和 4 个审计会话已归档，原 PM 与旧 W2 维持停用。现 PM 推送本收口记录后归档本会话。
+- 重启条件：由 Owner 明确指示，并给出新的工作范围、验收口径和授权。只询问当前生产邮件是否停发，不构成重启模块；若有单独决定，按该决定处理。
+
+## 停工前恢复记录（历史）
+
+以下各节保留截至 12-08 停工前的进度、曾提出的请示和核对计划，仅作存证。
 
 - 2026-12-07 换席：现 PM `01a24e77-ac70-72d0-8a1c-d855b9811f3d`，从 `origin/codex/p11-mvp@3a350474` 接续；第 7 至 12 条已落档 `16abe19f`。原 PM 和 W2 已停用；原 worktree 保留至 MVP 结论。原 PM 未提交的 R3.3 解释层修法已被决议取代。
 - 生产：Owner 已批准在 12-08 08:30 前原地切换；CN02 `/srv/quanthus/p11-daily` 于 12-08 04:16:40 北京时间切到 R4 固定头 `ddd935f9c8ae3367b0f292b9f73d2c29ef6679c4`（tree `c7ba6673b267ad4fca3cdadfc5a0ec726c0563b0`）。`CODE-REVISION` 与 `PRE-RUN.json` 的提交和 tree 绑定一致，`activate_gate` 通过；cron、control、12-08 `SESSION.json` 和滚动 `INPUTS.json` 的摘要在切换期间不变。首次 GitHub fetch 遇 TLS 中断，生产保持 R2；随后用 CN02 已从 GitHub 精确检出的隔离副本导入同一提交完成切换。回执与 R2 回退副本在 `/srv/quanthus/work/p11-mvp-r4-cutover-20261208/`。切换未执行封存或发信，待 09:29 正式运行。12-07 09:29 未封存、无发信回执，记缺失日，不追补。

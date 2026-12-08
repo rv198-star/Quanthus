@@ -341,6 +341,26 @@ def completed_summary(date: str) -> dict:
     }
 
 
+def test_receiptless_failed_rows_are_accepted_and_other_null_receipts_rejected(tmp_path):
+    output, requests, payload = batch_fixture(tmp_path)
+    row = payload["results"][0]
+    receiptless_failed = dict(row, status="FAILED", records=[], receipt=None,
+                              receipt_sha256=None, reason="BATCH_TIMEOUT")
+    output.write_text(json.dumps(dict(payload, results=[receiptless_failed])))
+    assert daily.verify_batch(output, requests, tmp_path, allow_failed=True)["FAILED"] == 1
+    with pytest.raises(ValueError):
+        daily.verify_batch(output, requests, tmp_path)
+    for bad in (
+        dict(row, receipt=None, receipt_sha256=None),  # SUCCESS without evidence
+        dict(receiptless_failed, receipt_sha256="0" * 64),  # hash without file
+        dict(receiptless_failed, records=[{"close": "1"}]),  # payload without evidence
+        dict(receiptless_failed, status="EMPTY"),  # EMPTY without evidence
+    ):
+        output.write_text(json.dumps(dict(payload, results=[bad])))
+        with pytest.raises(ValueError, match="BATCH"):
+            daily.verify_batch(output, requests, tmp_path, allow_failed=True)
+
+
 def test_rejects_missing_duplicated_or_unbound_rows(tmp_path):
     output, requests, payload = batch_fixture(tmp_path)
     assert daily.verify_batch(output, requests, tmp_path)["SUCCESS"] == 1

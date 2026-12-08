@@ -189,12 +189,20 @@ def verify_batch(path: Path, requested: list[dict], root: Path, *, allow_failed:
             raise ValueError("BATCH_HAS_FAILED_OR_INVALID_ROWS")
         if status == "FAILED" and not allow_failed:
             raise ValueError("BATCH_HAS_FAILED_OR_INVALID_ROWS")
-        rel = Path(row["receipt"]).relative_to("/job")
-        receipt = (root / rel).resolve()
-        if (not receipt.is_relative_to(root.resolve())
-                or sha(receipt) != row["receipt_sha256"]):
-            raise ValueError("BATCH_RECEIPT_MISMATCH")
-        _bind_receipt(path, row, receipt, root)
+        receiptless = row.get("receipt") is None
+        if receiptless:
+            # Batch-level failures (timeout, worker or evidence errors) are
+            # serialized upstream with no per-request receipt. That shape is
+            # only legitimate for FAILED rows with no records and no hash.
+            if status != "FAILED" or records or row.get("receipt_sha256") is not None:
+                raise ValueError("BATCH_RECEIPT_MISMATCH")
+        else:
+            rel = Path(row["receipt"]).relative_to("/job")
+            receipt = (root / rel).resolve()
+            if (not receipt.is_relative_to(root.resolve())
+                    or sha(receipt) != row["receipt_sha256"]):
+                raise ValueError("BATCH_RECEIPT_MISMATCH")
+            _bind_receipt(path, row, receipt, root)
         counts[status] += 1
     if expected:
         raise ValueError("BATCH_MISSING_RESULTS")

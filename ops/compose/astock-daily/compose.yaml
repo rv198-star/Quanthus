@@ -5,11 +5,15 @@ name: astock-daily
 services:
   orchestrator:
     image: gitea.72live.com:666/rv192/quanthus-daily-orchestrator@sha256:4662e2de3b6ec1aa12c91250371e9e0b7b2b0a4da63ad53506c7494a6b9ac731
-    user: "995:995"
+    # Host identity owning /srv/quanthus data; supplied by the systemd unit
+    # (agentdock 995:995 on CN01, ubuntu 1001:1001 on oci-1c).
+    user: "${HOST_UID:-995}:${HOST_GID:-995}"
     group_add:
       - "${DOCKER_GID:-118}"
     env_file:
-      - /srv/quanthus/config/node/cn01/astock-daily/astock-daily.env
+      # Node-scoped runtime configuration. QUANTHUS_NODE comes from the
+      # systemd unit environment and defaults to cn01 for the primary node.
+      - /srv/quanthus/config/node/${QUANTHUS_NODE:-cn01}/astock-daily/astock-daily.env
     environment:
       ASTOCK_DOCKER: docker
       DOCKER_HOST: unix:///var/run/docker.sock

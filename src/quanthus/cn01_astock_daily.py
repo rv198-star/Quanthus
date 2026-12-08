@@ -27,12 +27,80 @@ LOCK = Path("/srv/quanthus/run/astock-daily/collect.lock")
 RECEIPTS = Path("/srv/quanthus/receipts/cn01-daily-collection")
 TDX_PRESENCE_ROOT = RECEIPTS / "tdx-presence"
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-_START = time(17, 30)
-_CUTOFF = time(21)
 _MAX_ROUNDS = 11  # initial pass plus ten retries across the whole day
 _TDX_MAX_ROUNDS = 21  # TDX-positive 1d failures can use the full 17:30-21:00 window
-_RETRY_WAIT = timedelta(minutes=10)
-_BATCH_SIZE = 128
+
+
+def _int_env(name: str, default: int, minimum: int, maximum: int) -> int:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    try:
+        parsed = int(value)
+    except ValueError:
+        raise ValueError(f"{name}_INVALID") from None
+    if not minimum <= parsed <= maximum:
+        raise ValueError(f"{name}_OUT_OF_RANGE")
+    return parsed
+
+
+def retry_wait() -> timedelta:
+    return timedelta(seconds=_int_env("ASTOCK_RETRY_WAIT_SECONDS", 600, 1, 7200))
+
+
+def batch_size() -> int:
+    return _int_env("ASTOCK_BATCH_SIZE", 128, 1, 128)
+
+
+def batch_width(request_count: int, size: int) -> int:
+    """Zero-padding width for batch directory names, stable within one run."""
+
+    batches = max(1, (request_count + size - 1) // size)
+    return max(3, len(str(batches - 1)))
+
+
+def batch_memory() -> str:
+    megabytes = _int_env("ASTOCK_BATCH_MEMORY_MB", 512, 128, 2048)
+    return f"{megabytes}m"
+
+
+def batch_cpus() -> str:
+    millis = _int_env("ASTOCK_BATCH_CPU_MILLIS", 1000, 100, 4000)
+    return f"{millis / 1000:g}"
+
+
+def batch_timeouts() -> tuple[float, float]:
+    """Outer docker CLI timeout and the inner fetch-batch timeout share one budget."""
+
+    seconds = float(_int_env("ASTOCK_BATCH_TIMEOUT_SECONDS", 180, 30, 900))
+    return seconds + 5.0, seconds * 1.0
+
+
+def tdx_timeout() -> float:
+    return float(_int_env("ASTOCK_TDX_TIMEOUT_SECONDS", 180, 30, 900))
+
+
+def _time_env(name: str, default: str) -> time:
+    value = os.environ.get(name, default)
+    match = re.fullmatch(r"([0-9]{2}):([0-9]{2})", value)
+    if not match:
+        raise ValueError(f"{name}_INVALID")
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if hour > 23 or minute > 59:
+        raise ValueError(f"{name}_INVALID")
+    return time(hour, minute)
+
+
+def collection_window() -> tuple[time, time]:
+    """Scheduled collection start and cutoff in Asia/Shanghai wall-clock time."""
+
+    start = _time_env("ASTOCK_COLLECTION_START", "17:30")
+    cutoff = _time_env("ASTOCK_COLLECTION_CUTOFF", "21:00")
+    if start >= cutoff:
+        raise ValueError("ASTOCK_COLLECTION_WINDOW_INVALID")
+    return start, cutoff
+
+
 _CN01_ROSTER_SIZE = 5225
 
 
@@ -134,7 +202,7 @@ def _bind_receipt(path: Path, row: dict, receipt: Path, root: Path) -> None:
     """Bind one cited receipt to this batch's evidence namespace and request."""
 
     batch = path.parent.name
-    if not re.fullmatch(r"batch-[0-9]{3}", batch):
+    if not re.fullmatch(r"batch-[0-9]{3,}", batch):
         raise ValueError("BATCH_RECEIPT_MISMATCH")
     try:
         rel = receipt.relative_to(root.resolve())
@@ -260,12 +328,12 @@ def download_tdx_presence(
             *docker_command("run", "--rm", "--name", name),
             "--pull=never", "--network=host", "--user", f"{os.geteuid()}:{os.getegid()}",
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            "--pids-limit=64", "--memory=512m", "--cpus=1.0",
+            "--pids-limit=64", "--memory", batch_memory(), "--cpus", batch_cpus(),
             "--mount", f"type=bind,src={directory},dst=/job",
             image, "-m", "astock.tdx", "presence", "--market-date", market_date,
             "--codes-json", "/job/codes.json", "--package", "/job/tdx-package.zip",
             "--evidence", "/job/evidence.json",
-        ], capture_output=True, text=True, check=False, timeout=180)
+        ], capture_output=True, text=True, check=False, timeout=tdx_timeout())
     except subprocess.TimeoutExpired as exc:
         stop_batch(name)
         raise ValueError("TDX_DOWNLOAD_TIMEOUT") from exc
@@ -277,71 +345,6 @@ def download_tdx_presence(
     if evidence is None:
         raise ValueError("TDX_EVIDENCE_INVALID")
     return evidence
-
-
-def collect(
-    root: Path, image: str, market_date: str, codes: tuple[str, ...],
-    *, cutoff: datetime | None = None, round_number: int = 1,
-) -> Counter:
-    requests = [
-        {"code": code, "date": market_date, "frequency": frequency}
-        for code in codes for frequency in ("1d", "5m")
-    ]
-    counts: Counter = Counter()
-    for offset in range(0, len(requests), _BATCH_SIZE):
-        if cutoff is not None and (cutoff - now()).total_seconds() < 1:
-            break
-        batch = root / f"batch-{offset // _BATCH_SIZE:03d}"
-        result = batch / "stdout.json"
-        requested = requests[offset:offset + _BATCH_SIZE]
-        if result.is_file():
-            counts.update(verify_batch(result, requested, root))
-            continue
-        if batch.exists():
-            archived = root / "incomplete" / f"round-{round_number:02d}" / batch.name
-            archived.parent.mkdir(parents=True, exist_ok=True)
-            batch.rename(archived)
-        evidence = batch / "evidence"
-        evidence.mkdir(parents=True)
-        write_json(batch / "requests.json", requested)
-        pending = batch / "stdout.pending.json"
-        name = f"{root.name}-{batch.name}-r{round_number}"
-        remaining = 185.0 if cutoff is None else min(185.0, (cutoff - now()).total_seconds())
-        if remaining < 1:
-            break
-        try:
-            with pending.open("xb") as out, (batch / "stderr.log").open("xb") as err:
-                run = subprocess.run([
-                    *docker_command("run", "--rm", "--name", name),
-                    "--pull=never", "--network=host",
-                    "--user", f"{os.geteuid()}:{os.getegid()}", "--read-only", "--cap-drop=ALL",
-                    "--security-opt=no-new-privileges", "--pids-limit=64", "--memory=512m",
-                    "--cpus=1.0", "--mount", f"type=bind,src={root},dst=/job",
-                    image, "-m", "astock.baostock_lane", "fetch-batch",
-                    "--requests-json", f"/job/{batch.name}/requests.json",
-                    "--evidence-dir", f"/job/{batch.name}/evidence",
-                    "--timeout", str(min(180, int(remaining))),
-                ], stdout=out, stderr=err, check=False, timeout=remaining)
-            if run.returncode:
-                raise ValueError(f"BATCH_FAILED: {batch.name}")
-            verified = verify_batch(pending, requested, root)
-            if cutoff is not None and now() >= cutoff:
-                break
-            pending.rename(result)
-        except subprocess.TimeoutExpired:
-            # Killing the Docker CLI does not stop its container.
-            stop_batch(name)
-            if cutoff is None:
-                raise ValueError(f"BATCH_TIMEOUT: {batch.name}") from None
-            print(f"BATCH_TIMEOUT: {batch.name}", file=sys.stderr)
-            continue
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            if cutoff is None:
-                raise
-            print(f"BATCH_NOT_ACCEPTED: {batch.name}: {exc}", file=sys.stderr)
-            continue
-        counts.update(verified)
-    return counts
 
 
 def _request_key(request: dict) -> tuple[str, str, str]:
@@ -356,9 +359,10 @@ def _rows_from_verified(path: Path, requested: list[dict], root: Path) -> dict[t
 
 def _write_canonical_batch(
     root: Path, batch_number: int, requested: list[dict], rows: dict[tuple[str, str, str], dict],
+    width: int = 3,
 ) -> None:
     ordered = [rows[_request_key(request)] for request in requested if _request_key(request) in rows]
-    directory = root / f"batch-{batch_number:03d}"
+    directory = root / f"batch-{batch_number:0{width}d}"
     directory.mkdir(parents=True, exist_ok=True)
     atomic_json(directory / "stdout.json", {
         "schema": "baostock-batch-output.v1", "results": ordered,
@@ -380,10 +384,13 @@ def collect_pending(
     attempts_root = root / "attempts" / f"round-{round_number:02d}"
     attempts_root.mkdir(parents=True, exist_ok=True)
     pending_count = 0
-    for offset in range(0, len(requests), _BATCH_SIZE):
-        full_batch = requests[offset:offset + _BATCH_SIZE]
-        batch_number = offset // _BATCH_SIZE
-        canonical = root / f"batch-{batch_number:03d}" / "stdout.json"
+    size = batch_size()
+    width = batch_width(len(requests), size)
+    outer_timeout, inner_timeout = batch_timeouts()
+    for offset in range(0, len(requests), size):
+        full_batch = requests[offset:offset + size]
+        batch_number = offset // size
+        canonical = root / f"batch-{batch_number:0{width}d}" / "stdout.json"
         rows: dict[tuple[str, str, str], dict] = {}
         if canonical.is_file():
             rows = _rows_from_verified(canonical, full_batch, root)
@@ -398,12 +405,12 @@ def collect_pending(
         if pending:
             if cutoff is not None and (cutoff - now()).total_seconds() < 1:
                 break
-            attempt = attempts_root / f"batch-{batch_number:03d}"
+            attempt = attempts_root / f"batch-{batch_number:0{width}d}"
             (attempt / "evidence").mkdir(parents=True, exist_ok=True)
             write_json(attempt / "requests.json", pending)
             pending_output = attempt / "stdout.json"
             name = f"{root.name}-tdx-r{round_number}-b{batch_number}"
-            remaining = 185.0 if cutoff is None else min(185.0, (cutoff - now()).total_seconds())
+            remaining = outer_timeout if cutoff is None else min(outer_timeout, (cutoff - now()).total_seconds())
             if remaining < 1:
                 break
             try:
@@ -413,11 +420,12 @@ def collect_pending(
                         "--pull=never", "--network=host",
                         "--user", f"{os.geteuid()}:{os.getegid()}", "--read-only",
                         "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=64",
-                        "--memory=512m", "--cpus=1.0", "--mount", f"type=bind,src={root},dst=/job",
+                        "--memory", batch_memory(), "--cpus", batch_cpus(),
+                        "--mount", f"type=bind,src={root},dst=/job",
                         image, "-m", "astock.baostock_lane", "fetch-batch",
                         "--requests-json", f"/job/{attempt.relative_to(root) / 'requests.json'}",
                         "--evidence-dir", f"/job/{attempt.relative_to(root) / 'evidence'}",
-                        "--timeout", str(min(180, int(remaining))),
+                        "--timeout", str(int(min(inner_timeout, max(1.0, remaining - 5)))),
                     ], stdout=out, stderr=err, check=False, timeout=remaining)
                 if run.returncode and not pending_output.stat().st_size:
                     raise ValueError(f"BATCH_FAILED: {attempt.name}")
@@ -429,8 +437,27 @@ def collect_pending(
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 print(f"BATCH_NOT_ACCEPTED: {attempt.name}: {exc}", file=sys.stderr)
         if rows:
-            _write_canonical_batch(root, batch_number, full_batch, rows)
+            _write_canonical_batch(root, batch_number, full_batch, rows, width)
         all_counts.update(row["status"] for row in rows.values())
+        for row in rows.values():
+            if row["status"] != "EMPTY":
+                continue
+            # An EMPTY row is final only when TDX explains it: the security
+            # was absent from the market that day or suspended with zero
+            # turnover. Suspended securities still produce a 1d tradestatus=0
+            # row, so a legitimate EMPTY only exists for securities missing
+            # from the market entirely. Every unexplained EMPTY - priced,
+            # unclassified, or collected without any evidence - means the
+            # vendor has not posted yet; it blocks completion permanently
+            # rather than letting a partial release masquerade as complete.
+            # A TDX outage therefore degrades to retries and a loud cutoff
+            # failure instead of silently publishing empty data.
+            explained = (
+                evidence is not None
+                and evidence.entries.get(row["request"]["code"]) in ("ABSENT", "PRESENT_ZERO")
+            )
+            if not explained:
+                all_counts["_BLOCKED_EMPTY"] += 1
         pending_count += sum(
             1 for request in full_batch
             if tdx_presence.should_retry(
@@ -608,7 +635,7 @@ def collection_loop(
     if state["identity"] != identity or not 0 <= state["rounds"] <= _TDX_MAX_ROUNDS:
         raise ValueError("DAILY_RETRY_CHECKPOINT_CONFLICT")
     if state["in_progress"]:
-        state.update(in_progress=False, retry_at=(now() + _RETRY_WAIT).isoformat())
+        state.update(in_progress=False, retry_at=(now() + retry_wait()).isoformat())
         atomic_json(checkpoint, state)
     highest_attempt = 0
     attempts_dir = work / "attempts"
@@ -628,30 +655,34 @@ def collection_loop(
         codes = ()
     if state.get("unsafe_to_resume"):
         codes = ()
-    tdx_evidence = load_tdx_presence(market_date, codes) if codes else None
-    if tdx_evidence is None:
+    if codes and not (TDX_PRESENCE_ROOT / market_date.replace("-", "") / "evidence.json").exists():
         print(f"TDX_PRESENCE_UNAVAILABLE market_date={market_date}", file=sys.stderr)
-    max_rounds = _TDX_MAX_ROUNDS if tdx_evidence is not None and tdx_evidence.has_priced else _MAX_ROUNDS
+    max_rounds = _MAX_ROUNDS
     if state["rounds"] > max_rounds:
         raise ValueError("DAILY_RETRY_CHECKPOINT_CONFLICT")
     while codes and state["rounds"] < max_rounds and _in_window(cutoff):
         _wait_retry_at(state, cutoff)
         if not _in_window(cutoff):
             break
+        # Presence evidence is loaded once per round: a node that starts
+        # before the TDX package lands picks it up in a later round, and a
+        # wrong or missing package only ever costs ordinary-budget retries.
+        tdx_evidence = load_tdx_presence(market_date, codes)
+        if tdx_evidence is not None and tdx_evidence.has_priced:
+            max_rounds = _TDX_MAX_ROUNDS
         # An interrupted dispatch still consumes its allocation.
         state.update(rounds=state["rounds"] + 1, in_progress=True)
         atomic_json(checkpoint, state)
         try:
-            if tdx_evidence is None:
-                counts = collect(work, args.image, market_date, codes, cutoff=cutoff,
-                                 round_number=state["rounds"])
-            else:
-                counts = collect_pending(work, args.image, market_date, codes, tdx_evidence,
-                                         cutoff=cutoff, round_number=state["rounds"])
-            if _in_window(cutoff) and counts["SUCCESS"] + counts["EMPTY"] == len(codes) * 2:
+            counts = collect_pending(work, args.image, market_date, codes, tdx_evidence,
+                                     cutoff=cutoff, round_number=state["rounds"])
+            complete = (
+                counts["SUCCESS"] + counts["EMPTY"] - counts["_BLOCKED_EMPTY"] == len(codes) * 2
+            )
+            if _in_window(cutoff) and complete:
                 return publish(work, DAILY, summary_for(work, args, market_date, counts,
                                                         len(codes) * 2), cutoff=cutoff)
-            if tdx_evidence is not None and counts["_PENDING"] == 0:
+            if counts["_PENDING"] == 0:
                 break
         except BatchCleanupError as exc:
             state.update(in_progress=False, unsafe_to_resume=True)
@@ -662,7 +693,7 @@ def collection_loop(
             print(f"DAILY_ROUND_FAILED round={state['rounds']}: {exc}", file=sys.stderr)
             if verified_release(release, identity):
                 return release
-        state.update(in_progress=False, retry_at=(now() + _RETRY_WAIT).isoformat())
+        state.update(in_progress=False, retry_at=(now() + retry_wait()).isoformat())
         atomic_json(checkpoint, state)
     return None
 
@@ -687,8 +718,9 @@ def manual_collection(args: argparse.Namespace, market_date: str) -> Path | None
 
 def scheduled_collection(args: argparse.Namespace, market_date: str) -> Path | None:
     day = date.fromisoformat(market_date)
-    begin = datetime.combine(day, _START, tzinfo=_SHANGHAI)
-    cutoff = datetime.combine(day, _CUTOFF, tzinfo=_SHANGHAI)
+    start_time, cutoff_time = collection_window()
+    begin = datetime.combine(day, start_time, tzinfo=_SHANGHAI)
+    cutoff = datetime.combine(day, cutoff_time, tzinfo=_SHANGHAI)
     if now() < begin:
         raise ValueError("DAILY_BEFORE_COLLECTION_WINDOW")
     work = WORK / f"astock-daily-{day:%Y%m%d}-scheduled"

@@ -722,6 +722,25 @@ def test_evidenceless_empty_rows_are_blocked_by_collect_pending_itself(
     assert late["EMPTY"] == 2 and late["_BLOCKED_EMPTY"] == 2
 
 
+def test_evidenceless_empty_job_never_publishes_and_reports_cutoff(
+    tmp_path, monkeypatch, job_clock,
+):
+    monkeypatch.setattr(daily, "load_tdx_presence", lambda *a: None)
+    monkeypatch.setattr(daily, "collect_pending",
+                        lambda *a, **k: Counter(EMPTY=2, _BLOCKED_EMPTY=2, _PENDING=2))
+    monkeypatch.setattr(daily, "publish", lambda *a, **k: pytest.fail("empty job published"))
+    notices = []
+    monkeypatch.setattr(daily, "notify_failure", lambda event: notices.append(event))
+    monkeypatch.setenv("ASTOCK_RETRY_WAIT_SECONDS", "1")
+    assert daily.main(run_args(tmp_path, "scheduled")) == 1
+    # No amplification without evidence: exactly the normal round budget runs,
+    # then the job reports a loud cutoff failure instead of publishing.
+    assert len(notices) == 1
+    event = json.loads(notices[0].read_bytes())
+    assert event["reason"] == "ASTOCK_DAILY_CUTOFF"
+    assert not daily.DAILY.exists() or not list((daily.DAILY / "releases").iterdir())
+
+
 def test_batch_width_extends_beyond_three_digits_for_small_batch_sizes():
     assert daily.batch_width(10450, 128) == 3
     assert daily.batch_width(10450, 64) == 3

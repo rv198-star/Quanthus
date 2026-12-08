@@ -17,6 +17,9 @@ services:
     environment:
       ASTOCK_DOCKER: docker
       DOCKER_HOST: unix:///var/run/docker.sock
+      # The systemd unit supplies QUANTHUS_NODE; it scopes receipt paths and
+      # failure-event identities inside the collector as well as env_file here.
+      QUANTHUS_NODE: ${QUANTHUS_NODE:-cn01}
     network_mode: host
     read_only: true
     cap_drop:

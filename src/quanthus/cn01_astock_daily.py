@@ -20,11 +20,20 @@ from zoneinfo import ZoneInfo
 
 from quanthus import tdx_presence
 
+def _validated_node_id() -> str:
+    """Canonical node id, validated before any path is derived from it."""
+
+    value = os.environ.get("QUANTHUS_NODE", "cn01")
+    if not re.fullmatch(r"[a-z0-9-]{1,32}", value):
+        raise ValueError("QUANTHUS_NODE_INVALID")
+    return value
+
+
 CALENDAR = Path("/srv/quanthus/data/source/calendar/ref_trading_calendar.parquet")
 DAILY = Path("/srv/quanthus/data/daily")
 WORK = Path("/srv/quanthus/work")
 LOCK = Path("/srv/quanthus/run/astock-daily/collect.lock")
-RECEIPTS = Path("/srv/quanthus/receipts/cn01-daily-collection")
+RECEIPTS = Path("/srv/quanthus/receipts") / f"{_validated_node_id()}-daily-collection"
 TDX_PRESENCE_ROOT = RECEIPTS / "tdx-presence"
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _MAX_ROUNDS = 11  # initial pass plus ten retries across the whole day
@@ -99,6 +108,12 @@ def collection_window() -> tuple[time, time]:
     if start >= cutoff:
         raise ValueError("ASTOCK_COLLECTION_WINDOW_INVALID")
     return start, cutoff
+
+
+def node_id() -> str:
+    """Canonical node id for receipt paths and event identities."""
+
+    return _validated_node_id()
 
 
 _CN01_ROSTER_SIZE = 5225
@@ -491,12 +506,17 @@ def publish(work: Path, daily: Path, summary: dict, *, cutoff: datetime | None =
         "schema": "astock-daily-package-v1",
         "market_date": summary["market_date"], "scope": "full", "run_id": work.name,
         "image": summary["image"], "source_revision": summary["source_revision"],
-        "inputs": {"roster_sha256": summary["roster_sha256"]},
+        "inputs": {
+            "roster_sha256": summary["roster_sha256"],
+            "node": node_id(),
+            "batch_size": batch_size(),
+            "batch_timeout_seconds": _int_env("ASTOCK_BATCH_TIMEOUT_SECONDS", 180, 30, 900),
+        },
         "collection_summary": summary_path.name, "collection_summary_sha256": sha(summary_path),
         "members": members,
     })
     digest = sha(manifest)
-    (work / "README.md").write_text("CN01 Astock Daily. See package/manifest.json.\n")
+    (work / "README.md").write_text(f"{node_id()} Astock Daily. See package/manifest.json.\n")
     (work / "chang.log").write_text(f"{summary['finished_at']} sealed {digest}\n")
     checksums = {
         "package/manifest.json": digest, "package/collection-summary.json": sha(summary_path),
@@ -562,7 +582,7 @@ def record_cutoff_failure(
     args: argparse.Namespace, market_date: str, cutoff: datetime, rounds: int,
 ) -> None:
     wait_until(cutoff)
-    run_id = f"daily-{market_date}-cn01-astock"
+    run_id = f"daily-{market_date}-{node_id()}-astock"
     event = RECEIPTS / "events" / (run_id + ".json")
     event.parent.mkdir(parents=True, exist_ok=True)
     if not event.exists():

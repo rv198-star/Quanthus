@@ -1,0 +1,27 @@
+# Orchestrator image for the CN01 astock Daily pipeline (Quanthus #812).
+# Contents: Python 3.12.16 + pinned quanthus wheel + hash-locked pyarrow.
+# Build is offline: every input wheel is staged in the build context.
+ARG PYTHON_IMAGE=python:3.12.16-slim-bookworm
+FROM ${PYTHON_IMAGE}
+LABEL org.opencontainers.image.source="https://github.com/rv198-star/Quanthus"
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 ASTOCK_DOCKER=docker
+
+COPY wheels /tmp/wheels
+COPY docker-cli /usr/bin/docker
+# The pinned quanthus wheel is supplied by the build caller and verified by
+# hash here; it never enters git because it is reproducible from this source tree.
+ARG QUANTHUS_WHEEL_SHA256
+COPY quanthus-0.1.0.dev0-py3-none-any.whl /tmp/wheels/quanthus-0.1.0.dev0-py3-none-any.whl
+RUN python -m pip install --no-index --require-hashes --only-binary=:all: \
+      --find-links=/tmp/wheels -r /tmp/wheels/requirements.lock \
+    && printf '%s  %s\n' "${QUANTHUS_WHEEL_SHA256}" /tmp/wheels/quanthus-0.1.0.dev0-py3-none-any.whl | sha256sum -c - \
+    && python -m pip install --no-index --no-deps /tmp/wheels/quanthus-0.1.0.dev0-py3-none-any.whl \
+    && python -c "import quanthus, quanthus.cn01_astock_daily, quanthus.tdx_presence, pyarrow; print('orchestrator imports verified')" \
+    && rm -rf /tmp/wheels \
+    && useradd --system --uid 995 --no-create-home orchestrator \
+    && mkdir -p /job && chown 995:995 /job
+COPY orchestrator-entrypoint.sh /opt/orchestrator-entrypoint.sh
+RUN chmod 0755 /opt/orchestrator-entrypoint.sh
+USER 995:995
+ENTRYPOINT ["/opt/orchestrator-entrypoint.sh"]
+

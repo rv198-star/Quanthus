@@ -12,7 +12,9 @@ from quanthus.sentiment.market_temperature_binding import MEMBER_NAME, load_boun
 
 def write_json(path: Path, payload):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
+    data = (json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n").encode()
+    path.write_bytes(data)
+    return data
 
 
 def contract_file(tmp_path: Path, *, minimum=1) -> Path:
@@ -34,115 +36,119 @@ def contract_file(tmp_path: Path, *, minimum=1) -> Path:
     return path
 
 
-def cod_record(code: bytes, sequence: int, name: str) -> bytes:
-    record = bytearray(150)
-    record[:6] = code
-    struct.pack_into("<H", record, 32, sequence)
-    encoded = name.encode("gbk")
-    record[40:40 + len(encoded)] = encoded
-    return bytes(record)
+FIXTURE_ROWS = [
+    # market, code, name, prev_close, close, volume, amount, price_state
+    ("sh", "600000", "浦发银行", "10.0", "11.0", 20, "200.0", "PRICED"),
+    ("sh", "000001", "上证指数", "100.0", "101.0", 10, "100.0", "PRICED"),
+    ("sz", "000001", "平安银行", "20.0", "19.0", 30, "300.0", "PRICED"),
+    ("sz", "399001", "深证成指", "200.0", "202.0", 10, "100.0", "PRICED"),
+    ("sh", "600001", "停牌样本", "5.0", "0.0", 0, "0.0", "ZERO"),
+]
 
 
-def raw_name_cod_record(code: bytes, sequence: int, raw_name: bytes) -> bytes:
-    record = bytearray(150)
-    record[:6] = code
-    struct.pack_into("<H", record, 32, sequence)
-    record[40:40 + len(raw_name)] = raw_name
-    return bytes(record)
-
-
-def md1_block(previous: float, close: float, volume: int, amount: float) -> bytes:
-    block = bytearray(512)
-    struct.pack_into("<d", block, 4, previous)
-    struct.pack_into("<d", block, 12, close)
-    struct.pack_into("<d", block, 20, close)
-    struct.pack_into("<d", block, 28, close)
-    struct.pack_into("<d", block, 36, close)
-    struct.pack_into("<Q", block, 56, volume)
-    struct.pack_into("<d", block, 72, amount)
-    return bytes(block)
-
-
-def tdx_fixture(
-    root: Path,
+def synthetic_records_document(
     market_date="2026-12-07",
     *,
     received_at="2026-12-07T14:24:03+00:00",
-    tamper=False,
-) -> Path:
-    root.mkdir(parents=True, exist_ok=True)
-    ymd = market_date.replace("-", "")[2:]
-    rows = [
-        ("sh", b"600000", 0, "浦发银行", 10.0, 11.0, 20, 200.0),
-        ("sh", b"000001", 1, "上证指数", 100.0, 101.0, 10, 100.0),
-        ("sz", b"000001", 0, "平安银行", 20.0, 19.0, 30, 300.0),
-        ("sz", b"399001", 1, "深证成指", 200.0, 202.0, 10, 100.0),
+    package_body: bytes,
+    rows=None,
+) -> dict:
+    rows = FIXTURE_ROWS if rows is None else rows
+    records = [
+        {
+            "market": market,
+            "code": code,
+            "name": name,
+            "prev_close": prev,
+            "close": close,
+            "volume": volume,
+            "amount": amount,
+            "price_state": state,
+            "price_basis": "UNADJUSTED",
+            "volume_unit": "SHARES",
+            "amount_unit": "CNY",
+        }
+        for market, code, name, prev, close, volume, amount, state in rows
     ]
-    with zipfile.ZipFile(root / "tdx-package.zip", "w") as archive:
-        for market in ("sh", "sz", "bj"):
-            selected = [row for row in rows if row[0] == market]
-            cod = b"".join(cod_record(code, seq, name) for _, code, seq, name, *_ in selected)
-            md1 = b"".join(md1_block(prev, close, volume, amount) for _, _, _, _, prev, close, volume, amount in selected)
-            if market == "sh":
-                cod += raw_name_cod_record(b"600001", 2, b"\xc9")
-                md1 += md1_block(0.0, 0.0, 0, 0.0)
-            archive.writestr(f"{market}{ymd}.cod", cod)
-            archive.writestr(f"{market}{ymd}.md1", md1)
-    raw = (root / "tdx-package.zip").read_bytes()
-    write_json(root / "evidence.json", {
-        "schema": facts.TDX_EVIDENCE_SCHEMA,
+    return {
+        "schema": facts.RECORDS_SCHEMA,
+        "adapter_revision": "test-adapter.v1",
         "provider": "tdx",
+        "capability": "tdx.daily.package",
+        "parser": "astock.tdx",
         "market_date": market_date,
         "received_at": received_at,
         "endpoint": "https://example.test/package.zip",
         "http_status": 200,
         "status": "SUCCESS",
-        "raw_sha256": hashlib.sha256(raw).hexdigest(),
-        "raw_bytes": len(raw),
-        "record_count": 5,
-        "priced_count": 4,
-        "entries": {},
-    })
+        "reason": "",
+        "raw_sha256": hashlib.sha256(package_body).hexdigest(),
+        "raw_bytes": len(package_body),
+        "record_count": len(records),
+        "priced_count": sum(1 for r in records if r["price_state"] == "PRICED"),
+        "records": records,
+    }
+
+
+def synthetic_package_body() -> bytes:
+    """Opaque synthetic bytes standing in for retained package data.
+
+    P11 never parses these bytes; they exist so the digest binding between
+    the records document and the retained package can be exercised.
+    """
+    return b"P11-SYNTHETIC-TDX-PACKAGE-BYTES"
+
+
+def astock_fixture(
+    root: Path,
+    market_date="2026-12-07",
+    *,
+    received_at="2026-12-07T14:24:03+00:00",
+    tamper=False,
+    rows=None,
+) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    body = synthetic_package_body()
+    (root / facts.PACKAGE_NAME).write_bytes(body)
+    document = synthetic_records_document(market_date, received_at=received_at, package_body=body, rows=rows)
+    write_json(root / facts.RECORDS_NAME, document)
     if tamper:
-        with zipfile.ZipFile(root / "tdx-package.zip", "a") as archive:
-            archive.writestr("tamper.txt", "tamper")
+        (root / facts.PACKAGE_NAME).write_bytes(body + b"tamper")
     return root
 
 
-def build(contract, tdx, **kwargs):
+def build(contract, receipt, **kwargs):
     kwargs.setdefault("seal_at", "2026-12-08T09:29:00+08:00")
     return facts.build_facts(
         contract_path=contract,
         market_date="2026-12-07",
-        tdx_receipt=tdx,
+        tdx_receipt=receipt,
         generated_at=facts.datetime(2026, 12, 8, 1, 0, tzinfo=facts.timezone.utc),
         **kwargs,
     )
 
 
-def test_tdx_package_computes_breadth_turnover_and_indexes(tmp_path):
+def test_astock_records_compute_breadth_turnover_and_indexes(tmp_path):
     contract = contract_file(tmp_path)
-    tdx = tdx_fixture(tmp_path / "tdx")
-    out = build(contract, tdx)
+    receipt = astock_fixture(tmp_path / "tdx")
+    out = build(contract, receipt)
     assert out["source_used"] == "tdx-daily-package"
     assert out["breadth"]["advancing"] == 1
     assert out["breadth"]["declining"] == 1
     assert out["breadth"]["unchanged"] == 0
     assert out["turnover"]["amount_cny"] == "500.0"
-    # 600000 + 000001 + the zero-priced suspended 600001-style fixture row
+    # 600000 + 000001 + the zero-priced suspended fixture row
     assert out["stock_universe"]["rows"] == 3
     assert out["stock_universe"]["priced_rows"] == 2
     assert len(out["broad_indexes"]) == 2
     assert out["broad_indexes"][0]["change_ratio"] == "0.01"
+    assert out["provenance"]["parser"] == "astock.tdx"
 
 
 def test_computed_snapshot_passes_consumer_validation(tmp_path):
-    # The strict consumer gate must accept the adapter's own output extended
-    # to the four-index production scope, protecting against a producer whose
-    # own facts would be rejected downstream.
     contract = contract_file(tmp_path)
-    tdx = tdx_fixture(tmp_path / "tdx")
-    out = build(contract, tdx)
+    receipt = astock_fixture(tmp_path / "tdx")
+    out = build(contract, receipt)
     facts.validate_facts_snapshot(
         {**out, "broad_indexes": out["broad_indexes"] * 2},
         seal_at="2026-12-08T09:29:00+08:00",
@@ -152,35 +158,44 @@ def test_computed_snapshot_passes_consumer_validation(tmp_path):
 
 def test_digest_or_member_tamper_fails_closed(tmp_path):
     contract = contract_file(tmp_path)
-    tdx = tdx_fixture(tmp_path / "tdx", tamper=True)
+    receipt = astock_fixture(tmp_path / "tdx", tamper=True)
     with pytest.raises(facts.MarketFactsError, match="NO_VERIFIED_MARKET_PACKAGE"):
-        build(contract, tdx)
+        build(contract, receipt)
 
 
 def test_wrong_market_date_fails_closed(tmp_path):
     contract = contract_file(tmp_path)
-    tdx = tdx_fixture(tmp_path / "tdx", market_date="2026-12-04")
+    receipt = astock_fixture(tmp_path / "tdx", market_date="2026-12-04")
     with pytest.raises(facts.MarketFactsError, match="TDX_MARKET_DATE_MISMATCH"):
-        build(contract, tdx)
+        build(contract, receipt)
 
 
 def test_late_or_missing_receipt_clock_fails_closed(tmp_path):
     contract = contract_file(tmp_path)
-    tdx = tdx_fixture(tmp_path / "tdx", received_at="2026-12-08T09:30:00+08:00")
+    receipt = astock_fixture(tmp_path / "tdx", received_at="2026-12-08T09:30:00+08:00")
     with pytest.raises(facts.MarketFactsError, match="RECEIVED_AFTER_SEAL"):
-        build(contract, tdx, seal_at="2026-12-08T09:29:00+08:00")
-    tdx_missing = tdx_fixture(tmp_path / "tdx-missing", received_at="")
+        build(contract, receipt, seal_at="2026-12-08T09:29:00+08:00")
+    receipt_missing = astock_fixture(tmp_path / "tdx-missing", received_at="")
     with pytest.raises(facts.MarketFactsError, match="RECEIVED_AT_MISSING"):
-        build(contract, tdx_missing, seal_at="2026-12-08T09:29:00+08:00")
+        build(contract, receipt_missing, seal_at="2026-12-08T09:29:00+08:00")
 
 
 def test_coverage_floor_and_no_package_fail_closed(tmp_path):
     contract = contract_file(tmp_path, minimum=99)
-    tdx = tdx_fixture(tmp_path / "tdx")
+    receipt = astock_fixture(tmp_path / "tdx")
     with pytest.raises(facts.MarketFactsError, match="STOCK_ROW_COUNT_BELOW_CONTRACT"):
-        build(contract, tdx)
+        build(contract, receipt)
     with pytest.raises(facts.MarketFactsError, match="tdx-receipt-not-configured"):
         build(contract, None)
+
+
+def test_record_rows_are_type_checked(tmp_path):
+    corrupt_rows = [list(row) for row in FIXTURE_ROWS]
+    corrupt_rows[0][3] = True  # prev_close as a JSON boolean
+    contract = contract_file(tmp_path)
+    receipt = astock_fixture(tmp_path / "tdx", rows=[tuple(row) for row in corrupt_rows])
+    with pytest.raises(facts.MarketFactsError, match="NO_VERIFIED_MARKET_PACKAGE"):
+        build(contract, receipt)
 
 
 def test_second_source_path_is_not_reachable(tmp_path):
@@ -189,9 +204,9 @@ def test_second_source_path_is_not_reachable(tmp_path):
         **json.loads(contract.read_text()),
         "source_priority": ["daily-ready-1d", "tdx-daily-package"],
     })
-    tdx = tdx_fixture(tmp_path / "tdx")
+    receipt = astock_fixture(tmp_path / "tdx")
     with pytest.raises(facts.MarketFactsError, match="TDX_ONLY_SOURCE_CONTRACT_REQUIRED"):
-        build(contract, tdx)
+        build(contract, receipt)
 
 
 def snapshot_fixture() -> dict:
@@ -391,12 +406,7 @@ def test_digest_valid_type_corrupt_snapshots_degrade_without_raise(tmp_path):
 
 
 def test_digest_valid_breadth_must_reconcile_with_priced_rows(tmp_path):
-    """Breadth counts must sum exactly to the declared priced universe.
-
-    Real packages satisfy advancing + declining + unchanged == priced_rows;
-    anything else is semantically corrupt even when every single count passes
-    its per-field range check.
-    """
+    """Breadth counts must sum exactly to the declared priced universe."""
     cases = {
         "sum-mismatch": lambda s: s["breadth"].update({"advancing": 999999}),
         "negative-priced": lambda s: s["stock_universe"].update({"priced_rows": -1}),
@@ -417,7 +427,7 @@ def test_digest_valid_breadth_must_reconcile_with_priced_rows(tmp_path):
 def test_produce_sealed_market_member_writes_member(tmp_path):
     contract = contract_file(tmp_path)
     root = tmp_path / "receipts"
-    tdx_fixture(root / "20261207")
+    astock_fixture(root / "20261207")
     sealed = tmp_path / "sealed"
     sealed.mkdir()
     written = facts.produce_sealed_market_member(
@@ -437,7 +447,7 @@ def test_produce_sealed_market_member_writes_member(tmp_path):
 def test_produce_sealed_market_member_omits_member_on_unqualified_input(tmp_path):
     contract = contract_file(tmp_path)
     root = tmp_path / "receipts"
-    tdx_fixture(root / "20261207", market_date="2026-12-04")
+    astock_fixture(root / "20261207", market_date="2026-12-04")
     sealed = tmp_path / "sealed"
     sealed.mkdir()
     written = facts.produce_sealed_market_member(
@@ -457,7 +467,7 @@ def test_produce_sealed_market_member_omits_member_on_unqualified_input(tmp_path
         receipt_root=root,
     )
     assert written is None
-    tdx_fixture(root / "20261207", received_at="2026-12-08T09:31:00+08:00")
+    astock_fixture(root / "20261207", received_at="2026-12-08T09:31:00+08:00")
     written = facts.produce_sealed_market_member(
         sealed_dir=sealed,
         market_date="2026-12-07",
@@ -479,3 +489,56 @@ def test_produce_sealed_market_member_missing_contract_is_inert(tmp_path):
     )
     assert written is None
     assert not (sealed / "MARKET-FACTS.json").exists()
+
+
+# --- synthetic TDX binary fixtures, used only to exercise the Astock parser
+# --- through the container-side adapter during node validation. The P11
+# --- consumer itself never reads these structures.
+
+
+def cod_record(code: bytes, sequence: int, name: str) -> bytes:
+    record = bytearray(150)
+    record[:6] = code
+    struct.pack_into("<H", record, 32, sequence)
+    encoded = name.encode("gbk")
+    record[40:40 + len(encoded)] = encoded
+    return bytes(record)
+
+
+def md1_block(previous: float, close: float, volume: int, amount: float) -> bytes:
+    block = bytearray(512)
+    struct.pack_into("<d", block, 4, previous)
+    struct.pack_into("<d", block, 12, close)
+    struct.pack_into("<d", block, 20, close)
+    struct.pack_into("<d", block, 28, close)
+    struct.pack_into("<d", block, 36, close)
+    struct.pack_into("<Q", block, 56, volume)
+    struct.pack_into("<d", block, 72, amount)
+    return bytes(block)
+
+
+def build_synthetic_tdx_zip(path: Path, market_date="2026-12-07", *, stock_rows=120) -> Path:
+    """Write one synthetic vendor-layout zip for offline Astock parser input.
+
+    Rows are generated, not real market data. Enough priced rows are emitted
+    to satisfy the parser's per-market floors without copying real packages.
+    """
+    ymd = market_date.replace("-", "")[2:]
+    rows: dict[str, list] = {"sh": [], "sz": [], "bj": []}
+    rows["sh"].append((b"000001", "上证指数", 100.0, 101.0, 10, 100.0))
+    rows["sz"].append((b"399001", "深证成指", 200.0, 202.0, 10, 100.0))
+    for index in range(stock_rows):
+        rows["sh"].append((b"600" + f"{index:03d}".encode()[-3:], "合成沪股", 10.0, 11.0, 20, 200.0))
+    for index in range(stock_rows):
+        rows["sz"].append((b"000" + f"{index + 100:03d}".encode()[-3:], "合成深股", 20.0, 19.0, 30, 300.0))
+    with zipfile.ZipFile(path, "w") as archive:
+        for market in ("sh", "sz", "bj"):
+            selected = rows[market]
+            cod = b"".join(cod_record(code, seq, name) for seq, (code, name, *_rest) in enumerate(selected))
+            md1 = b"".join(
+                md1_block(prev, close, volume, amount)
+                for (_code, _name, prev, close, volume, amount) in selected
+            )
+            archive.writestr(f"{market}{ymd}.cod", cod)
+            archive.writestr(f"{market}{ymd}.md1", md1)
+    return path

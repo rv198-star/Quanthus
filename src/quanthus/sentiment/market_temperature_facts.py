@@ -1,7 +1,10 @@
-"""Build P11's bounded market-temperature input from one verified TDX daily package.
+"""Build P11's bounded market-temperature input from Astock-parsed TDX records.
 
-The adapter is read-only. It never refreshes market data, repairs a collection
-job, or treats a partial work directory as publishable input.
+The Astock service owns the TDX request, transport and binary parsing. This
+consumer module never parses vendor bytes and never downloads or repairs
+market data. It validates the serialized record document produced inside the
+pinned Astock container, binds it to the retained package bytes by digest,
+computes the five-plus-one minimum facts, and emits the sealed member.
 """
 
 from __future__ import annotations
@@ -9,12 +12,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import os
 import re
-import struct
 import tempfile
-import zipfile
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -23,7 +23,9 @@ from typing import Any, Mapping
 
 SCHEMA = "quanthus.sentiment.market-temperature-facts.v1"
 CONTRACT_SCHEMA = "quanthus.sentiment.market-temperature-minimum.v1"
-TDX_EVIDENCE_SCHEMA = "tdx-presence-evidence.v1"
+RECORDS_SCHEMA = "quanthus.sentiment.astock-tdx-package-records.v1"
+RECORDS_NAME = "astock-package-records.json"
+PACKAGE_NAME = "tdx-package.zip"
 _CODE = re.compile(r"[0-9]{6}")
 BJT = timezone(timedelta(hours=8))
 
@@ -87,14 +89,24 @@ def load_contract(path: Path) -> dict[str, Any]:
     return contract
 
 
-def _decimal(value: Any, field: str) -> Decimal:
+def _strict_decimal(value: Any, field: str) -> Decimal:
+    """Parse a schema-declared numeric string, rejecting bools and numbers."""
+
+    if isinstance(value, bool) or not isinstance(value, str) or not value:
+        raise MarketFactsError(f"MARKET_FACTS_FIELD_TYPE_INVALID:{field}")
     try:
-        result = Decimal(str(value))
-    except Exception as exc:  # noqa: BLE001 - exact input validation
-        raise MarketFactsError(f"INVALID_DECIMAL:{field}") from exc
+        result = Decimal(value)
+    except InvalidOperation as exc:
+        raise MarketFactsError(f"MARKET_FACTS_FIELD_TYPE_INVALID:{field}") from exc
     if not result.is_finite():
-        raise MarketFactsError(f"NONFINITE_DECIMAL:{field}")
+        raise MarketFactsError(f"MARKET_FACTS_VALUE_NONFINITE:{field}")
     return result
+
+
+def _strict_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise MarketFactsError(f"MARKET_FACTS_FIELD_TYPE_INVALID:{field}")
+    return value
 
 
 @dataclass(frozen=True)
@@ -117,124 +129,88 @@ class SourceFacts:
     provenance: dict[str, Any]
 
 
-def _decode_gbk(value: bytes, market: str, code: str) -> str | None:
-    try:
-        return value.split(b"\x00", 1)[0].decode("gbk").strip() or None
-    except UnicodeDecodeError as exc:
-        raise MarketFactsError(f"INVALID_TDX_NAME:{market}.{code}") from exc
+def _record_row(row: Any, index: int) -> DailyBar:
+    if not isinstance(row, Mapping):
+        raise MarketFactsError(f"TDX_RECORD_ROW_TYPE_INVALID:{index}")
+    market = row.get("market")
+    code = row.get("code")
+    if market not in ("sh", "sz", "bj") or not isinstance(code, str) or not _CODE.fullmatch(code):
+        raise MarketFactsError(f"TDX_RECORD_IDENTITY_INVALID:{index}")
+    close = _strict_decimal(row.get("close"), f"records[{index}].close")
+    previous_close = _strict_decimal(row.get("prev_close"), f"records[{index}].prev_close")
+    amount = _strict_decimal(row.get("amount"), f"records[{index}].amount")
+    if close < 0 or previous_close < 0 or amount < 0:
+        raise MarketFactsError(f"TDX_RECORD_VALUE_NEGATIVE:{index}")
+    volume = _strict_int(row.get("volume"), f"records[{index}].volume")
+    if volume < 0:
+        raise MarketFactsError(f"TDX_RECORD_VALUE_NEGATIVE:{index}")
+    state = row.get("price_state")
+    if state not in ("PRICED", "ZERO", "UNPRICED"):
+        raise MarketFactsError(f"TDX_RECORD_STATE_INVALID:{index}")
+    if close > 0 and state != "PRICED":
+        raise MarketFactsError(f"TDX_RECORD_STATE_INCONSISTENT:{index}")
+    return DailyBar(
+        market=market,
+        code=code,
+        close=close,
+        previous_close=previous_close,
+        volume=volume,
+        amount=amount,
+        price_state=state,
+    )
 
 
-def _parse_tdx_market(archive: zipfile.ZipFile, market: str, compact_date: str) -> list[DailyBar]:
-    cod_name = f"{market}{compact_date[2:]}.cod"
-    md1_name = f"{market}{compact_date[2:]}.md1"
-    names = set(archive.namelist())
-    if market == "bj" and cod_name not in names and md1_name not in names:
-        return []
-    if cod_name not in names or md1_name not in names:
-        raise MarketFactsError(f"MISSING_TDX_MARKET:{market}")
-    cod, md1 = archive.read(cod_name), archive.read(md1_name)
-    if len(cod) % 150 or len(md1) % 512:
-        raise MarketFactsError(f"MISALIGNED_TDX_BLOCK:{market}")
-    code_count, block_count = len(cod) // 150, len(md1) // 512
-    if code_count != block_count:
-        raise MarketFactsError(f"TDX_BLOCK_COUNT_MISMATCH:{market}")
-    rows: list[DailyBar] = []
-    seen_codes: set[str] = set()
-    seen_sequences: set[int] = set()
-    for offset in range(0, len(cod), 150):
-        record = cod[offset : offset + 150]
-        code = record[:6].rstrip(b"\x00 ").decode("ascii", "replace")
-        if not _CODE.fullmatch(code):
-            raise MarketFactsError(f"INVALID_TDX_CODE:{market}.{code!r}")
-        sequence = struct.unpack("<H", record[32:34])[0]
-        if code in seen_codes or sequence in seen_sequences or sequence >= block_count:
-            raise MarketFactsError(f"DUPLICATE_OR_OOB_TDX_BLOCK:{market}.{code}")
-        seen_codes.add(code)
-        seen_sequences.add(sequence)
-        block = md1[sequence * 512 : (sequence + 1) * 512]
-        if len(block) != 512:
-            raise MarketFactsError(f"OOB_TDX_BLOCK:{market}.{code}")
-        previous_close, opening, high, low, close, amount = (
-            struct.unpack("<d", block[4:12])[0],
-            struct.unpack("<d", block[12:20])[0],
-            struct.unpack("<d", block[20:28])[0],
-            struct.unpack("<d", block[28:36])[0],
-            struct.unpack("<d", block[36:44])[0],
-            struct.unpack("<d", block[72:80])[0],
-        )
-        if not all(math.isfinite(value) for value in (previous_close, opening, high, low, close, amount)):
-            raise MarketFactsError(f"NONFINITE_TDX_VALUE:{market}.{code}")
-        if min(previous_close, opening, high, low, close, amount) < 0:
-            raise MarketFactsError(f"NEGATIVE_TDX_VALUE:{market}.{code}")
-        volume = struct.unpack("<Q", block[56:64])[0]
-        if close > 0:
-            # Zero/suspended vendor rows may truncate the final GBK byte in
-            # their display-name field. Names are diagnostic only and are not
-            # part of the market-facts contract, so validate them only for
-            # priced rows.
-            _decode_gbk(record[40:72], market, code)
-        rows.append(
-            DailyBar(
-                market=market,
-                code=code,
-                close=Decimal(str(round(close, 4))),
-                previous_close=Decimal(str(round(previous_close, 4))),
-                volume=volume,
-                amount=Decimal(str(round(amount, 2))),
-                price_state="PRICED" if close > 0 else "ZERO",
-            )
-        )
-    return rows
+def load_astock_tdx_records(receipt_dir: Path, market_date: str) -> SourceFacts:
+    """Load and validate one Astock-parsed TDX record document.
 
+    The document is accepted only when its declared schema, provider success,
+    market date, retained package digest and internal counts all agree. Every
+    row is type- and range-checked so corrupt input fails closed here instead
+    of reaching aggregation.
+    """
 
-def parse_tdx_archive(package_path: Path, market_date: str) -> list[DailyBar]:
-    """Parse one TDX daily archive into rows or raise a bounded error."""
-
-    compact_date = market_date.replace("-", "")
-    try:
-        with zipfile.ZipFile(package_path) as archive:
-            rows = []
-            for market in ("sh", "sz", "bj"):
-                rows.extend(_parse_tdx_market(archive, market, compact_date))
-    except (OSError, zipfile.BadZipFile, EOFError, KeyError, struct.error) as exc:
-        raise MarketFactsError("INVALID_TDX_PACKAGE") from exc
-    return rows
-
-
-def load_tdx_daily_package(receipt_dir: Path, market_date: str) -> SourceFacts:
-    evidence_path = receipt_dir / "evidence.json"
-    package_path = receipt_dir / "tdx-package.zip"
-    evidence = read_json(evidence_path)
-    if evidence.get("schema") != TDX_EVIDENCE_SCHEMA:
-        raise MarketFactsError("TDX_EVIDENCE_SCHEMA_MISMATCH")
-    if evidence.get("provider") != "tdx" or evidence.get("status") != "SUCCESS":
-        raise MarketFactsError("TDX_EVIDENCE_NOT_SUCCESS")
-    if evidence.get("market_date") != market_date:
+    document_path = receipt_dir / RECORDS_NAME
+    package_path = receipt_dir / PACKAGE_NAME
+    if not document_path.is_file():
+        raise MarketFactsError("ASTOCK_RECORDS_MISSING")
+    document = read_json(document_path)
+    if document.get("schema") != RECORDS_SCHEMA:
+        raise MarketFactsError("ASTOCK_RECORDS_SCHEMA_MISMATCH")
+    if document.get("parser") != "astock.tdx":
+        raise MarketFactsError("ASTOCK_RECORDS_NOT_ASTOCK_PARSED")
+    if document.get("provider") != "tdx" or document.get("status") != "SUCCESS":
+        raise MarketFactsError("ASTOCK_RECORDS_NOT_SUCCESS")
+    if document.get("market_date") != market_date:
         raise MarketFactsError("TDX_MARKET_DATE_MISMATCH")
     if not package_path.is_file():
         raise MarketFactsError("TDX_PACKAGE_MISSING")
     body = package_path.read_bytes()
-    if len(body) != evidence.get("raw_bytes") or hashlib.sha256(body).hexdigest() != evidence.get("raw_sha256"):
+    if len(body) != document.get("raw_bytes") or hashlib.sha256(body).hexdigest() != document.get("raw_sha256"):
         raise MarketFactsError("TDX_PACKAGE_DIGEST_MISMATCH")
-    rows = parse_tdx_archive(package_path, market_date)
-    if len(rows) != evidence.get("record_count"):
+    rows_raw = document.get("records")
+    if not isinstance(rows_raw, list):
+        raise MarketFactsError("ASTOCK_RECORDS_ROWS_TYPE_INVALID")
+    bars = tuple(_record_row(row, index) for index, row in enumerate(rows_raw))
+    if len(bars) != document.get("record_count"):
         raise MarketFactsError("TDX_RECORD_COUNT_MISMATCH")
-    priced = sum(row.price_state == "PRICED" for row in rows)
-    if priced != evidence.get("priced_count"):
+    priced = sum(row.price_state == "PRICED" for row in bars)
+    if priced != document.get("priced_count"):
         raise MarketFactsError("TDX_PRICED_COUNT_MISMATCH")
     return SourceFacts(
         source_kind="tdx-daily-package",
         market_date=market_date,
-        received_at=str(evidence.get("received_at") or ""),
-        bars=tuple(rows),
+        received_at=str(document.get("received_at") or ""),
+        bars=bars,
         provenance={
             "receipt_dir": str(receipt_dir),
-            "endpoint": evidence.get("endpoint"),
-            "http_status": evidence.get("http_status"),
-            "raw_sha256": evidence.get("raw_sha256"),
-            "raw_bytes": evidence.get("raw_bytes"),
-            "record_count": evidence.get("record_count"),
-            "priced_count": evidence.get("priced_count"),
+            "endpoint": document.get("endpoint"),
+            "http_status": document.get("http_status"),
+            "raw_sha256": document.get("raw_sha256"),
+            "raw_bytes": document.get("raw_bytes"),
+            "record_count": document.get("record_count"),
+            "priced_count": document.get("priced_count"),
+            "parser": document.get("parser"),
+            "adapter_revision": document.get("adapter_revision"),
         },
     )
 
@@ -267,8 +243,7 @@ def compute_facts(
     amount = sum((row.amount for row in stocks), Decimal(0))
     volume = sum(row.volume for row in stocks)
 
-    index_rows = source.bars
-    by_identity = {(row.market, row.code): row for row in index_rows}
+    by_identity = {(row.market, row.code): row for row in source.bars}
     indexes = []
     missing_indexes = []
     for spec in contract["broad_indexes"]:
@@ -337,7 +312,7 @@ def select_source(
     if tdx_receipt is None:
         raise MarketFactsError("NO_VERIFIED_MARKET_PACKAGE:tdx-receipt-not-configured")
     try:
-        return load_tdx_daily_package(tdx_receipt, market_date)
+        return load_astock_tdx_records(tdx_receipt, market_date)
     except (MarketFactsError, OSError, KeyError, TypeError, ValueError) as exc:
         raise MarketFactsError("NO_VERIFIED_MARKET_PACKAGE:" + str(exc)) from exc
 
@@ -348,7 +323,7 @@ def parse_instant(value: str, field: str) -> datetime:
     except (TypeError, ValueError) as exc:
         raise MarketFactsError(f"INVALID_INSTANT:{field}") from exc
     if parsed.tzinfo is None:
-        raise MarketFactsError(f"TIMEZONE_REQUIRED:{field}")
+        raise MarketFactsError("TIMEZONE_REQUIRED:{field}")
     return parsed
 
 
@@ -369,26 +344,6 @@ def enforce_seal_cutoff(source: SourceFacts, seal_at: str) -> None:
 
 def sha256_bytes(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()
-
-
-def _strict_decimal(value: Any, field: str) -> Decimal:
-    """Parse a schema-declared numeric string, rejecting bools and numbers."""
-
-    if isinstance(value, bool) or not isinstance(value, str) or not value:
-        raise MarketFactsError(f"MARKET_FACTS_FIELD_TYPE_INVALID:{field}")
-    try:
-        result = Decimal(value)
-    except InvalidOperation as exc:
-        raise MarketFactsError(f"MARKET_FACTS_FIELD_TYPE_INVALID:{field}") from exc
-    if not result.is_finite():
-        raise MarketFactsError(f"MARKET_FACTS_VALUE_NONFINITE:{field}")
-    return result
-
-
-def _strict_int(value: Any, field: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise MarketFactsError(f"MARKET_FACTS_FIELD_TYPE_INVALID:{field}")
-    return value
 
 
 def validate_facts_snapshot(
@@ -511,10 +466,11 @@ def produce_sealed_market_member(
 ) -> Path | None:
     """Write MARKET-FACTS.json into the sealed folder before digest binding.
 
-    Returns the written path when a same-session, in-time, contract-complete TDX
-    package exists; any missing, wrong-day, late, corrupt or below-coverage input
-    returns None so the sealer simply omits the member. Nothing is collected,
-    repaired or backfilled here; the receipt directory is read-only input.
+    Returns the written path when a same-session, in-time, contract-complete
+    Astock-parsed package exists; any missing, wrong-day, late, corrupt or
+    below-coverage input returns None so the sealer simply omits the member.
+    Nothing is collected, parsed, repaired or backfilled here; the receipt
+    directory is read-only input.
     """
 
     if contract_path is None or not contract_path.is_file():

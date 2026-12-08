@@ -73,6 +73,9 @@ configuration, not code constants. `astock-daily.env` may set
 `ASTOCK_RETRY_WAIT_SECONDS`, `ASTOCK_BATCH_SIZE`, `ASTOCK_BATCH_MEMORY_MB`,
 `ASTOCK_BATCH_CPU_MILLIS`, `ASTOCK_BATCH_TIMEOUT_SECONDS` and
 `ASTOCK_TDX_TIMEOUT_SECONDS`; the defaults reproduce CN01 behaviour exactly.
+`ASTOCK_BATCH_PACE_SECONDS` (default 0) sets a minimum wall-clock duration per
+batch slot: a slow backup node uses a small positive pace so one round's work
+spreads across the retry interval instead of bursting through it and idling.
 The systemd timer's `OnCalendar` must match `ASTOCK_COLLECTION_START` — a
 slow backup node (for example oci-1c) pairs an earlier timer with longer retry
 spacing and smaller batches; see the example file for the slow-backup profile.

@@ -89,6 +89,12 @@ def tdx_timeout() -> float:
     return float(_int_env("ASTOCK_TDX_TIMEOUT_SECONDS", 180, 30, 900))
 
 
+def batch_pace() -> float:
+    """Minimum wall-clock seconds per batch slot within a round."""
+
+    return float(_int_env("ASTOCK_BATCH_PACE_SECONDS", 0, 0, 3600))
+
+
 def _time_env(name: str, default: str) -> time:
     value = os.environ.get(name, default)
     match = re.fullmatch(r"([0-9]{2}):([0-9]{2})", value)
@@ -402,6 +408,8 @@ def collect_pending(
     size = batch_size()
     width = batch_width(len(requests), size)
     outer_timeout, inner_timeout = batch_timeouts()
+    pace = batch_pace()
+    slot_start = now()
     for offset in range(0, len(requests), size):
         full_batch = requests[offset:offset + size]
         batch_number = offset // size
@@ -454,6 +462,11 @@ def collect_pending(
         if rows:
             _write_canonical_batch(root, batch_number, full_batch, rows, width)
         all_counts.update(row["status"] for row in rows.values())
+        if pace > 0:
+            slot_start += timedelta(seconds=pace)
+            delay = (slot_start - now()).total_seconds()
+            if delay > 0 and _in_window(cutoff):
+                sleep(delay)
         for row in rows.values():
             if row["status"] != "EMPTY":
                 continue

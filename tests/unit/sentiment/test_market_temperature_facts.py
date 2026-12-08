@@ -129,7 +129,8 @@ def test_tdx_package_computes_breadth_turnover_and_indexes(tmp_path):
     assert out["breadth"]["declining"] == 1
     assert out["breadth"]["unchanged"] == 0
     assert out["turnover"]["amount_cny"] == "500.0"
-    assert out["stock_universe"]["rows"] == 2
+    # 600000 + 000001 + the zero-priced suspended 600001-style fixture row
+    assert out["stock_universe"]["rows"] == 3
     assert out["stock_universe"]["priced_rows"] == 2
     assert len(out["broad_indexes"]) == 2
     assert out["broad_indexes"][0]["change_ratio"] == "0.01"

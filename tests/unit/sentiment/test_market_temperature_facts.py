@@ -517,7 +517,7 @@ def md1_block(previous: float, close: float, volume: int, amount: float) -> byte
     return bytes(block)
 
 
-def build_synthetic_tdx_zip(path: Path, market_date="2026-12-07", *, stock_rows=120) -> Path:
+def build_synthetic_tdx_zip(path: Path, market_date="2026-12-07") -> Path:
     """Write one synthetic vendor-layout zip for offline Astock parser input.
 
     Rows are generated, not real market data. Enough priced rows are emitted
@@ -527,11 +527,13 @@ def build_synthetic_tdx_zip(path: Path, market_date="2026-12-07", *, stock_rows=
     rows: dict[str, list] = {"sh": [], "sz": [], "bj": []}
     rows["sh"].append((b"000001", "上证指数", 100.0, 101.0, 10, 100.0))
     rows["sz"].append((b"399001", "深证成指", 200.0, 202.0, 10, 100.0))
-    for index in range(stock_rows):
-        rows["sh"].append((b"600" + f"{index:03d}".encode()[-3:], "合成沪股", 10.0, 11.0, 20, 200.0))
-    for index in range(stock_rows):
-        rows["sz"].append((b"000" + f"{index + 100:03d}".encode()[-3:], "合成深股", 20.0, 19.0, 30, 300.0))
-    with zipfile.ZipFile(path, "w") as archive:
+    for index in range(10_010):
+        rows["sh"].append((f"6{index:05d}".encode(), "合成沪股", 10.0, 11.0, 20, 200.0))
+    for index in range(3_010):
+        rows["sz"].append((f"00{index:04d}".encode(), "合成深股", 20.0, 19.0, 30, 300.0))
+    for index in range(60):
+        rows["bj"].append((f"83{index:04d}".encode()[-6:], "合成北股", 8.0, 8.5, 5, 40.0))
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for market in ("sh", "sz", "bj"):
             selected = rows[market]
             cod = b"".join(cod_record(code, seq, name) for seq, (code, name, *_rest) in enumerate(selected))

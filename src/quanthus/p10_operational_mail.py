@@ -29,10 +29,10 @@ EVENT_KEYS = {
     "execution_authorized",
 }
 STATUSES = {"complete", "partial", "closed", "busy", "failed"}
-CN01_DAILY_RECEIPTS = (
-    Path("/srv/quanthus/receipts")
-    / f"{os.environ.get('QUANTHUS_NODE', 'cn01')}-daily-collection"
-)
+_NODE = os.environ.get("QUANTHUS_NODE", "cn01")
+if not re.fullmatch(r"[a-z0-9-]{1,32}", _NODE):
+    raise ValueError("QUANTHUS_NODE_INVALID")
+CN01_DAILY_RECEIPTS = Path("/srv/quanthus/receipts") / f"{_NODE}-daily-collection"
 
 
 def atomic(path: Path, value: dict[str, Any]) -> None:

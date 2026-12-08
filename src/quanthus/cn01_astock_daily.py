@@ -20,11 +20,20 @@ from zoneinfo import ZoneInfo
 
 from quanthus import tdx_presence
 
+def _validated_node_id() -> str:
+    """Canonical node id, validated before any path is derived from it."""
+
+    value = os.environ.get("QUANTHUS_NODE", "cn01")
+    if not re.fullmatch(r"[a-z0-9-]{1,32}", value):
+        raise ValueError("QUANTHUS_NODE_INVALID")
+    return value
+
+
 CALENDAR = Path("/srv/quanthus/data/source/calendar/ref_trading_calendar.parquet")
 DAILY = Path("/srv/quanthus/data/daily")
 WORK = Path("/srv/quanthus/work")
 LOCK = Path("/srv/quanthus/run/astock-daily/collect.lock")
-RECEIPTS = Path("/srv/quanthus/receipts") / f"{os.environ.get('QUANTHUS_NODE', 'cn01')}-daily-collection"
+RECEIPTS = Path("/srv/quanthus/receipts") / f"{_validated_node_id()}-daily-collection"
 TDX_PRESENCE_ROOT = RECEIPTS / "tdx-presence"
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _MAX_ROUNDS = 11  # initial pass plus ten retries across the whole day
@@ -104,10 +113,7 @@ def collection_window() -> tuple[time, time]:
 def node_id() -> str:
     """Canonical node id for receipt paths and event identities."""
 
-    value = os.environ.get("QUANTHUS_NODE", "cn01")
-    if not re.fullmatch(r"[a-z0-9-]{1,32}", value):
-        raise ValueError("QUANTHUS_NODE_INVALID")
-    return value
+    return _validated_node_id()
 
 
 _CN01_ROSTER_SIZE = 5225

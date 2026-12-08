@@ -85,7 +85,7 @@ def test_open_date_reaches_market_work_with_resolved_date(
     collected, published = [], []
     monkeypatch.setattr(daily, "read_codes", lambda *_: ("sz.000001",))
 
-    def collect(work, image, market_date, codes, **options):
+    def collect_pending(work, image, market_date, codes, evidence, **options):
         assert bool(options.get("cutoff")) == (arg_date == "scheduled")
         collected.append(market_date)
         return Counter(SUCCESS=2)
@@ -94,7 +94,7 @@ def test_open_date_reaches_market_work_with_resolved_date(
         published.append(summary["market_date"])
         return work
 
-    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "collect_pending", collect_pending)
     monkeypatch.setattr(daily, "publish", publish)
     assert daily.main(run_args(tmp_path, arg_date)) == 0
     assert collected == published == [expected]
@@ -125,12 +125,12 @@ def test_scheduled_retry_budget_and_cutoff_notice(tmp_path, monkeypatch, job_clo
     job_clock[0] = datetime.fromisoformat(f"2026-12-04T{start}:00+08:00")
     called, notices = [], []
 
-    def collect(work, image, market_date, codes, *, cutoff, round_number):
+    def collect_pending(work, image, market_date, codes, evidence, *, cutoff, round_number):
         assert cutoff.isoformat() == "2026-12-04T21:00:00+08:00"
         called.append((round_number, job_clock[0]))
-        return Counter(SUCCESS=1)
+        return Counter(SUCCESS=1, _PENDING=1)
 
-    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "collect_pending", collect_pending)
     monkeypatch.setattr(daily, "publish", lambda *a, **k: pytest.fail("partial job published"))
     monkeypatch.setattr(daily, "notify_failure", lambda event: notices.append(event))
     assert daily.main(run_args(tmp_path, "scheduled")) == 1
@@ -161,11 +161,11 @@ def test_interrupted_round_consumes_budget_and_mail_event_is_stable(
     })
     called, notices = [], []
 
-    def collect(*args, cutoff, round_number):
+    def collect_pending(*args, cutoff, round_number, **kwargs):
         called.append((round_number, job_clock[0]))
-        return Counter()
+        return Counter(_PENDING=1)
 
-    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "collect_pending", collect_pending)
     monkeypatch.setattr(daily, "notify_failure", lambda p: notices.append(p.read_bytes()))
     assert daily.main(run_args(tmp_path, "scheduled")) == 1
     assert daily.main(run_args(tmp_path, "scheduled")) == 1
@@ -173,25 +173,29 @@ def test_interrupted_round_consumes_budget_and_mail_event_is_stable(
     assert len(notices) == 2 and notices[0] == notices[1]
 
 
-def test_retry_reuses_verified_batch_and_preserves_failed_attempt(tmp_path, monkeypatch, job_clock):
-    monkeypatch.setattr(daily, "_BATCH_SIZE", 2)
+def test_retry_reuses_verified_batch_and_redispatches_only_unresolved(tmp_path, monkeypatch, job_clock):
+    monkeypatch.setenv("ASTOCK_BATCH_SIZE", "2")
     called = []
 
     def docker(args, *, stdout, stderr, check, timeout):
-        batch = Path(args[args.index("--requests-json") + 1]).parts[2]
-        called.append(batch)
-        if called == ["batch-000", "batch-001"]:
-            stdout.write(b"partial output")
-            return subprocess.CompletedProcess(args, 1)
+        rel = Path(args[args.index("--requests-json") + 1])
+        batch = rel.parts[-2]
+        called.append(str(rel))
         path = tmp_path / batch
-        requested = json.loads((path / "requests.json").read_bytes())
+        if len(called) == 2:
+            # Round one's second batch dies before producing any output.
+            return subprocess.CompletedProcess(args, 1)
+        requests_file = tmp_path / str(rel).lstrip("/job/")
+        requested = json.loads((tmp_path / str(rel).removeprefix("/job/")).read_bytes())
         rows = []
         for index, item in enumerate(requested):
+            status = "SUCCESS" if batch == "batch-000" else "EMPTY"
             receipt = path / "evidence" / f"{index:03d}-1" / "receipt.json"
             receipt.parent.mkdir(parents=True, exist_ok=True)
-            write_receipt(receipt, item, "EMPTY")
+            write_receipt(receipt, item, status)
             rows.append({
-                "request": item, "status": "EMPTY", "records": [],
+                "request": item, "status": status,
+                "records": [{"close": "1"}] if status == "SUCCESS" else [],
                 "receipt": f"/job/{batch}/evidence/{index:03d}-1/receipt.json",
                 "receipt_sha256": daily.sha(receipt),
             })
@@ -201,11 +205,17 @@ def test_retry_reuses_verified_batch_and_preserves_failed_attempt(tmp_path, monk
     monkeypatch.setattr(daily.subprocess, "run", docker)
     cutoff = job_clock[0] + timedelta(hours=3, minutes=30)
     codes = ("sh.600001", "sz.000001")
-    assert daily.collect(tmp_path, "image", "2026-12-04", codes, cutoff=cutoff) == {"EMPTY": 2}
-    assert daily.collect(tmp_path, "image", "2026-12-04", codes, cutoff=cutoff,
-                         round_number=2) == {"EMPTY": 4}
-    assert called == ["batch-000", "batch-001", "batch-001"]
-    assert (tmp_path / "incomplete/round-02/batch-001/stdout.pending.json").exists()
+    first = daily.collect_pending(tmp_path, "image", "2026-12-04", codes, None, cutoff=cutoff)
+    assert first["SUCCESS"] == 2
+    second = daily.collect_pending(tmp_path, "image", "2026-12-04", codes, None, cutoff=cutoff,
+                                   round_number=2)
+    assert second["SUCCESS"] == 2 and second["EMPTY"] == 2
+    # batch-000 finished round one with SUCCESS rows, so round two only
+    # re-dispatches the still-unresolved rows of batch-001.
+    assert called[0].endswith("batch-000/requests.json")
+    assert called[1].endswith("batch-001/requests.json")
+    assert len(called) == 3 and called[2].endswith("batch-001/requests.json")
+    assert "round-02" in called[2]
 
 
 def test_inflight_batch_is_stopped_when_cutoff_arrives(tmp_path, monkeypatch, job_clock):
@@ -220,7 +230,9 @@ def test_inflight_batch_is_stopped_when_cutoff_arrives(tmp_path, monkeypatch, jo
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(daily.subprocess, "run", docker)
-    assert not daily.collect(tmp_path, "image", "2026-12-04", ("sz.000001",), cutoff=deadline)
+    timed_out = daily.collect_pending(tmp_path, "image", "2026-12-04", ("sz.000001",), None,
+                                      cutoff=deadline)
+    assert not timed_out["SUCCESS"] and not timed_out["EMPTY"] and not timed_out["FAILED"]
     run, stop = calls
     assert run[1] == 2
     assert stop[0][-3:] == ["rm", "-f", run[0][run[0].index("--name") + 1]]
@@ -232,11 +244,11 @@ def test_unconfirmed_container_stop_prevents_any_further_dispatch(
 ):
     called = []
 
-    def collect(*args, **kwargs):
+    def collect_pending(*args, **kwargs):
         called.append(job_clock[0])
         raise daily.BatchCleanupError("fixture")
 
-    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "collect_pending", collect_pending)
     monkeypatch.setattr(daily, "notify_failure", lambda _: None)
     assert daily.main(run_args(tmp_path, "scheduled")) == 1
     job_clock[0] = datetime.fromisoformat("2026-12-04T20:00:00+08:00")
@@ -487,14 +499,14 @@ def test_manual_run_retries_a_failed_round_and_completes(tmp_path, monkeypatch, 
 
 
 def test_manual_exhaustion_reports_without_mail_or_event(tmp_path, monkeypatch, job_clock):
-    def collect(*args, **kwargs):
-        return Counter(FAILED=2)
+    def collect_pending(*args, **kwargs):
+        return Counter(FAILED=2, _PENDING=2)
 
-    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "collect_pending", collect_pending)
     monkeypatch.setattr(daily, "load_tdx_presence", lambda *a: None)
     monkeypatch.setattr(daily, "publish", lambda *a, **k: pytest.fail("incomplete run published"))
     monkeypatch.setattr(daily, "notify_failure", lambda _: pytest.fail("manual runs never mail"))
-    monkeypatch.setattr(daily, "_RETRY_WAIT", timedelta(seconds=1))
+    monkeypatch.setenv("ASTOCK_RETRY_WAIT_SECONDS", "1")
     release = daily.manual_collection(
         argparse.Namespace(image="sha256:" + "a" * 64, source_revision="b" * 40,
                            roster_sha256="c" * 64, roster=tmp_path / "roster.json"),
@@ -540,17 +552,141 @@ def test_manual_resume_reuses_checkpoint_and_verified_release(tmp_path, monkeypa
     })
     calls = []
 
-    def collect(*args, round_number, **kwargs):
+    def collect_pending(*args, round_number, **kwargs):
         calls.append(round_number)
-        return Counter(FAILED=1)
+        return Counter(FAILED=1, _PENDING=1)
 
-    monkeypatch.setattr(daily, "collect", collect)
+    monkeypatch.setattr(daily, "collect_pending", collect_pending)
     monkeypatch.setattr(daily, "load_tdx_presence", lambda *a: None)
     monkeypatch.setattr(daily, "publish", lambda *a, **k: pytest.fail("incomplete run published"))
-    monkeypatch.setattr(daily, "_RETRY_WAIT", timedelta(seconds=1))
+    monkeypatch.setenv("ASTOCK_RETRY_WAIT_SECONDS", "1")
     args = argparse.Namespace(image=identity["image"], source_revision=identity["source_revision"],
                               roster_sha256=identity["roster_sha256"], roster=tmp_path / "roster.json")
     assert daily.manual_collection(args, "2026-12-04") is None
     assert calls == [11]
     saved = json.loads((work / "retry.json").read_bytes())
     assert saved["rounds"] == 11 and saved["identity"] == identity
+
+def test_batch_resources_and_timeouts_come_from_environment(tmp_path, monkeypatch, job_clock):
+    monkeypatch.setenv("ASTOCK_BATCH_MEMORY_MB", "256")
+    monkeypatch.setenv("ASTOCK_BATCH_CPU_MILLIS", "500")
+    monkeypatch.setenv("ASTOCK_BATCH_TIMEOUT_SECONDS", "300")
+    seen = []
+
+    def docker(args, **kwargs):
+        seen.append(args)
+        if "run" in args:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    daily.collect_pending(tmp_path, "image", "2026-12-04", ("sz.000001",), None,
+                          cutoff=job_clock[0] + timedelta(hours=1))
+    run = seen[0]
+    assert run[run.index("--memory") + 1] == "256m"
+    assert run[run.index("--cpus") + 1] == "0.5"
+    assert run[run.index("--timeout") + 1] == "300"
+
+
+def test_batch_size_env_controls_request_partitioning(tmp_path, monkeypatch, job_clock):
+    monkeypatch.setenv("ASTOCK_BATCH_SIZE", "2")
+    seen = []
+
+    def docker(args, **kwargs):
+        seen.append(args)
+        if "run" in args:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    daily.collect_pending(tmp_path, "image", "2026-12-04", ("sh.600001", "sz.000001"), None,
+                          cutoff=job_clock[0] + timedelta(hours=1))
+    assert (tmp_path / "attempts/round-01/batch-000").is_dir()
+    assert (tmp_path / "attempts/round-01/batch-001").is_dir()
+    assert not (tmp_path / "attempts/round-01/batch-002").exists()
+
+
+def test_collection_window_reads_environment(monkeypatch):
+    monkeypatch.setenv("ASTOCK_COLLECTION_START", "15:30")
+    monkeypatch.setenv("ASTOCK_COLLECTION_CUTOFF", "21:00")
+    start, cutoff = daily.collection_window()
+    assert (start.hour, start.minute) == (15, 30)
+    assert (cutoff.hour, cutoff.minute) == (21, 0)
+    monkeypatch.setenv("ASTOCK_COLLECTION_START", "25:00")
+    with pytest.raises(ValueError, match="ASTOCK_COLLECTION_START_INVALID"):
+        daily.collection_window()
+    monkeypatch.setenv("ASTOCK_COLLECTION_START", "21:30")
+    with pytest.raises(ValueError, match="ASTOCK_COLLECTION_WINDOW_INVALID"):
+        daily.collection_window()
+
+
+def test_scheduled_before_window_error_uses_env_start(tmp_path, monkeypatch, job_clock):
+    monkeypatch.setenv("ASTOCK_COLLECTION_START", "15:30")
+    job_clock[0] = datetime.fromisoformat("2026-12-04T15:29:00+08:00")
+    monkeypatch.setattr(daily, "collect_pending",
+                        lambda *a, **k: pytest.fail("dispatched before window"))
+    monkeypatch.setattr(daily, "notify_failure", lambda _: None)
+    assert daily.main(run_args(tmp_path, "scheduled")) == 1
+    job_clock[0] = datetime.fromisoformat("2026-12-04T15:31:00+08:00")
+    monkeypatch.setattr(daily, "collect_pending", lambda *a, **k: Counter(SUCCESS=2))
+    monkeypatch.setattr(daily, "publish", lambda *a, **k: daily.WORK)
+    assert daily.main(run_args(tmp_path, "scheduled")) == 0
+
+
+def test_priced_empty_rows_block_completion_but_absent_empty_is_final(tmp_path, monkeypatch, job_clock):
+    from quanthus.tdx_presence import TdxEvidence
+
+    def docker(args, *, stdout, stderr, check, timeout):
+        rel = Path(args[args.index("--requests-json") + 1])
+        batch = rel.parts[-2]
+        path = tmp_path / batch
+        requested = json.loads((tmp_path / str(rel).removeprefix("/job/")).read_bytes())
+        rows = []
+        for index, item in enumerate(requested):
+            receipt = path / "evidence" / f"{index:03d}-1" / "receipt.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            write_receipt(receipt, item, "EMPTY")
+            rows.append({
+                "request": item, "status": "EMPTY", "records": [],
+                "receipt": f"/job/{batch}/evidence/{index:03d}-1/receipt.json",
+                "receipt_sha256": daily.sha(receipt),
+            })
+        stdout.write(json.dumps({"schema": "baostock-batch-output.v1", "results": rows}).encode())
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    priced = TdxEvidence("2026-12-04", "a" * 64, 1, {"sz.000001": "PRESENT_PRICED"})
+    counts = daily.collect_pending(tmp_path, "image", "2026-12-04", ("sz.000001",), priced,
+                                   cutoff=job_clock[0] + timedelta(hours=1))
+    assert counts["EMPTY"] == 2 and counts["_BLOCKED_EMPTY"] == 2
+
+    for child in sorted(tmp_path.iterdir()):
+        if child.is_dir():
+            import shutil
+            shutil.rmtree(child)
+    absent = TdxEvidence("2026-12-04", "a" * 64, 1, {"sz.000001": "ABSENT"})
+    counts = daily.collect_pending(tmp_path, "image", "2026-12-04", ("sz.000001",), absent,
+                                   cutoff=job_clock[0] + timedelta(hours=1))
+    assert counts["EMPTY"] == 2 and counts["_BLOCKED_EMPTY"] == 0
+
+
+def test_priced_empty_job_never_publishes_and_evidence_reloads_each_round(
+    tmp_path, monkeypatch, job_clock,
+):
+    from quanthus.tdx_presence import TdxEvidence
+    loads = []
+    evidence = TdxEvidence("2026-12-04", "a" * 64, 1, {"sz.000001": "PRESENT_PRICED"})
+
+    def load(market_date, codes):
+        loads.append(market_date)
+        return evidence
+
+    monkeypatch.setattr(daily, "load_tdx_presence", load)
+    monkeypatch.setattr(daily, "collect_pending",
+                        lambda *a, **k: Counter(EMPTY=2, _BLOCKED_EMPTY=2, _PENDING=2))
+    monkeypatch.setattr(daily, "publish", lambda *a, **k: pytest.fail("empty job published"))
+    monkeypatch.setattr(daily, "notify_failure", lambda _: None)
+    monkeypatch.setenv("ASTOCK_RETRY_WAIT_SECONDS", "1")
+    assert daily.main(run_args(tmp_path, "scheduled")) == 1
+    # PRESENT_PRICED evidence amplifies the budget to the full TDX window.
+    assert len(loads) == 21

@@ -26,14 +26,15 @@ The receipt classifies each roster symbol as `PRESENT_PRICED`, `PRESENT_ZERO`,
 TDX task mail.
 
 On an open day the scheduled job has one initial round and up to ten retries,
-with at least ten minutes from the end of one round to the start of the next.
-Retries reuse verified sub-batches; `retry.json` binds the inputs and keeps the
-same round count across restarts. A conflicting checkpoint or unconfirmed
-container stop blocks further automatic dispatch for that date. At 21:00
-Asia/Shanghai the collector stops dispatching, terminates any timed-out batch,
-and does not publish an incomplete release. If the retry budget runs out early,
-the collector waits until 21:00 to record the failure and request one failure
-email. The immutable event and mail receipt are kept separately under
+with at least ten minutes (configurable, see below) from the end of one round
+to the start of the next. Retries reuse verified sub-batches; `retry.json`
+binds the inputs and keeps the same round count across restarts. A conflicting
+checkpoint or unconfirmed container stop blocks further automatic dispatch for
+that date. At the cutoff (21:00 Asia/Shanghai by default) the collector stops
+dispatching, terminates any timed-out batch, and does not publish an
+incomplete release. If the retry budget runs out early, the collector waits
+until the cutoff to record the failure and request one failure email. The
+immutable event and mail receipt are kept separately under
 `/srv/quanthus/receipts/cn01-daily-collection/`. Manual dated backfills share
 the same retry loop: they use the stable `astock-daily-<date>-manual` working
 directory with the identity-bound checkpoint, reuse verified batches across
@@ -41,15 +42,35 @@ restarts, amplify TDX-positive 1d rows with the same budget rules, and stop
 after the bounded rounds without any wall-clock window. Manual dated backfills do not
 send this scheduled deadline notification.
 
-When a verified TDX receipt is available, the collector retains successful
-BaoStock rows and re-dispatches only unresolved requests. A 1d `EMPTY` or
+There is one collection path. Successful BaoStock rows are retained across
+rounds and only unresolved requests are re-dispatched, whether or not TDX
+evidence exists; TDX evidence only changes *how long* rows may retry and
+*which empty rows count as final*. Presence evidence is re-read at the start
+of every round, so a node that starts before the TDX package lands picks it up
+in a later round instead of running the whole job blind. A 1d `EMPTY` or
 `FAILED` row with `PRESENT_PRICED` evidence remains eligible through the full
-17:30–21:00 window. TDX evidence only ever amplifies retries; it never
+collection window. TDX evidence only ever amplifies retries; it never
 suppresses them. EMPTY and FAILED rows of every classification keep the
 ordinary budget exactly as the pre-TDX pipeline behaved, so a wrong or
 outdated classification can cost extra requests but can never strand a row.
-The TDX package supplies existence evidence for that amplification. BaoStock
-remains the published data source, and its 5m requests keep their own contract.
+
+An `EMPTY` row counts as final only when TDX explains it: the security was
+`ABSENT` from the market that day or suspended with zero turnover
+(`PRESENT_ZERO`). An `EMPTY` row that TDX prices (`PRESENT_PRICED`) or cannot
+classify (`UNKNOWN`) means the vendor has not posted the data yet; it blocks
+completion and keeps retrying instead of letting the job publish an empty
+release. Without verified TDX evidence the pre-TDX semantics hold and EMPTY
+rows complete normally, so a TDX outage can never break the main pipeline.
+
+The collection window, retry spacing and batch container budget are node
+configuration, not code constants. `astock-daily.env` may set
+`ASTOCK_COLLECTION_START`/`ASTOCK_COLLECTION_CUTOFF` (HH:MM Asia/Shanghai),
+`ASTOCK_RETRY_WAIT_SECONDS`, `ASTOCK_BATCH_SIZE`, `ASTOCK_BATCH_MEMORY_MB`,
+`ASTOCK_BATCH_CPU_MILLIS`, `ASTOCK_BATCH_TIMEOUT_SECONDS` and
+`ASTOCK_TDX_TIMEOUT_SECONDS`; the defaults reproduce CN01 behaviour exactly.
+The systemd timer's `OnCalendar` must match `ASTOCK_COLLECTION_START` — a
+slow backup node (for example oci-1c) pairs an earlier timer with longer retry
+spacing and smaller batches; see the example file for the slow-backup profile.
 
 For deployment, stage `ops/systemd/astock-daily.timer` and
 `ops/systemd/astock-tdx.timer`, and replace the active

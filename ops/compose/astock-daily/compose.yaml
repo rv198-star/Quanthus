@@ -9,7 +9,9 @@ services:
     group_add:
       - "${DOCKER_GID:-118}"
     env_file:
-      - /srv/quanthus/config/node/cn01/astock-daily/astock-daily.env
+      # Node-scoped runtime configuration. QUANTHUS_NODE comes from the
+      # systemd unit environment and defaults to cn01 for the primary node.
+      - /srv/quanthus/config/node/${QUANTHUS_NODE:-cn01}/astock-daily/astock-daily.env
     environment:
       ASTOCK_DOCKER: docker
       DOCKER_HOST: unix:///var/run/docker.sock

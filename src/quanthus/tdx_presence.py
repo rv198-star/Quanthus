@@ -78,13 +78,11 @@ def should_retry(
         return False
     if status is None:
         return True
-    if frequency == "1d" and status == "EMPTY" and classification != "PRESENT_PRICED":
-        # An answered EMPTY is terminal for suspended (PRESENT_ZERO), absent
-        # and unknown rows alike; a FAILED row instead means no per-request
-        # answer was ever received, so even PRESENT_ZERO rows keep retrying
-        # inside the ordinary budget - BaoStock can still return a zeroed
-        # success row or an EMPTY answer for a suspended symbol.
-        return False
+    # TDX evidence only ever amplifies: PRESENT_PRICED daily rows gain the
+    # extended rounds through in_round_budget. It never suppresses retries -
+    # EMPTY and FAILED rows of every classification retry inside the ordinary
+    # budget exactly as the pre-TDX pipeline did, so a wrong or outdated
+    # classification can cost extra requests but can never strand a row.
     return status in {"FAILED", "EMPTY"}
 
 

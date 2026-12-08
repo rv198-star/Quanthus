@@ -44,8 +44,11 @@ send this scheduled deadline notification.
 When a verified TDX receipt is available, the collector retains successful
 BaoStock rows and re-dispatches only unresolved requests. A 1d `EMPTY` or
 `FAILED` row with `PRESENT_PRICED` evidence remains eligible through the full
-17:30–21:00 window. `PRESENT_ZERO` stops pointless retries for that 1d row.
-The TDX package supplies existence evidence and the retry decision. BaoStock
+17:30–21:00 window. TDX evidence only ever amplifies retries; it never
+suppresses them. EMPTY and FAILED rows of every classification keep the
+ordinary budget exactly as the pre-TDX pipeline behaved, so a wrong or
+outdated classification can cost extra requests but can never strand a row.
+The TDX package supplies existence evidence for that amplification. BaoStock
 remains the published data source, and its 5m requests keep their own contract.
 
 For deployment, stage `ops/systemd/astock-daily.timer` and

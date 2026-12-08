@@ -808,4 +808,176 @@ def test_invalid_node_identity_fails_at_import(tmp_path):
     assert result.returncode != 0
     assert "QUANTHUS_NODE_INVALID" in result.stderr
 
+def test_batch_pace_spreads_dispatch_across_slots(tmp_path, monkeypatch, job_clock):
+    monkeypatch.setenv("ASTOCK_BATCH_PACE_SECONDS", "10")
+    monkeypatch.setenv("ASTOCK_BATCH_SIZE", "1")
+    dispatches = []
+
+    def docker(args, *, stdout, stderr, check, timeout):
+        dispatches.append(job_clock[0])
+        rel = Path(args[args.index("--requests-json") + 1])
+        batch = rel.parts[-2]
+        path = tmp_path / batch
+        requested = json.loads((tmp_path / str(rel).removeprefix("/job/")).read_bytes())
+        rows = []
+        for index, item in enumerate(requested):
+            receipt = path / "evidence" / f"{index:03d}-1" / "receipt.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            write_receipt(receipt, item, "SUCCESS")
+            rows.append({
+                "request": item, "status": "SUCCESS", "records": [{"close": "1"}],
+                "receipt": f"/job/{batch}/evidence/{index:03d}-1/receipt.json",
+                "receipt_sha256": daily.sha(receipt),
+            })
+        stdout.write(json.dumps({"schema": "baostock-batch-output.v1", "results": rows}).encode())
+        job_clock[0] += timedelta(seconds=2)  # each batch takes two seconds
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    cutoff = job_clock[0] + timedelta(hours=1)
+    daily.collect_pending(tmp_path, "image", "2026-12-04", ("sh.600001", "sz.000001"), None,
+                          cutoff=cutoff)
+    # four single-request batches: each takes two seconds then sleeps the
+    # remaining eight, so consecutive dispatches are exactly the pace apart.
+    assert len(dispatches) == 4
+    assert all(
+        b - a == timedelta(seconds=10) for a, b in zip(dispatches, dispatches[1:], strict=False)
+    )
+
+
+def test_batch_pace_zero_dispatches_without_sleeping(tmp_path, monkeypatch, job_clock):
+    started = job_clock[0]
+
+    def docker(args, *, stdout, stderr, check, timeout):
+        rel = Path(args[args.index("--requests-json") + 1])
+        batch = rel.parts[-2]
+        path = tmp_path / batch
+        requested = json.loads((tmp_path / str(rel).removeprefix("/job/")).read_bytes())
+        rows = []
+        for index, item in enumerate(requested):
+            receipt = path / "evidence" / f"{index:03d}-1" / "receipt.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            write_receipt(receipt, item, "SUCCESS")
+            rows.append({
+                "request": item, "status": "SUCCESS", "records": [{"close": "1"}],
+                "receipt": f"/job/{batch}/evidence/{index:03d}-1/receipt.json",
+                "receipt_sha256": daily.sha(receipt),
+            })
+        stdout.write(json.dumps({"schema": "baostock-batch-output.v1", "results": rows}).encode())
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    cutoff = job_clock[0] + timedelta(hours=1)
+    daily.collect_pending(tmp_path, "image", "2026-12-04", ("sz.000001",), None, cutoff=cutoff)
+    assert job_clock[0] == started  # no pacing means no artificial delay
+
+def test_pacing_only_applies_to_real_dispatches_in_sparse_rounds(tmp_path, monkeypatch, job_clock):
+    monkeypatch.setenv("ASTOCK_BATCH_PACE_SECONDS", "10")
+    monkeypatch.setenv("ASTOCK_BATCH_SIZE", "1")
+    dispatches = []
+
+    def docker(args, *, stdout, stderr, check, timeout):
+        dispatches.append(job_clock[0])
+        rel = Path(args[args.index("--requests-json") + 1])
+        batch = rel.parts[-2]
+        path = tmp_path / batch
+        requested = json.loads((tmp_path / str(rel).removeprefix("/job/")).read_bytes())
+        rows = []
+        for index, item in enumerate(requested):
+            receipt = path / "evidence" / f"{index:03d}-1" / "receipt.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            write_receipt(receipt, item, "SUCCESS")
+            rows.append({
+                "request": item, "status": "SUCCESS", "records": [{"close": "1"}],
+                "receipt": f"/job/{batch}/evidence/{index:03d}-1/receipt.json",
+                "receipt_sha256": daily.sha(receipt),
+            })
+        stdout.write(json.dumps({"schema": "baostock-batch-output.v1", "results": rows}).encode())
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    cutoff = job_clock[0] + timedelta(hours=1)
+    codes = ("sh.600001", "sz.000001")
+    # round one: every batch is pending, so pacing applies everywhere.
+    daily.collect_pending(tmp_path, "image", "2026-12-04", codes, None, cutoff=cutoff)
+    first = list(dispatches)
+    assert len(first) == 4
+    assert all(b - a == timedelta(seconds=10) for a, b in zip(first, first[1:], strict=False))
+
+    # round two simulates one lost canonical file: only that batch is still
+    # pending, so it dispatches immediately without paying pace for the
+    # completed slots, and there is no trailing sleep.
+    (tmp_path / "batch-003" / "stdout.json").unlink()
+    dispatches.clear()
+    resumed_at = job_clock[0]
+    daily.collect_pending(tmp_path, "image", "2026-12-04", codes, None, cutoff=cutoff,
+                          round_number=2)
+    assert len(dispatches) == 1
+    assert dispatches[0] == resumed_at
+
+
+def test_all_canonical_resume_never_sleeps(tmp_path, monkeypatch, job_clock):
+    monkeypatch.setenv("ASTOCK_BATCH_PACE_SECONDS", "10")
+    monkeypatch.setenv("ASTOCK_BATCH_SIZE", "1")
+
+    def docker(args, *, stdout, stderr, check, timeout):
+        rel = Path(args[args.index("--requests-json") + 1])
+        batch = rel.parts[-2]
+        path = tmp_path / batch
+        requested = json.loads((tmp_path / str(rel).removeprefix("/job/")).read_bytes())
+        rows = []
+        for index, item in enumerate(requested):
+            receipt = path / "evidence" / f"{index:03d}-1" / "receipt.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            write_receipt(receipt, item, "SUCCESS")
+            rows.append({
+                "request": item, "status": "SUCCESS", "records": [{"close": "1"}],
+                "receipt": f"/job/{batch}/evidence/{index:03d}-1/receipt.json",
+                "receipt_sha256": daily.sha(receipt),
+            })
+        stdout.write(json.dumps({"schema": "baostock-batch-output.v1", "results": rows}).encode())
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    cutoff = job_clock[0] + timedelta(hours=1)
+    codes = ("sh.600001", "sz.000001")
+    daily.collect_pending(tmp_path, "image", "2026-12-04", codes, None, cutoff=cutoff)
+    finished_first = job_clock[0]
+    # every row is already canonical SUCCESS: a resumed process walks all
+    # slots for verification and returns immediately, paying no pace at all.
+    daily.collect_pending(tmp_path, "image", "2026-12-04", codes, None, cutoff=cutoff,
+                          round_number=2)
+    assert job_clock[0] == finished_first
+
+
+def test_cutoff_during_pacing_sleep_stops_the_round(tmp_path, monkeypatch, job_clock):
+    monkeypatch.setenv("ASTOCK_BATCH_PACE_SECONDS", "60")
+    monkeypatch.setenv("ASTOCK_BATCH_SIZE", "1")
+
+    def docker(args, *, stdout, stderr, check, timeout):
+        rel = Path(args[args.index("--requests-json") + 1])
+        batch = rel.parts[-2]
+        path = tmp_path / batch
+        requested = json.loads((tmp_path / str(rel).removeprefix("/job/")).read_bytes())
+        rows = []
+        for index, item in enumerate(requested):
+            receipt = path / "evidence" / f"{index:03d}-1" / "receipt.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            write_receipt(receipt, item, "EMPTY")
+            rows.append({
+                "request": item, "status": "EMPTY", "records": [],
+                "receipt": f"/job/{batch}/evidence/{index:03d}-1/receipt.json",
+                "receipt_sha256": daily.sha(receipt),
+            })
+        stdout.write(json.dumps({"schema": "baostock-batch-output.v1", "results": rows}).encode())
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    cutoff = job_clock[0] + timedelta(seconds=90)
+    counts = daily.collect_pending(tmp_path, "image", "2026-12-04", ("sh.600001", "sz.000001"),
+                                   None, cutoff=cutoff)
+    # the pace would space four dispatches across three minutes, but the
+    # cutoff at 90s ends the round after at most two dispatches.
+    assert job_clock[0] <= cutoff + timedelta(seconds=61)
+
 

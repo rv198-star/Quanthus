@@ -89,6 +89,12 @@ def tdx_timeout() -> float:
     return float(_int_env("ASTOCK_TDX_TIMEOUT_SECONDS", 180, 30, 900))
 
 
+def batch_pace() -> float:
+    """Minimum wall-clock seconds per batch slot within a round."""
+
+    return float(_int_env("ASTOCK_BATCH_PACE_SECONDS", 0, 0, 3600))
+
+
 def _time_env(name: str, default: str) -> time:
     value = os.environ.get(name, default)
     match = re.fullmatch(r"([0-9]{2}):([0-9]{2})", value)
@@ -402,6 +408,12 @@ def collect_pending(
     size = batch_size()
     width = batch_width(len(requests), size)
     outer_timeout, inner_timeout = batch_timeouts()
+    pace = batch_pace()
+    # Pacing constrains only real container dispatches: a slot starts when the
+    # previous dispatch slot started plus pace, so a fast batch absorbs into
+    # its slot and a slow batch overflows naturally. Slots without a request
+    # never advance the clock and cost nothing.
+    slot_start = now()
     for offset in range(0, len(requests), size):
         full_batch = requests[offset:offset + size]
         batch_number = offset // size
@@ -420,6 +432,19 @@ def collect_pending(
         if pending:
             if cutoff is not None and (cutoff - now()).total_seconds() < 1:
                 break
+            if pace > 0:
+                # Sleep in bounded chunks so a long pace still responds to the
+                # cutoff within a minute instead of overrunning the window.
+                while _in_window(cutoff):
+                    remaining_window = (
+                        float("inf") if cutoff is None else (cutoff - now()).total_seconds()
+                    )
+                    delay = min((slot_start - now()).total_seconds(), 60.0, remaining_window)
+                    if delay <= 0:
+                        break
+                    sleep(delay)
+                if not _in_window(cutoff):
+                    break
             attempt = attempts_root / f"batch-{batch_number:0{width}d}"
             (attempt / "evidence").mkdir(parents=True, exist_ok=True)
             write_json(attempt / "requests.json", pending)
@@ -451,6 +476,7 @@ def collect_pending(
                 print(f"BATCH_TIMEOUT: {attempt.name}", file=sys.stderr)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 print(f"BATCH_NOT_ACCEPTED: {attempt.name}: {exc}", file=sys.stderr)
+            slot_start += timedelta(seconds=pace)
         if rows:
             _write_canonical_batch(root, batch_number, full_batch, rows, width)
         all_counts.update(row["status"] for row in rows.values())

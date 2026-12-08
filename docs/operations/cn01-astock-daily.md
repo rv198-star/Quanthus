@@ -59,8 +59,13 @@ An `EMPTY` row counts as final only when TDX explains it: the security was
 (`PRESENT_ZERO`). An `EMPTY` row that TDX prices (`PRESENT_PRICED`) or cannot
 classify (`UNKNOWN`) means the vendor has not posted the data yet; it blocks
 completion and keeps retrying instead of letting the job publish an empty
-release. Without verified TDX evidence the pre-TDX semantics hold and EMPTY
-rows complete normally, so a TDX outage can never break the main pipeline.
+release. Suspended securities still produce a 1d tradestatus=0 row, so a
+legitimate EMPTY only exists for securities missing from the market entirely.
+Every unexplained EMPTY - priced, unclassified, or collected without any
+evidence - therefore means the vendor has not posted yet; it blocks completion
+permanently rather than letting a partial release masquerade as complete.
+A TDX outage degrades to retries and a loud cutoff failure instead of
+silently publishing empty data.
 
 The collection window, retry spacing and batch container budget are node
 configuration, not code constants. `astock-daily.env` may set

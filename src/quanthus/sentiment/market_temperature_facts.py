@@ -464,7 +464,7 @@ def validate_facts_snapshot(
         if not isinstance(row, Mapping):
             raise MarketFactsError(f"MARKET_FACTS_BROAD_INDEX_ROW_TYPE_INVALID:{index}")
         close = _strict_decimal(row.get("close"), f"broad_indexes[{index}].close")
-        if close <= 0 or close > _MAX_INDEX_CLOSE:
+        if close <= 0 or close >= _MAX_INDEX_CLOSE:
             raise MarketFactsError("MARKET_FACTS_BROAD_INDEX_INVALID")
         ratio_value = row.get("change_ratio")
         if ratio_value is not None:

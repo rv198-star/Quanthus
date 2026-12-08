@@ -72,6 +72,8 @@ The systemd timer's `OnCalendar` must match `ASTOCK_COLLECTION_START` — a
 slow backup node (for example oci-1c) pairs an earlier timer with longer retry
 spacing and smaller batches; see the example file for the slow-backup profile.
 
+The compose drop-ins carry the node identity (QUANTHUS_NODE, HOST_UID, HOST_GID, DOCKER_GID) because the orchestrator container must write data as the host account that owns /srv/quanthus: agentdock 995:995 with docker gid 118 on CN01, ubuntu 1001:1001 with docker gid 108 on oci-1c. Adjust those four lines and the compose file path when installing a new node. TimeoutStartSec is 12h for the collector (covers the longest configured window plus batch drain; manual backfills have no wall-clock window) and 30min for the TDX download.
+
 For deployment, stage `ops/systemd/astock-daily.timer` and
 `ops/systemd/astock-tdx.timer`, and replace the active
 `0911-paths.conf` drop-in with the one under `ops/systemd/astock-daily@.service.d/`.

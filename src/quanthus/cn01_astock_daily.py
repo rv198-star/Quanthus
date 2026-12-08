@@ -52,6 +52,13 @@ def batch_size() -> int:
     return _int_env("ASTOCK_BATCH_SIZE", 128, 1, 128)
 
 
+def batch_width(request_count: int, size: int) -> int:
+    """Zero-padding width for batch directory names, stable within one run."""
+
+    batches = max(1, (request_count + size - 1) // size)
+    return max(3, len(str(batches - 1)))
+
+
 def batch_memory() -> str:
     megabytes = _int_env("ASTOCK_BATCH_MEMORY_MB", 512, 128, 2048)
     return f"{megabytes}m"
@@ -195,7 +202,7 @@ def _bind_receipt(path: Path, row: dict, receipt: Path, root: Path) -> None:
     """Bind one cited receipt to this batch's evidence namespace and request."""
 
     batch = path.parent.name
-    if not re.fullmatch(r"batch-[0-9]{3}", batch):
+    if not re.fullmatch(r"batch-[0-9]{3,}", batch):
         raise ValueError("BATCH_RECEIPT_MISMATCH")
     try:
         rel = receipt.relative_to(root.resolve())
@@ -352,9 +359,10 @@ def _rows_from_verified(path: Path, requested: list[dict], root: Path) -> dict[t
 
 def _write_canonical_batch(
     root: Path, batch_number: int, requested: list[dict], rows: dict[tuple[str, str, str], dict],
+    width: int = 3,
 ) -> None:
     ordered = [rows[_request_key(request)] for request in requested if _request_key(request) in rows]
-    directory = root / f"batch-{batch_number:03d}"
+    directory = root / f"batch-{batch_number:0{width}d}"
     directory.mkdir(parents=True, exist_ok=True)
     atomic_json(directory / "stdout.json", {
         "schema": "baostock-batch-output.v1", "results": ordered,
@@ -377,11 +385,12 @@ def collect_pending(
     attempts_root.mkdir(parents=True, exist_ok=True)
     pending_count = 0
     size = batch_size()
+    width = batch_width(len(requests), size)
     outer_timeout, inner_timeout = batch_timeouts()
     for offset in range(0, len(requests), size):
         full_batch = requests[offset:offset + size]
         batch_number = offset // size
-        canonical = root / f"batch-{batch_number:03d}" / "stdout.json"
+        canonical = root / f"batch-{batch_number:0{width}d}" / "stdout.json"
         rows: dict[tuple[str, str, str], dict] = {}
         if canonical.is_file():
             rows = _rows_from_verified(canonical, full_batch, root)
@@ -396,7 +405,7 @@ def collect_pending(
         if pending:
             if cutoff is not None and (cutoff - now()).total_seconds() < 1:
                 break
-            attempt = attempts_root / f"batch-{batch_number:03d}"
+            attempt = attempts_root / f"batch-{batch_number:0{width}d}"
             (attempt / "evidence").mkdir(parents=True, exist_ok=True)
             write_json(attempt / "requests.json", pending)
             pending_output = attempt / "stdout.json"
@@ -428,16 +437,25 @@ def collect_pending(
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 print(f"BATCH_NOT_ACCEPTED: {attempt.name}: {exc}", file=sys.stderr)
         if rows:
-            _write_canonical_batch(root, batch_number, full_batch, rows)
+            _write_canonical_batch(root, batch_number, full_batch, rows, width)
         all_counts.update(row["status"] for row in rows.values())
         for row in rows.values():
-            if row["status"] != "EMPTY" or evidence is None:
+            if row["status"] != "EMPTY":
                 continue
             # An EMPTY row is final only when TDX explains it: the security
             # was absent from the market that day or suspended with zero
             # turnover. EMPTY rows TDX prices (or cannot classify) mean the
             # vendor has not posted yet, so they block completion and retry.
-            if evidence.entries.get(row["request"]["code"]) not in ("ABSENT", "PRESENT_ZERO"):
+            # Without verified evidence every EMPTY row is unexplainable, so
+            # an early-starting node can never publish an empty release in its
+            # first rounds; once the ordinary budget is exhausted the pre-TDX
+            # semantics resume as a bounded escape hatch, so a TDX outage can
+            # never deadlock the main pipeline.
+            explained = (
+                evidence is not None
+                and evidence.entries.get(row["request"]["code"]) in ("ABSENT", "PRESENT_ZERO")
+            )
+            if not explained and round_number < _MAX_ROUNDS:
                 all_counts["_BLOCKED_EMPTY"] += 1
         pending_count += sum(
             1 for request in full_batch

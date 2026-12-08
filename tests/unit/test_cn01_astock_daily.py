@@ -690,3 +690,60 @@ def test_priced_empty_job_never_publishes_and_evidence_reloads_each_round(
     assert daily.main(run_args(tmp_path, "scheduled")) == 1
     # PRESENT_PRICED evidence amplifies the budget to the full TDX window.
     assert len(loads) == 21
+
+def test_evidenceless_empty_rows_are_blocked_by_collect_pending_itself(
+    tmp_path, monkeypatch, job_clock,
+):
+    def docker(args, *, stdout, stderr, check, timeout):
+        rel = Path(args[args.index("--requests-json") + 1])
+        batch = rel.parts[-2]
+        path = tmp_path / batch
+        requested = json.loads((tmp_path / str(rel).removeprefix("/job/")).read_bytes())
+        rows = []
+        for index, item in enumerate(requested):
+            receipt = path / "evidence" / f"{index:03d}-1" / "receipt.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            write_receipt(receipt, item, "EMPTY")
+            rows.append({
+                "request": item, "status": "EMPTY", "records": [],
+                "receipt": f"/job/{batch}/evidence/{index:03d}-1/receipt.json",
+                "receipt_sha256": daily.sha(receipt),
+            })
+        stdout.write(json.dumps({"schema": "baostock-batch-output.v1", "results": rows}).encode())
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(daily.subprocess, "run", docker)
+    counts = daily.collect_pending(tmp_path, "image", "2026-12-04", ("sz.000001",), None,
+                                   cutoff=job_clock[0] + timedelta(hours=1), round_number=1)
+    assert counts["EMPTY"] == 2 and counts["_BLOCKED_EMPTY"] == 2
+    late = daily.collect_pending(tmp_path, "image", "2026-12-04", ("sz.000001",), None,
+                                 cutoff=job_clock[0] + timedelta(hours=1), round_number=11)
+    assert late["EMPTY"] == 2 and late["_BLOCKED_EMPTY"] == 0
+
+
+def test_batch_width_extends_beyond_three_digits_for_small_batch_sizes():
+    assert daily.batch_width(10450, 128) == 3
+    assert daily.batch_width(10450, 64) == 3
+    assert daily.batch_width(10450, 10) == 4
+    assert daily.batch_width(10450, 1) == 5
+    assert daily.batch_width(2, 128) == 3
+
+
+def test_compose_and_dropins_use_node_parameterized_identities():
+    root = Path(__file__).resolve().parents[2]
+    compose = (root / "ops/compose/astock-daily/compose.yaml").read_text()
+    assert "${HOST_UID:-995}:${HOST_GID:-995}" in compose
+    assert "${QUANTHUS_NODE:-cn01}" in compose
+    assert 'user: "995:995"' not in compose
+    for name in ("astock-daily@.service.d-0913-compose.conf", "astock-tdx@.service.d-0913-compose.conf"):
+        dropin = (root / "ops/systemd" / name).read_text()
+        assert "Environment=QUANTHUS_NODE=cn01" in dropin
+        assert "Environment=HOST_UID=995" in dropin
+        assert "Environment=DOCKER_GID=118" in dropin
+    daily_dropin = (root / "ops/systemd/astock-daily@.service.d-0913-compose.conf").read_text()
+    assert "TimeoutStartSec=12h" in daily_dropin
+    assert "TimeoutStartSec=4h" not in daily_dropin
+    tdx_dropin = (root / "ops/systemd/astock-tdx@.service.d-0913-compose.conf").read_text()
+    assert "TimeoutStartSec=30min" in tdx_dropin
+
+

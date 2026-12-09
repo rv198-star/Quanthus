@@ -561,7 +561,16 @@ def publish(work: Path, daily: Path, summary: dict, *, cutoff: datetime | None =
         raise ValueError("CURRENT_NOT_OWNED_BY_ASTOCK")
     release = daily / "releases" / work.name
     if release.exists():
-        raise FileExistsError("RELEASE_EXISTS")
+        # A verified copy fallback can be interrupted mid-copy, leaving a
+        # partial release behind. The sealed workdir is the authority: an
+        # incomplete or mismatched copy is diagnostic data, not a release,
+        # so it is rebuilt instead of blocking publication forever. A
+        # complete release can never reach this point because the workdir
+        # that produced it was already removed.
+        partial = release.with_name(release.name + ".partial")
+        shutil.rmtree(partial, ignore_errors=True)
+        release.rename(partial)
+        print(f"RELEASE_PARTIAL_RENAMED: {partial}", file=sys.stderr)
     ready = package / "READY"
     ready.write_text(digest + "\n", encoding="ascii")
     if cutoff is not None and now() >= cutoff:

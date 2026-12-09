@@ -1037,4 +1037,21 @@ def test_copy_member_mismatch_removes_partial_release_and_keeps_work(tmp_path, m
     assert work.exists()  # sealed work survives a failed copy
     assert not list((root / "releases").iterdir())
 
+def test_partial_release_is_rebuilt_instead_of_blocking(tmp_path, monkeypatch):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+    # simulate an interrupted copy fallback: partial release dir exists
+    partial = root / "releases" / work.name
+    partial.mkdir()
+    (partial / "stale-fragment").write_text("interrupted")
+    release = daily.publish(work, root, completed_summary("2026-12-04"))
+    assert release == root / "releases" / work.name
+    assert (release / "package" / "manifest.json").is_file()
+    renamed = root / "releases" / (work.name + ".partial")
+    assert (renamed / "stale-fragment").is_file()
+
 

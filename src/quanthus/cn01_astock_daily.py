@@ -691,6 +691,16 @@ def verified_release(release: Path, identity: dict) -> bool:
     wanted.update(record["members"])
     if set(entries) != wanted:
         return False
+    # The ledger is only as trustworthy as its anchor: every entry must
+    # match the digest sealed inside the READY-verified manifest, so a
+    # member damaged together with its ledger line cannot pass.
+    anchored = {
+        "package/manifest.json": sha(manifest),
+        "package/collection-summary.json": record["collection_summary_sha256"],
+    }
+    anchored.update({key: meta["sha256"] for key, meta in record["members"].items()})
+    if entries != anchored:
+        raise ValueError("EXISTING_RELEASE_NOT_VERIFIED")
     incomplete = False
     root = release.resolve()
     for name, expected in entries.items():

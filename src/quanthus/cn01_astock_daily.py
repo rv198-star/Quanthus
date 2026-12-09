@@ -896,20 +896,23 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("PINNED_SOURCE_REVISION_REQUIRED")
         os.umask(0o077)
         LOCK.parent.mkdir(exist_ok=True)
+        if args.tdx_only:
+            # The presence download is deliberately outside the collection
+            # lock: on a slow backup node collection still holds the lock
+            # when the 16:23 timer fires, and a rejected download strands
+            # every suspended EMPTY row until cutoff. Downloads are
+            # idempotent - validated evidence short-circuits, writes are
+            # atomic, and the fixed container name rejects a concurrent
+            # second attempt - so the extra lock never protected anything.
+            print(scheduled_tdx_download(args, market_date))
+            return 0
         with LOCK.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if scheduled:
-                if args.tdx_only:
-                    print(scheduled_tdx_download(args, market_date))
-                    return 0
-                else:
-                    release = scheduled_collection(args, market_date)
-                    if release is None:
-                        return 1
+                release = scheduled_collection(args, market_date)
+                if release is None:
+                    return 1
             else:
-                if args.tdx_only:
-                    print(scheduled_tdx_download(args, market_date))
-                    return 0
                 release = manual_collection(args, market_date)
                 if release is None:
                     return 1

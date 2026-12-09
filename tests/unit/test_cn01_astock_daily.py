@@ -1122,3 +1122,45 @@ def test_amplified_rounds_do_not_conflict_at_resume(tmp_path, monkeypatch, job_c
     assert daily.manual_collection(args, "2026-12-04") is not None
 
 
+def test_tdx_only_ignores_a_held_collection_lock(tmp_path, monkeypatch, capsys):
+    # The 16:23 TDX timer must still download while collection holds the
+    # lock: a rejected download strands suspended EMPTY rows until cutoff.
+    import fcntl
+
+    freeze_utc(monkeypatch, "2026-12-04T08:30:00+00:00")
+    calendar_fixture(tmp_path / "calendar.parquet", [("SSE", date(2026, 12, 4), 1)])
+    lock_path = tmp_path / "run" / "collect.lock"
+    monkeypatch.setattr(daily, "LOCK", lock_path)
+    monkeypatch.setattr(daily, "WORK", tmp_path / "work")
+    monkeypatch.setattr(daily.os, "umask", lambda _: 0)
+    monkeypatch.setattr(daily, "scheduled_tdx_download",
+                        lambda args, market_date: tmp_path / "evidence.json")
+    lock_path.parent.mkdir(parents=True)
+    with lock_path.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert daily.main(run_args(tmp_path, "scheduled") + ["--tdx-only"]) == 0
+    captured = capsys.readouterr()
+    assert "evidence.json" in captured.out
+
+
+def test_collection_still_fails_when_the_lock_is_held(tmp_path, monkeypatch, capsys):
+    # Splitting the TDX path out of the lock must not weaken mutual
+    # exclusion between collection runs.
+    import fcntl
+
+    freeze_utc(monkeypatch, "2026-12-04T08:30:00+00:00")
+    calendar_fixture(tmp_path / "calendar.parquet", [("SSE", date(2026, 12, 4), 1)])
+    lock_path = tmp_path / "run" / "collect.lock"
+    monkeypatch.setattr(daily, "LOCK", lock_path)
+    monkeypatch.setattr(daily, "WORK", tmp_path / "work")
+    monkeypatch.setattr(daily.os, "umask", lambda _: 0)
+    monkeypatch.setattr(daily, "notify_failure", lambda _: None)
+    monkeypatch.setattr(daily, "read_codes", lambda *_: pytest.fail("collection started"))
+    lock_path.parent.mkdir(parents=True)
+    with lock_path.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert daily.main(run_args(tmp_path, "scheduled")) == 1
+    captured = capsys.readouterr()
+    assert "Resource temporarily unavailable" in captured.err
+
+

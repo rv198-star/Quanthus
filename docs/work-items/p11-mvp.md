@@ -4,6 +4,8 @@
 
 ## Current recovery checkpoint
 
+- CN02 venv 复建预检 `cn02-layout/20261210/v2/p11-venv-rebuild-preflight`：W1 已交包索引和现场保全，D32/R6/R4 原独审均回件。三处旧环境均非原独审必留件。**排程就绪，冷复建未签发**：包体须逐个校验；正式 editable 构建缺历史工具链锁。05:45 北京时间由 PM 核下一窗口及协调席放行。W1 执行、原席分线验收；旧件保留。D32 改读不重做，56.4 MiB 旧克隆删除另案待批。
+
 - CN02 存量处置落地 `cn02-layout/20261210/v2/p11-disposition-apply`：D32 两份现行终审 JSON 的 **PM/D32 当前只读来源已改为数据盘副本**。W1 04:31 以 998 实读并通过旧 `code/` 删除前终核（计划释放 59,113,472 字节，待数据 Owner 另行批准）。三处 venv 的完整版本矩阵已回件；PM 先协调 CPython 3.10 所需 wheel 和 editable 源的隔离复建验证，执行席 W1，原独审分线验收。旧原件保留，本轮无删除、软链接或生产变更，实际释放 0 字节。
 
 - CN02 存量依赖核验 `cn02-layout/20261210/v2/p11-disposition-next`：**第一份升级清单已收口。** W1 04:08 交首证、04:14 补齐旧 `code/` 退役证据；D32 原独审 04:15 签收两份现行 JSON 归档，D32/R6 原独审均已答复 venv 依赖。可提请退役评审一项（59,113,472 分配字节）；可提请改读两条具名 JSON 引用。保留三个 venv、共享克隆、旧证据及回退原件，当前实际释放 0 字节。下一节点为 PM 把上述两项交数据 Owner 按既有规则安排；执行前由 W1 终核并须另行放行。本轮只有只读验证，无删除、切换或生产改动。
@@ -50,6 +52,31 @@
 - 盘点通过范围是同 SEALED、同配置的内容重建逐字节一致，不是物理迁移验收。171M 隔离树及 47M 封存副本在 `/dev/vda3`，没有合规 vdb1 work 映射，因此本轮不再写大件；矩阵中“小/—”及按组大小为估算或未核，目录保留、零可清理。目标生产为 CN01，实际设备与挂载待现场核查。矩阵中的 CN02 迁移步骤仅作备案，不是可直接执行的生产 runbook；届时另提 CN01 方案、另排窗口并取得 Owner 批准。
 
 ## CN02 存储规范 v2（12-09）
+
+### CN02 三处旧 venv 复建预检决定（12-10）
+
+轮次 `cn02-layout/20261210/v2/p11-venv-rebuild-preflight`，承接 `cf41df1d`。**源码与包索引准备通过；包体还未下载校验，冷复建未放行。** 三处旧 venv 约 1.48 GiB 全部保留，系统盘实际释放 0 字节。
+
+| CN02 旧环境 | 独审留存与可复建范围 |
+| --- | --- |
+| `/srv/quanthus/work/p11-mvp-r3-structure-20261207/final-code/.venv` | R6 原席签认：原独审走系统 Python 3.10.12 / pytest 6.2.5；旧 venv 使用 pytest 8.4.2，非独审必留件。固定源 `e828d4c488d5c4820dbdac4804381eea3a1b01d9` / tree `60f1dc720262b280f06bf654fda1802a5dcf85a4`；现场 9 处修改和 1 个未跟踪脚本已单独保全，若复现现场行为须在隔离树重放、与正式固定版分开。 |
+| `/srv/quanthus/work/p11-mvp-r3-structure-20261207/r4-snapshot/.venv` | R4 原席已签收解除留存依赖，固定审计 `525887b2` 绑定正式 R4 `ddd935f9`、实现 `40dcff40` / tree `5d2ed655`。原审计走系统 Python + PYTHONPATH，44/44 与四天无发送样张见 `/srv/quanthus/work/p11-mvp-audit-r4-20261207/{sample-checks.json,cli-regen/}`。旧现场 HEAD `0299fbb2` / tree `58242bd9` 有 4 处未提交改动，本轮未封存该差异，原样保留。 |
+| `/srv/quanthus/work/p11-market-temperature-tdx-d32-repair-20261209/repo/.venv` | D32 原席签认：原终审用系统 Python + PYTHONPATH，绑定干净 D32 `0d0f6dba9eb481fd5982af8abd0cc77a93c4d5c3` / tree `22729ef625fbba2b42504c994c963dc45debff3d`。旧 editable 实际指向上述 R3 final-code 现场；按 D32 固定源验证和重现旧 editable 行为分开。D32 产品仍 FAIL、停线。 |
+
+W1 证据根为 CN02 `/data/quanthus/work/p11-mvp-r3-structure-20261207/venv-rebuild-preflight-20261210/`，实核 `/dev/vdb1` UUID `e80bc995-16f9-4722-90ea-fe8b68e41474`，UID/GID 998，模式 0700。PM 核对的 SHA256：
+
+| 固定件 | SHA256 |
+| --- | --- |
+| `PREFLIGHT-RECEIPT.json` | `298ed313dfecbff64388e4b2397b3844d42afd65d58c0bb00c7abf95e9f8844b` |
+| `MANIFEST.json` | `66b5bbb55fc7d4c3b59ae2fc8d8b42ea5a58ca07f2022301193679dd67f34469` |
+| `tracked-diff.patch` | `8bbf45d87b46a84109397f3c7cf7be8acad2a8c6e6c3f1bcd6b50373b6cce2d9` |
+| `p11_pregenerate_explanations.py` | `df8124c799bf6494907ba385f2800b84a3b34f71f76d81afdf9aa269b1d90a7c` |
+| `tsinghua-matrix-probe.json` | `562a2b34efaad6522ae622347e5d789db6a5ae8f3ea7caaba7effd9789c0d4f5` |
+| `ruff-resolution.json` | `ae2a60d94d3c3ed6a3a34a8c39464a1d4fbd32477417845e5e3a1be64bf8fee5` |
+
+- 包体门：清华镜像已核 27/27 个固定第三方 wheel 的 CPython 3.10 / x86_64 兼容标签和索引公布 SHA，R4 为其中 22 个。pip 26.3 官方 HEAD 200，双源公布 SHA256 同为 `f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13`（1,950,951 字节）。未下载包体；本机解包缓存和已安装 RECORD 不作冻结 wheelhouse。
+- Editable 门：三个目标的构建要求为 `setuptools>=61` 与 `wheel`，运行矩阵为 setuptools 59.6.0、无 wheel。W1 确认原构建日志未锁后端版本，记 `BUILD-BACKEND-UNPINNED`。正式 editable 冷复建如需推进，须先固定单独的构建依赖及包体 SHA；运行矩阵不变，不允许构建时隐式联网。首个较小的功能验证沿原独审方法，用隔离环境和干净 D32 源的 PYTHONPATH 核对实际导入，不手拼 dist-info、入口包装或宣称已重建 editable。若验收要求完整 editable 或历史字节级复现，仍保留旧环境并单独过构建门。
+- 下一节点（北京时间）：05:45 PM 核协调席放行和 CN02 现场。05:50–06:10 候选窗只办 W1 下载并实算 SHA，实际阶段最多 10 分钟；失败或到点即停，部分件不入已验清单。单个 D32 固定源的功能探针拟 06:50–07:10，包体与源码过门、协调席放行、W1 到场且归档、权限巡检、占用和租约均核清后才开工。两个窗口均未签发，不自动顺延。W1 用 UID 998、CN02 系统盘独立空目录，至少 2 GiB 可用；数据盘只存非执行证据。安装与导入分别限 8、5 分钟，记录逐包版本与哈希、系统解释器和导入路径；D32 原席收功能探针，R6 原席收后续 R6 复建。避开日报 09:15–09:35、P12 及共享切窗；不跑全量测试，不改旧件、生产或定时。
 
 - **D32 现行终审只读来源（12-10，`p11-disposition-apply`）**：当前 PM/D32 人工验收按下表读。仓库的现行配置、生产代码和脚本没有命中这两个终审条目的读取路径；本轮变更的是本看板的两条人工读取引用，无已切换的应用配置、自动消费者或软链接。终审实现仍为 `0d0f6dba9eb481fd5982af8abd0cc77a93c4d5c3`，结论仍为 FAIL。
 

@@ -4,6 +4,8 @@
 
 ## Current recovery checkpoint
 
+- CN02 存量作业 `cn02-layout/20261210/v2/p11-existing-work`：**首批预迁卡在专用目标目录权限，已固定具名阻断。** W1 核对 `/data/quanthus/work` 只允许 UID 998 遍历，首个目标创建被拒。四个精确目标与权限见下方存量回执；待协调席交付目录即由 W1 恢复首批复制和验读。旧源、D29 和已验样本链接保持原样。
+
 - CN02 窗口 `cn02-layout/20261210/v2/cutover-0146`：**P11 隔离链接切换通过。** 12-10 01:49:01（北京时间）W1 原子切换唯一作业链接至 `/data/quanthus/work/p11-mvp-cn02-layout-v2-20261209`，在窗口内完成文件及读写验收，无需回退。PM 核门并验收；共享挂载由指定节点席执行。旧挂载、旧样本、D29 生产和采集保留，详情及固定 SHA 见“CN02 存储规范 v2”。
 
 - CN02 共用切窗 `cn02-layout/20261209/v2/cutover`：**12-09 22:30–22:55（北京时间）未过门，已取消本窗放行。** 现役 P12 timer 在 22:35、22:45 仍有触发，无法保留连续 15 分钟验收及回退。一次性续接已删除；W1 只完成预检，已下达 STOP，未发 GO。旧链接及已预落位数据保留，下一窗口由协调席复核后另行确认。
@@ -42,6 +44,18 @@
 - 盘点通过范围是同 SEALED、同配置的内容重建逐字节一致，不是物理迁移验收。171M 隔离树及 47M 封存副本在 `/dev/vda3`，没有合规 vdb1 work 映射，因此本轮不再写大件；矩阵中“小/—”及按组大小为估算或未核，目录保留、零可清理。目标生产为 CN01，实际设备与挂载待现场核查。矩阵中的 CN02 迁移步骤仅作备案，不是可直接执行的生产 runbook；届时另提 CN01 方案、另排窗口并取得 Owner 批准。
 
 ## CN02 存储规范 v2（12-09）
+
+- 12-10 存量回执 `cn02-layout/20261210/v2/p11-existing-work`：续办四个旧作业大件，沿用 William 指定的 PM/W1 分工。W1 固定 `BLOCKED_PARENT_NOT_WRITABLE`：CN02 `/srv/quanthus/receipts/p11-cn02-existing-work-20261210/BLOCKED-RECEIPT.json`，SHA256 `8886d0c26d83f8eacba4d761fe5802206ab3d61da8741fb9b18b24ca54b41450`。目标盘 `/data` 为 `/dev/vdb1`，UUID `e80bc995-16f9-4722-90ea-fe8b68e41474`；`/data/quanthus/work` 为 `root:root 0711`，运行账号 `agentdock`（UID/GID 998）只可遍历。创建首个目标返回 `Permission denied`；未提升权限、复制、切换链接或删除。
+- 待节点负责人准备的专用目录：下表各目标归 `998:998`、模式 `0700` 或等价独占 ACL；共享父级只需可遍历。源为实际现有入口；本轮不替换，表中容量为 W1 初查的目录磁盘占用，尚非可归档或可释放字节。
+
+| 旧路径及现行逻辑入口 | 数据盘独占目标 | 源占用与待确认事项 |
+|---|---|---|
+| `/srv/quanthus/work/p11-mvp-r3-structure-20261207` | `/data/quanthus/work/p11-mvp-r3-structure-20261207` | 约 2.6 GiB；封存、样张和审计留证与代码、venv 分开，执行件留系统盘 |
+| `/srv/quanthus/work/p11-market-temperature-tdx-d32-repair-20261209` | `/data/quanthus/work/p11-market-temperature-tdx-d32-repair-20261209` | 约 2.1 GiB；优先审计留证，`repo/.venv` 不作 noexec 盘执行路径 |
+| `/srv/quanthus/work/p11-mvp-w1-r3-20261207` | `/data/quanthus/work/p11-mvp-w1-r3-20261207` | 约 1.3 GiB；逐项区分历史输出、代码及 control 引用 |
+| `/srv/quanthus/work/p11-mvp-reader-language-d29-20261208` | `/data/quanthus/work/p11-mvp-reader-language-d29-20261208` | 约 1.2 GiB；样张/审计证据与代码、部署回退引用分开，回退材料留原位 |
+
+- 当前四项目均未验收预迁：归档字节 `0`，尚无目标内容 manifest；系统盘实际释放 `0` 字节，未确认可清理项。下一步是节点负责人确认目标就绪，W1 复核精确 UUID/挂载选项、权限、归档/巡检和各分项的写入、锁及引用，按低并发先复制一批闭合证据，以 998 对源和目标逐文件校验大小及 SHA，固定新回执、可切边界与保留表。旧源、旧逻辑、运行时、D29 生产、cron、五分钟任务、发信及新闻供给继续原路径；切换和清理不在本次权限内。已验隔离链接不重做。
 
 - 12-10 同窗完工回执 `cn02-layout/20261210/v2/cutover-0146`：窗口为北京时间 01:46–02:11，经协调会话征求 William 确认后条件式放行。共用回执 CN02 `/srv/quanthus/receipts/cn02-layout-v2-20261209/CUTOVER-MOUNT-READY.json` SHA256 `69ef4e139229ab4c8c875c74d151abed333a4c92aa226c6f5b129aa4e2ac75b3`，01:46:02.492148 签发、事件与本窗一致。PM 在 01:46:29 复核：P12 12-09 23:00:00 启动并退出，业务终态 INPUT_BLOCKED、run_id `20261209T230000468075+0800`，下次 20:00；归档 01:27:01 启动并正常退出，下次 02:28:03；权限巡检 01:44:01–01:44:04 正常结束，下次 02:14:01。共享回执没有重叠 lease、关联进程、相关锁或跨窗触发；本作业现场无文件或锁占用，两席按窗口接手。PM 向 W1 发一次 GO。
 - 本窗唯一变更：W1 以 998:998 于 **01:49:01** 原子替换 `/srv/quanthus/work/p11-mvp-cn02-layout-v2-20261209`，从 `/srv/quanthus-base22-data/quanthus/work/p11-mvp-cn02-layout-v2-20261209` 指向 `/data/quanthus/work/p11-mvp-cn02-layout-v2-20261209`；两目标同设备和 inode `64785:12713987`、998:998/0700。旧挂载与 `/data` 均为 `/dev/vdb1` 整盘入口、UUID `e80bc995-16f9-4722-90ea-fe8b68e41474`，`nosuid,nodev,noexec`；未重新复制。

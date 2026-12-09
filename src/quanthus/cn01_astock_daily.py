@@ -587,9 +587,11 @@ def publish(work: Path, daily: Path, summary: dict, *, cutoff: datetime | None =
         if exc.errno != errno.EXDEV:
             raise
         shutil.copytree(work, release)
+        root = release.resolve()
         for line in (release / "SHA256SUMS").read_text(encoding="ascii").splitlines():
             expected, name = line.split(None, 1)
-            if sha(release / name) != expected:
+            member = (release / name.strip()).resolve()
+            if not member.is_relative_to(root) or sha(member) != expected:
                 shutil.rmtree(release)
                 raise ValueError("RELEASE_COPY_MEMBER_MISMATCH") from None
         shutil.rmtree(work)
@@ -672,9 +674,12 @@ def verified_release(release: Path, identity: dict) -> bool:
         # the sealed workdir rebuilds it, so this is not a release.
         return False
     incomplete = False
+    root = release.resolve()
     for line in checksums.read_text(encoding="ascii").splitlines():
         expected, name = line.split(None, 1)
-        member = release / name.strip()
+        member = (release / name.strip()).resolve()
+        if not member.is_relative_to(root):
+            raise ValueError("EXISTING_RELEASE_NOT_VERIFIED")
         if not member.is_file():
             # Absent members are exactly what an interrupted copy leaves
             # behind; the run rebuilds instead of trusting the fragment.

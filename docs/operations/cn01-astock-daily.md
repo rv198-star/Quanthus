@@ -103,7 +103,7 @@ source commit and roster SHA-256. Stage `vendor_credentials.py` and
 `p10_operational_mail.py` beside the collector. Set the approved Resend
 sender and recipients in `astock-daily.env`; the loader reads the Resend key
 from the shared secret store only on cutoff failure. The container still uses
-`python -m astock.baostock_lane fetch-batch`; the 16:23 task uses
+`python -m astock.baostock_lane fetch-batch`; the 16:28 task uses
 `python -m astock.tdx presence`. A failed batch or TDX package retains its job
 under `/srv/quanthus/work/` or the TDX receipt directory for diagnosis.
 

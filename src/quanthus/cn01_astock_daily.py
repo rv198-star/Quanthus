@@ -915,11 +915,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.tdx_only:
             # The presence download is deliberately outside the collection
             # lock: on a slow backup node collection still holds the lock
-            # when the 16:23 timer fires, and a rejected download strands
-            # every suspended EMPTY row until cutoff. Downloads are
-            # idempotent - validated evidence short-circuits, writes are
-            # atomic, and the fixed container name rejects a concurrent
-            # second attempt - so the extra lock never protected anything.
+            # when the 16:28 timer fires, and a rejected download strands
+            # every suspended EMPTY row until cutoff. The write transaction
+            # itself is serialized by the dedicated tdx.lock; the fixed
+            # container name is only a backstop, never the mutex.
             print(scheduled_tdx_download(args, market_date))
             return 0
         with LOCK.open("a") as lock:

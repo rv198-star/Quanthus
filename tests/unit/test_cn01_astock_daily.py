@@ -1054,4 +1054,27 @@ def test_partial_release_is_rebuilt_instead_of_blocking(tmp_path, monkeypatch):
     renamed = root / "releases" / (work.name + ".partial")
     assert (renamed / "stale-fragment").is_file()
 
+def test_partial_copy_release_is_not_verified_and_gets_rebuilt(tmp_path):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+    summary = completed_summary("2026-12-04")
+    release = daily.publish(work, root, summary)
+    identity = {
+        "market_date": "2026-12-04", "image": summary["image"],
+        "source_revision": summary["source_revision"], "roster_sha256": summary["roster_sha256"],
+    }
+    assert daily.verified_release(release, identity)
+    # simulate the audit's case: copytree copied package/ + SHA256SUMS but
+    # died before the batch member arrived.
+    (release / "batch-000" / "stdout.json").unlink()
+    assert not daily.verified_release(release, identity)
+    # a member that exists but no longer matches must fail loudly instead.
+    daily.write_json(release / "batch-000" / "stdout.json", {"schema": "forged"})
+    with pytest.raises(ValueError, match="EXISTING_RELEASE_NOT_VERIFIED"):
+        daily.verified_release(release, identity)
+
 

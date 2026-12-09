@@ -662,7 +662,27 @@ def verified_release(release: Path, identity: dict) -> bool:
         or record["inputs"]["roster_sha256"] != identity["roster_sha256"]
     ):
         raise ValueError("EXISTING_RELEASE_INPUT_CHANGED")
-    return True
+    # READY alone cannot prove completeness: an interrupted copy fallback
+    # copies package/ before the batches, so a partial release can carry a
+    # fully consistent manifest and READY while missing data members. Every
+    # member sealed in SHA256SUMS must verify before this release is reused.
+    checksums = release / "SHA256SUMS"
+    if not checksums.is_file():
+        # No ledger at all means the copy never finished its first phase;
+        # the sealed workdir rebuilds it, so this is not a release.
+        return False
+    incomplete = False
+    for line in checksums.read_text(encoding="ascii").splitlines():
+        expected, name = line.split(None, 1)
+        member = release / name.strip()
+        if not member.is_file():
+            # Absent members are exactly what an interrupted copy leaves
+            # behind; the run rebuilds instead of trusting the fragment.
+            incomplete = True
+            continue
+        if sha(member) != expected:
+            raise ValueError("EXISTING_RELEASE_NOT_VERIFIED")
+    return not incomplete
 
 
 def scheduled_tdx_download(args: argparse.Namespace, market_date: str) -> Path:

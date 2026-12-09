@@ -34,6 +34,7 @@ CALENDAR = Path("/srv/quanthus/data/source/calendar/ref_trading_calendar.parquet
 DAILY = Path("/srv/quanthus/data/daily")
 WORK = Path("/srv/quanthus/work")
 LOCK = Path("/srv/quanthus/run/astock-daily/collect.lock")
+TDX_LOCK = Path("/srv/quanthus/run/astock-daily/tdx.lock")
 RECEIPTS = Path("/srv/quanthus/receipts") / f"{_validated_node_id()}-daily-collection"
 TDX_PRESENCE_ROOT = RECEIPTS / "tdx-presence"
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -110,7 +111,10 @@ def _time_env(name: str, default: str) -> time:
 def collection_window() -> tuple[time, time]:
     """Scheduled collection start and cutoff in Asia/Shanghai wall-clock time."""
 
-    start = _time_env("ASTOCK_COLLECTION_START", "17:30")
+    # The default follows the measured BaoStock daily publication window:
+    # 2026-12-09 1d rows first appeared at 17:26 Asia/Shanghai, so 17:35
+    # leaves a small margin instead of burning the first round on EMPTY.
+    start = _time_env("ASTOCK_COLLECTION_START", "17:35")
     cutoff = _time_env("ASTOCK_COLLECTION_CUTOFF", "21:00")
     if start >= cutoff:
         raise ValueError("ASTOCK_COLLECTION_WINDOW_INVALID")
@@ -723,7 +727,19 @@ def scheduled_tdx_download(args: argparse.Namespace, market_date: str) -> Path:
     existing = tdx_presence.load(evidence_path, package_path, market_date, codes)
     if existing is not None:
         return evidence_path
-    download_tdx_presence(directory, args.image, market_date, codes)
+    # The download shares one directory per day: an overlapping second call
+    # could rewrite the first call's codes.json before its container reads
+    # it, so the fixed container name alone never serialized the input. The
+    # dedicated lock covers the whole transaction from input write to
+    # evidence validation; a waiter revalidates the cache first, so when the
+    # predecessor finished the second call downloads nothing.
+    TDX_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with TDX_LOCK.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        existing = tdx_presence.load(evidence_path, package_path, market_date, codes)
+        if existing is not None:
+            return evidence_path
+        download_tdx_presence(directory, args.image, market_date, codes)
     return evidence_path
 
 
@@ -896,20 +912,22 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("PINNED_SOURCE_REVISION_REQUIRED")
         os.umask(0o077)
         LOCK.parent.mkdir(exist_ok=True)
+        if args.tdx_only:
+            # The presence download is deliberately outside the collection
+            # lock: on a slow backup node collection still holds the lock
+            # when the 16:28 timer fires, and a rejected download strands
+            # every suspended EMPTY row until cutoff. The write transaction
+            # itself is serialized by the dedicated tdx.lock; the fixed
+            # container name is only a backstop, never the mutex.
+            print(scheduled_tdx_download(args, market_date))
+            return 0
         with LOCK.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if scheduled:
-                if args.tdx_only:
-                    print(scheduled_tdx_download(args, market_date))
-                    return 0
-                else:
-                    release = scheduled_collection(args, market_date)
-                    if release is None:
-                        return 1
+                release = scheduled_collection(args, market_date)
+                if release is None:
+                    return 1
             else:
-                if args.tdx_only:
-                    print(scheduled_tdx_download(args, market_date))
-                    return 0
                 release = manual_collection(args, market_date)
                 if release is None:
                     return 1

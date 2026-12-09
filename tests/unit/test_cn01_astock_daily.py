@@ -66,8 +66,8 @@ def test_closed_or_unknown_date_stops_before_market_work(
 
 
 @pytest.mark.parametrize(("arg_date", "instant", "expected"), [
-    ("scheduled", "2026-12-04T09:30:00+00:00", "2026-12-04"),
-    ("scheduled", "2026-12-07T09:30:00+00:00", "2026-12-07"),
+    ("scheduled", "2026-12-04T09:35:00+00:00", "2026-12-04"),
+    ("scheduled", "2026-12-07T09:35:00+00:00", "2026-12-07"),
     ("2026-12-04", "2026-12-04T16:30:00+00:00", "2026-12-04"),
 ])
 def test_open_date_reaches_market_work_with_resolved_date(
@@ -102,7 +102,7 @@ def test_open_date_reaches_market_work_with_resolved_date(
 
 @pytest.fixture
 def job_clock(tmp_path, monkeypatch):
-    clock = [datetime.fromisoformat("2026-12-04T17:30:00+08:00")]
+    clock = [datetime.fromisoformat("2026-12-04T17:35:00+08:00")]
     monkeypatch.setattr(daily, "now", lambda: clock[0])
 
     def advance(seconds):
@@ -120,7 +120,7 @@ def job_clock(tmp_path, monkeypatch):
     return clock
 
 
-@pytest.mark.parametrize(("start", "rounds"), [("17:30", 11), ("20:55", 1), ("21:00", 0)])
+@pytest.mark.parametrize(("start", "rounds"), [("17:35", 11), ("20:55", 1), ("21:00", 0)])
 def test_scheduled_retry_budget_and_cutoff_notice(tmp_path, monkeypatch, job_clock, start, rounds):
     job_clock[0] = datetime.fromisoformat(f"2026-12-04T{start}:00+08:00")
     called, notices = [], []
@@ -169,7 +169,7 @@ def test_interrupted_round_consumes_budget_and_mail_event_is_stable(
     monkeypatch.setattr(daily, "notify_failure", lambda p: notices.append(p.read_bytes()))
     assert daily.main(run_args(tmp_path, "scheduled")) == 1
     assert daily.main(run_args(tmp_path, "scheduled")) == 1
-    assert called == [(11, datetime.fromisoformat("2026-12-04T17:40:00+08:00"))]
+    assert called == [(11, datetime.fromisoformat("2026-12-04T17:45:00+08:00"))]
     assert len(notices) == 2 and notices[0] == notices[1]
 
 
@@ -1120,5 +1120,109 @@ def test_amplified_rounds_do_not_conflict_at_resume(tmp_path, monkeypatch, job_c
                               roster_sha256=identity["roster_sha256"], roster=tmp_path / "roster.json")
     # rounds consumed inside the amplified budget must not conflict at resume.
     assert daily.manual_collection(args, "2026-12-04") is not None
+
+
+def test_tdx_only_ignores_a_held_collection_lock(tmp_path, monkeypatch, capsys):
+    # The 16:23 TDX timer must still download while collection holds the
+    # lock: a rejected download strands suspended EMPTY rows until cutoff.
+    import fcntl
+
+    freeze_utc(monkeypatch, "2026-12-04T08:30:00+00:00")
+    calendar_fixture(tmp_path / "calendar.parquet", [("SSE", date(2026, 12, 4), 1)])
+    lock_path = tmp_path / "run" / "collect.lock"
+    monkeypatch.setattr(daily, "LOCK", lock_path)
+    monkeypatch.setattr(daily, "WORK", tmp_path / "work")
+    monkeypatch.setattr(daily.os, "umask", lambda _: 0)
+    monkeypatch.setattr(daily, "scheduled_tdx_download",
+                        lambda args, market_date: tmp_path / "evidence.json")
+    lock_path.parent.mkdir(parents=True)
+    with lock_path.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert daily.main(run_args(tmp_path, "scheduled") + ["--tdx-only"]) == 0
+    captured = capsys.readouterr()
+    assert "evidence.json" in captured.out
+
+
+def test_collection_still_fails_when_the_lock_is_held(tmp_path, monkeypatch, capsys):
+    # Splitting the TDX path out of the lock must not weaken mutual
+    # exclusion between collection runs.
+    import fcntl
+
+    freeze_utc(monkeypatch, "2026-12-04T08:30:00+00:00")
+    calendar_fixture(tmp_path / "calendar.parquet", [("SSE", date(2026, 12, 4), 1)])
+    lock_path = tmp_path / "run" / "collect.lock"
+    monkeypatch.setattr(daily, "LOCK", lock_path)
+    monkeypatch.setattr(daily, "WORK", tmp_path / "work")
+    monkeypatch.setattr(daily.os, "umask", lambda _: 0)
+    monkeypatch.setattr(daily, "notify_failure", lambda _: None)
+    monkeypatch.setattr(daily, "read_codes", lambda *_: pytest.fail("collection started"))
+    lock_path.parent.mkdir(parents=True)
+    with lock_path.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert daily.main(run_args(tmp_path, "scheduled")) == 1
+    captured = capsys.readouterr()
+    assert "Resource temporarily unavailable" in captured.err
+
+
+def test_concurrent_tdx_downloads_are_serialized(tmp_path, monkeypatch):
+    # Two overlapping downloads must not interleave their shared-day input:
+    # the second caller waits, then revalidates the cache and downloads
+    # nothing when the first one already produced valid evidence.
+    import fcntl
+
+    monkeypatch.setattr(daily, "TDX_LOCK", tmp_path / "run" / "tdx.lock")
+    monkeypatch.setattr(daily, "TDX_PRESENCE_ROOT", tmp_path / "tdx-presence")
+    args = argparse.Namespace(image="sha256:" + "a" * 64, roster=None, roster_sha256=None)
+    codes = ("sz.000001",)
+    monkeypatch.setattr(daily, "read_codes", lambda *_: codes)
+    calls = []
+
+    def fake_download(directory, image, market_date, codes):
+        calls.append(market_date)
+        evidence.parent.mkdir(parents=True, exist_ok=True)
+        evidence.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(daily, "download_tdx_presence", fake_download)
+    directory, evidence, package = daily._tdx_paths("2026-12-04")
+    loaded = [False]
+
+    def fake_load(*a):
+        # Valid evidence only exists after the first download finished.
+        return object() if calls and evidence.exists() else None
+
+    monkeypatch.setattr(daily.tdx_presence, "load", fake_load)
+    first = daily.scheduled_tdx_download(args, "2026-12-04")
+    second = daily.scheduled_tdx_download(args, "2026-12-04")
+    assert calls == ["2026-12-04"]
+    assert first == second == evidence
+
+
+def test_tdx_download_waits_for_an_held_tdx_lock(tmp_path, monkeypatch):
+    # A second caller must wait on the dedicated lock instead of racing the
+    # shared input files; here the lock holder never produces evidence, so
+    # the waiter still downloads exactly once after the lock releases.
+    import fcntl
+    import threading
+
+    lock_path = tmp_path / "run" / "tdx.lock"
+    monkeypatch.setattr(daily, "TDX_LOCK", lock_path)
+    monkeypatch.setattr(daily, "TDX_PRESENCE_ROOT", tmp_path / "tdx-presence")
+    args = argparse.Namespace(image="sha256:" + "a" * 64, roster=None, roster_sha256=None)
+    monkeypatch.setattr(daily, "read_codes", lambda *_: ("sz.000001",))
+    directory, evidence, package = daily._tdx_paths("2026-12-04")
+    monkeypatch.setattr(daily.tdx_presence, "load", lambda *a: None)
+    calls = []
+    monkeypatch.setattr(daily, "download_tdx_presence",
+                        lambda *a: calls.append(1))
+    lock_path.parent.mkdir(parents=True)
+    with lock_path.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        waiter = threading.Thread(
+            target=daily.scheduled_tdx_download, args=(args, "2026-12-04"))
+        waiter.start()
+        assert calls == []  # blocked behind the held lock
+    waiter.join(timeout=10)
+    assert not waiter.is_alive()
+    assert calls == [1]
 
 

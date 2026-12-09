@@ -5,7 +5,7 @@ Work items: [Astock 0.9.11 / #789](../work-items/astock-0911-channel-registry.md
 Use the separate [credential loader](../design/secrets-management.md) for keyed
 vendor jobs. The BaoStock Daily path uses the public anonymous session.
 
-The `astock-daily.timer` wakes `astock-daily@scheduled.service` at 17:30
+The `astock-daily.timer` wakes `astock-daily@scheduled.service` at 17:35
 Asia/Shanghai every calendar day. The collector resolves `scheduled` to
 today in Shanghai and checks the node's shared A-share Parquet calendar at
 `/srv/quanthus/data/source/calendar/ref_trading_calendar.parquet`. A closed
@@ -17,7 +17,9 @@ not replay at boot; a manual backfill uses `astock-daily@YYYY-MM-DD.service` and
 checks that explicit date against the same calendar.
 
 The companion `astock-tdx.timer` wakes `astock-tdx@scheduled.service` at
-16:23 Asia/Shanghai on the same calendar-day cadence. On an open day it uses
+16:28 Asia/Shanghai on the same calendar-day cadence; the TDX package first
+became available at 16:19:58 on 2026-12-09, so 16:28 keeps a small margin.
+On an open day it uses
 the pinned Astock image to download the official TDX package once and stores
 the package and its SHA-bound presence receipt under
 `/srv/quanthus/receipts/cn01-daily-collection/tdx-presence/<YYYYMMDD>/`.
@@ -76,9 +78,12 @@ configuration, not code constants. `astock-daily.env` may set
 `ASTOCK_BATCH_PACE_SECONDS` (default 0) sets a minimum wall-clock duration per
 batch slot: a slow backup node uses a small positive pace so one round's work
 spreads across the retry interval instead of bursting through it and idling.
-The systemd timer's `OnCalendar` must match `ASTOCK_COLLECTION_START` — a
-slow backup node (for example oci-1c) pairs an earlier timer with longer retry
-spacing and smaller batches; see the example file for the slow-backup profile.
+The systemd timer's `OnCalendar` must match `ASTOCK_COLLECTION_START`. Both
+nodes share the same 17:35 start because BaoStock publishes the daily rows
+around 17:26 (measured 2026-12-09); nodes differ only in cadence - retry
+spacing, batch size and pacing - never in an earlier start that would burn
+rounds on vendor-side EMPTY. The TDX download deliberately runs outside the
+collection lock so the 16:28 timer cannot be starved by a running collection.
 
 The compose drop-ins carry the node identity (QUANTHUS_NODE, HOST_UID, HOST_GID, DOCKER_GID) because the orchestrator container must write data as the host account that owns /srv/quanthus: agentdock 995:995 with docker gid 118 on CN01, ubuntu 1001:1001 with docker gid 108 on oci-1c. Adjust those four lines and the compose file path when installing a new node. Receipt directories, failure-event run ids and mail text derive from QUANTHUS_NODE (default cn01), so each node keeps its own receipts namespace; the release manifest binds the node id, batch size and batch timeout alongside the roster hash. TimeoutStartSec is 12h for the collector (covers the longest configured window plus batch drain; manual backfills have no wall-clock window) and 30min for the TDX download.
 
@@ -98,7 +103,7 @@ source commit and roster SHA-256. Stage `vendor_credentials.py` and
 `p10_operational_mail.py` beside the collector. Set the approved Resend
 sender and recipients in `astock-daily.env`; the loader reads the Resend key
 from the shared secret store only on cutoff failure. The container still uses
-`python -m astock.baostock_lane fetch-batch`; the 16:23 task uses
+`python -m astock.baostock_lane fetch-batch`; the 16:28 task uses
 `python -m astock.tdx presence`. A failed batch or TDX package retains its job
 under `/srv/quanthus/work/` or the TDX receipt directory for diagnosis.
 

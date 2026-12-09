@@ -655,7 +655,13 @@ def verified_release(release: Path, identity: dict) -> bool:
     if not release.exists():
         return False
     manifest = release / "package" / "manifest.json"
-    if manifest.with_name("READY").read_text().strip() != sha(manifest):
+    ready = manifest.with_name("READY")
+    # Missing pieces are exactly what an interrupted copy leaves behind;
+    # the sealed workdir rebuilds instead of trusting the fragment. Present
+    # but inconsistent pieces are corruption and fail loudly.
+    if not manifest.is_file() or not ready.is_file():
+        return False
+    if ready.read_text().strip() != sha(manifest):
         raise ValueError("EXISTING_RELEASE_NOT_VERIFIED")
     record = json.loads(manifest.read_bytes())
     if (
@@ -673,11 +679,22 @@ def verified_release(release: Path, identity: dict) -> bool:
         # No ledger at all means the copy never finished its first phase;
         # the sealed workdir rebuilds it, so this is not a release.
         return False
+    lines = checksums.read_text(encoding="ascii").splitlines()
+    entries = {}
+    for line in lines:
+        expected, name = line.split(None, 1)
+        entries[name.strip()] = expected
+    # A truncated ledger cannot vouch for missing members: its path set
+    # must exactly match the sealed set - both batch members from the
+    # manifest and the package ledger files themselves.
+    wanted = {"package/manifest.json", "package/collection-summary.json"}
+    wanted.update(record["members"])
+    if set(entries) != wanted:
+        return False
     incomplete = False
     root = release.resolve()
-    for line in checksums.read_text(encoding="ascii").splitlines():
-        expected, name = line.split(None, 1)
-        member = (release / name.strip()).resolve()
+    for name, expected in entries.items():
+        member = (release / name).resolve()
         if not member.is_relative_to(root):
             raise ValueError("EXISTING_RELEASE_NOT_VERIFIED")
         if not member.is_file():

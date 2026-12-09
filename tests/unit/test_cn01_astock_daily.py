@@ -1077,4 +1077,26 @@ def test_partial_copy_release_is_not_verified_and_gets_rebuilt(tmp_path):
     with pytest.raises(ValueError, match="EXISTING_RELEASE_NOT_VERIFIED"):
         daily.verified_release(release, identity)
 
+def test_truncated_ledger_and_missing_package_files_are_rebuilt(tmp_path):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+    release = daily.publish(work, root, completed_summary("2026-12-04"))
+    identity = {
+        "market_date": "2026-12-04", "image": "sha256:" + "a" * 64,
+        "source_revision": "b" * 40, "roster_sha256": "c" * 64,
+    }
+    # truncated ledger: dropping the batch line must not vouch for anything.
+    lines = (release / "SHA256SUMS").read_text().splitlines()
+    (release / "SHA256SUMS").write_text("\n".join(lines[:2]) + "\n")
+    assert not daily.verified_release(release, identity)
+    # restore, then remove READY: a copy that died before finishing package/
+    # is incomplete, not corrupt.
+    (release / "SHA256SUMS").write_text("\n".join(lines) + "\n")
+    (release / "package" / "READY").unlink()
+    assert not daily.verified_release(release, identity)
+
 

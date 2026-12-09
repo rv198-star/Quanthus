@@ -4,6 +4,8 @@
 
 ## Current recovery checkpoint
 
+- CN02 存量处置落地 `cn02-layout/20261210/v2/p11-disposition-apply`：D32 两份现行终审 JSON 的 **PM/D32 当前只读来源已改为数据盘副本**。W1 04:31 以 998 实读并通过旧 `code/` 删除前终核（计划释放 59,113,472 字节，待数据 Owner 另行批准）。三处 venv 的完整版本矩阵已回件；PM 先协调 CPython 3.10 所需 wheel 和 editable 源的隔离复建验证，执行席 W1，原独审分线验收。旧原件保留，本轮无删除、软链接或生产变更，实际释放 0 字节。
+
 - CN02 存量依赖核验 `cn02-layout/20261210/v2/p11-disposition-next`：**第一份升级清单已收口。** W1 04:08 交首证、04:14 补齐旧 `code/` 退役证据；D32 原独审 04:15 签收两份现行 JSON 归档，D32/R6 原独审均已答复 venv 依赖。可提请退役评审一项（59,113,472 分配字节）；可提请改读两条具名 JSON 引用。保留三个 venv、共享克隆、旧证据及回退原件，当前实际释放 0 字节。下一节点为 PM 把上述两项交数据 Owner 按既有规则安排；执行前由 W1 终核并须另行放行。本轮只有只读验证，无删除、切换或生产改动。
 
 - CN02 源目录处置 `cn02-layout/20261210/v2/p11-source-disposition`：**清理与迁切白名单均为空，确认可释放及实际释放均为 0 字节。** W1 12-10 03:12（北京时间）交只读核对；三个 venv 及限定克隆共 1,714,155,520 字节为待核占用，不作腾盘承诺。旧证据路径仍被固定回执引用。下一节点：PM 协调独立审计席确认复现依赖，并由 W1 在另排的读取时段核克隆 Git 对象及引用；证据本体到 MVP 结论时复核留存。逐项清单见 CN02 存储节。
@@ -48,6 +50,26 @@
 - 盘点通过范围是同 SEALED、同配置的内容重建逐字节一致，不是物理迁移验收。171M 隔离树及 47M 封存副本在 `/dev/vda3`，没有合规 vdb1 work 映射，因此本轮不再写大件；矩阵中“小/—”及按组大小为估算或未核，目录保留、零可清理。目标生产为 CN01，实际设备与挂载待现场核查。矩阵中的 CN02 迁移步骤仅作备案，不是可直接执行的生产 runbook；届时另提 CN01 方案、另排窗口并取得 Owner 批准。
 
 ## CN02 存储规范 v2（12-09）
+
+- **D32 现行终审只读来源（12-10，`p11-disposition-apply`）**：当前 PM/D32 人工验收按下表读。仓库的现行配置、生产代码和脚本没有命中这两个终审条目的读取路径；本轮变更的是本看板的两条人工读取引用，无已切换的应用配置、自动消费者或软链接。终审实现仍为 `0d0f6dba9eb481fd5982af8abd0cc77a93c4d5c3`，结论仍为 FAIL。
+
+| 当前验收读源（CN02） | 固定身份 | 旧读源（保留并可恢复） |
+|---|---|---|
+| `/data/quanthus/work/p11-market-temperature-tdx-d32-repair-20261209/audit.HvTwRixz/AUDIT-RESULTS.json` | 5,867 字节；SHA256 `9381ec997ff05aff49c7f5943c23ff8095f67537bdec1f001f8830aa95c8a400` | `/srv/quanthus/work/p11-market-temperature-tdx-d32-repair-20261209/audit.HvTwRixz/AUDIT-RESULTS.json` |
+| `/data/quanthus/work/p11-market-temperature-tdx-d32-repair-20261209/audit.HvTwRixz/AUDIT-HASHES.json` | 3,097 字节；SHA256 `4c1ace5b0a9c44099b2af51cc1bdf3176127f4e1cdfe9e454fb0ae5a490a416e` | `/srv/quanthus/work/p11-market-temperature-tdx-d32-repair-20261209/audit.HvTwRixz/AUDIT-HASHES.json` |
+
+- W1 于 04:31 以 998:998 读取、解析两份 JSON，核实现行 SHA、旧原件及 `/srv/quanthus/receipts/p11-cn02-existing-work-20261210/batch2-d32-audit-evidence-manifest.json`（SHA256 `eba5f0aff70c373fa8775704699239332099b313e779ffa709f47d55bb9c4128`）的对应条目一致，`/data` 物理盘 UUID 为 `e80bc995-16f9-4722-90ea-fe8b68e41474`。D32 原独审 04:29 也复核一致，并确认无程序消费配置。若挂载或任一摘要不符，恢复表中相应的旧读源并核同一身份。两份 JSON 内嵌的路径、索引下级证据及固定审计文件的历史 SHA `92e7442d…` / `a53b23aa…` 保持原样。本表只接管这两份现行 JSON 的读取，绝不接管整根。
+
+- **W1 旧克隆执行前终核 PASS，待单独批准**：只针对 `/srv/quanthus/work/p11-mvp-w1-r3-20261207/code`。04:31 现场工作树干净，无未跟踪、stash、锁、活跃进程、cron、生产或回退引用；检查四根、R2 和 layout-v2 范围的深层 alternates，无指向该克隆者，D32 的两处内部依赖原位保留。3,336 文件、0 符号链接、0 共享硬链接；按 inode 去重的文件分配为 59,113,472 字节（含目录块是 59,916,288 字节，不计入计划释放量）。GitHub `refs/heads/codex/p11-mvp-w1` 读回 `1d97a6baff75a2f7d0dfc9f954587a7e13c3671d`，覆盖固定 HEAD 和九项 reflog，含交付提交。恢复时在空白临时路径从权威 GitHub 全新 clone：固定 HEAD `016581f0bfff68461c4cb0e997bcf93f8bba47ad` / tree `0040dea6368af9a327233ca09fad76b8ee1d7bc8`；交付 `2f7d542559e65cd8bafbd579d8b7904bb1647850` / tree `1c78702ce0948963451af51a389a685facdd6b2e`。验证对象后按需恢复旧路径，不依赖当前指向本机 R2 的 origin。W1 未执行删除，窗口前复核未变化；删除放行由数据 Owner 另请 William。
+
+- 12-10 `cn02-layout/20261210/v2/p11-disposition-apply`，R6 原独审固定回件：两套 R3 旧环境基于 CN02 Linux x86_64、glibc 2.35、系统 CPython 3.10.12（GCC 11.4.0），不加载系统 site-packages。 `final-code/.venv` 的 editable 指向 `final-code/src`（源码 `e828d4c488d5c4820dbdac4804381eea3a1b01d9`），`r4-snapshot/.venv` 指向 `r4-snapshot/src`（快照 `0299fbb2a393ba9772a48837d1801f17fe2c0c54`）。以下按现场 `dist-info` 冻结版本；`quanthus` 从对应 Git 固定提交 editable 安装，不从 PyPI 获取。
+  - 两套共有：`coverage==7.16.2 duckdb==1.5.6 exceptiongroup==1.3.2 iniconfig==2.3.1 librt==0.17.0 mypy==1.20.2 mypy-extensions==1.2.0 packaging==26.4 pathspec==1.1.1 pip==26.3 pluggy==1.7.0 polars==1.44.2 polars-runtime-32==1.44.2 pyarrow==23.0.1 pygments==2.21.0 pytest==8.4.2 pytest-cov==6.3.0 pytz==2026.6 quanthus==0.1.0.dev0 ruff==0.17.6 setuptools==59.6.0 tomli==2.5.0 typing-extensions==4.16.0`。仅 `final-code` 另有 `certifi==2026.11.20 charset-normalizer==3.5.3 idna==3.21 requests==2.34.2 urllib3==2.8.0`。来源：同根 `bootstrap-and-check.sh`、`pip-install-tsinghua.log`、`pip-requests.log`，历史日志可定位 CPython 3.10 / x86_64 manylinux wheel。
+  - 本地可枚举 pip wheel 缓存未覆盖 duckdb / pyarrow / polars，HTTP 缓存未验证；当前官方/镜像可取得性未实测。解除条件：经数据 Owner 放行，W1 在 CN02 系统盘空白隔离目录先固定全量相容 wheel 的名称、来源与 SHA256，再从固定源码与清单做无生产依赖的冷重建；不得改用裸 `.[dev,p1]` 的浮动解析。只测六个大包可作第一道门，全套仍须复核。
+  - 其他使用者：定向核查未见生产 systemd、cron、进程实际使用两套 venv，命中是历史 bootstrap/make-check；D29 和 P10 新闻生产使用各自路径。R4 独审责任席为 `01a24bd7-e851-71e0-8af1-88be7b3008cb`，固定审计 525887b2 绑定 `final-code@40dcff40` 及独立审计作业，不引用 `r4-snapshot/.venv`；R6 席只确认自己的依赖，不代 R4 签收。PM 保存该责任点；本轮两套原件继续保留。
+- D32 原独审 04:29 固定回件：在 D32 固定仓库、节点配置、P11 control 和 BATCH2 元数据中只见文档/清单引用，没有可编辑的运行读取配置；本节两条人工读源是唯一改动。D32 `repo/.venv` 的完整 28 个版本与上文 `final-code/.venv` 矩阵一致（规范矩阵 SHA256 `ce592270fdd6bb557f1ca1000ca32a8c4db2d9bea0c445bd7db0498eaf724679`）。系统为 Ubuntu 22.04.5、x86_64、glibc 2.35，解释器为 `/usr/bin/python3.10` CPython 3.10.12（包 `3.10.12-1~22.04.18`）。未见现役进程、systemd、cron 或已检查历史命令使用它；D32 终审另用系统解释器。
+  - 来源可用性：D32 席在 uv 活动缓存找到 25 个非项目包的同版 METADATA 和 WHEEL 元数据，`setuptools==59.6.0` 有本机 wheel（SHA256 `99f782cb9f22e0276ca49d435e9eac9c7fa5ca936ac6d2a70501844f4bdc5c17`）；未找到 `pip==26.3` 精确 wheel。展开缓存/元数据并非受控 wheelhouse；后续必须确认 CPython 3.10/x86_64 ABI 及可重建的完整包体，不能拿 3.12 条目替代。
+  - Editable 实物：D32 venv 指向 R3 `final-code/src`（本地来源为该作业的 bare `pushrepo`），非 D32 实现树。历史 R6 闭包仍是 `e828d4c4…` / tree `60f1dc72…`；当前 editable 源现场有 9 个已改 tracked 文件、1 个未跟踪脚本。原席固定 tracked diff SHA256 `8bbf45d87b46a84109397f3c7cf7be8acad2a8c6e6c3f1bcd6b50373b6cce2d9` 及 794 个非 pyc 源文件的规范摘要 `74f87bb2584eea5a32a12081b1c301e1428f1a8230b4233793390ecbf3ad21cf`；现场源、Git 及 editable 指针均保留。若要复建现场行为，先固化差异和未跟踪源码及指针，历史审计复现仍用原固定闭包和系统解释器，不能用现场 dirty 树代替。
+  - 下一责任节点：由 PM 请数据 Owner 安排低负载隔离复建验证，W1 执行，D32/R6 两个原席按各自范围验收；先补 `pip==26.3` 和适配 CPython 3.10 的缺失 wheel，再把三套完整约束及包体、editable 固定源或现场差异分开绑定，冷重建比对版本矩阵后再议 venv 退役。R4 留存由原审计席负责。当前不造新环境、不清理，1,585,041,408 分配字节暂不记为可释放。
 
 - 12-10 依赖核验 `cn02-layout/20261210/v2/p11-disposition-next`：复用 BATCH1/2 清单和 `cd8e0198` 的实占口径。W1（`01a24bad-5758-7581-91c1-e820de73c611`）、D32 原独审席（`01a25136-bd1b-7d51-8618-f9ce10b80e8c`）、R6 原独审席（`01a25125-317f-7531-a890-80b564e42345`）均已接手并实际开始检查。R6 的 NexusDock 调用失败后已切换到既有严格 SSH；三处解释器和留存依赖分别判定。生产、定时、旧源和回退原件保持现状。
 - W1 单引用只读实证：现行 D32 终审 `/srv/quanthus/work/p11-market-temperature-tdx-d32-repair-20261209/audit.HvTwRixz/AUDIT-RESULTS.json`（5,867 字节）与同相对路径的 `/data/quanthus/work/` 副本、BATCH2 D32 清单的 SHA256 均为 `9381ec997ff05aff49c7f5943c23ff8095f67537bdec1f001f8830aa95c8a400`；UID/GID 998 解析 JSON 成功，时点、R5 基底和 D32 阻断字段在位。实际读者为 PM 验收和 D32 独审。最小迁切单位为这一个只读引用；改读后保留原件，恢复原引用即回退。审计文档 `4f088fa1:docs/work-items/p11-mvp-audit-market-temperature-tdx-d32-repair-0d0f6dba.md` 所引 `92e7442d…` 是不同的证据摘要，只检阅到文档记录，未找到对应字节；身份未释明前保留该引用，不能用当前副本覆盖。

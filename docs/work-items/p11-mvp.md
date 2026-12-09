@@ -1,13 +1,15 @@
 # P11 舆情专家 MVP 项目状态
 
-状态：`RESUMED_2026-12-08`。阶段结论：**复工；待新窗口首份正式日报，五日验收尚未完成**。当前执行依据：[P11 治理约定第 31 条](../design/p11-governance-charter.md#2026-12-08-第-31-条复工开一个新五日窗口)。第 30 条停工记录保留作历史。
+状态：`RESUMED_2026-12-08`。阶段结论：**复工；新五日窗口首日报已完成，12-09 判为部分可用，五日验收继续**。当前执行依据：[P11 治理约定第 31 条](../design/p11-governance-charter.md#2026-12-08-第-31-条复工开一个新五日窗口)。第 30 条停工记录保留作历史。
 
 ## Current recovery checkpoint
+
+- 第 35 条当日判定：12-09 R5 日报按时封存并提交，计入新窗口首日；负责人判为“部分可用”，不计可用日。TRANSPORT-RECEIPT 为 HTTP 200 / submitted_unverified，delivery_at=null，实际收件待确认。正文存在人名占位符、内部流程措辞、芯片事项同卡重复和“其他行业（未映射）”影响对象；12-09 邮件保持不变，后续固定版必须通过占位符与内部词清理、同一事项单位置、具体影响对象及整份日报可读性检查。
 
 - 当前适用第 31–34 条新窗口：验收交易日为 12-09、12-10、12-11、12-14、12-15，12-15 收盘后给结论、最迟 12-18；12-08 仅作历史样本，不计数。R5 `b12df522` 独立审计 `5cc15a09` PASS，Owner 已批准，于 12-09 00:36:06 在 CN02 原地切换；生产当前 R5。D29 `5deb9bf6` 独立审计 `54c8ed96` PASS，仍须在 R5 之后单独报批，最晚 12-10 08:30。Owner 已定：TDX 是唯一行情来源，TDX 无包或读取失败时市场温度显示“资料不足”，不回退 Daily；CN02 Astock 提供 TDX 能力，P11 只消费。D32 Astock 消费路线首审 FAIL；限定修复 `0d0f6dba` 独立复审第二次 FAIL，审计确认记录字节绑定仍有重新读取竞态，五指数清单只验数量未锁定身份。依据治理第 7 条，路线停线，不开第三轮；分支、真实包与节点证据保留。生产保持 R5，市场卡继续“资料不足”。Daily 由 Owner 保障变更期每日 READY。
 - 12-09 06:05 北京时间封存前只读核对：CN02 /srv/quanthus/p11-daily 的 CODE-REVISION、PRE-RUN.json 的 code_revision/code_tree、control/2026-12-09.json 的 runtime_revision 均绑定 R5 b12df522f4fc0ed8328feb03f1a458094cc12ad7 / tree 7502edef205dd9548b35e0a77b951752dbd82669。SESSION.json SHA256 8fb03701b4f24a84257a1cd3d74042b43f811f48f6cfc25de44d91610b138357，mtime 为 12-08 09:05:02，保留切换前的 R4 runtime_revision=ddd935f9c8ae3367b0f292b9f73d2c29ef6679c4；判定为创建时的历史版本元数据，不改写文件，并在 12-09 正式验收披露此差异。PRE-RUN.json SHA256 45984f7990d3738acc52515f6043e4ce183295b9023908e426835f21eb7e1f10，control/2026-12-09.json SHA256 aee04e9f273e70389a2744ba6f5fe015d8cb8345aa3a1ddbbd23d89d8044b600。当时 control 有 22 项（21 个小时窗口至 05:00 加 day），SEALED.json 尚未生成；cron SHA256 dee2023d19d2823e8033b85d9df32f066985df82dc2e748bd774167ef879bc2c。核对未改生产、滚动或封存。
 - D32 修复版最终独立复审已收口：固定实现 0d0f6dba9eb481fd5982af8abd0cc77a93c4d5c3 / tree 22729ef625fbba2b42504c994c963dc45debff3d，交付头 a44ccbbdf16a37a25f242568a74246d0ebd5b011；审计 FAIL（第二次失败），依据治理第 7 条该路线停线，不开第三轮。审计提交 codex/p11-mvp-audit@fb566e6886b972ccf018eba4220f16be7832b05a / tree 583906d979d6e10b499c2e69e5631dd96e92aa60，记录 docs/work-items/p11-mvp-audit-market-temperature-tdx-d32-repair-0d0f6dba.md。CN02 审计回执 /srv/quanthus/work/p11-market-temperature-tdx-d32-repair-20261209/audit.HvTwRixz/AUDIT-RESULTS.json SHA256 9381ec997ff05aff49c7f5943c23ff8095f67537bdec1f001f8830aa95c8a400，AUDIT-HASHES.json SHA256 4c1ace5b0a9c44099b2af51cc1bdf3176127f4e1cdfe9e454fb0ae5a490a416e。阻断：① records 文件先解析、后重读计算摘要，二次读取间替换内容会被接受；复现 race-bytes-binding.json SHA256 a40e6fa3272a31023504143539ba72b23cc7e7b7fe6940bfb82af9c478c4ff73。② 五只宽基身份未锁定，任意五个不同证券被消费端接受、重复指数合同在生产端接受；复现 five-fixed-identity-wrong-set.json SHA256 1a25e141f6f8b6ef7d646cace3f591581d99c5ba4418b59423ca91a85e10dd78，five-fixed-identity-contract-gap.json SHA256 fcd814275eaff2857da708f5afc3d0d0be587626946f84e9929b248cff8f5aa7，重复合同 contract-five-duplicate-identities.json SHA256 d03d8af0de7dd0c58923d81c5f5ecd69f66315e1b4e32c95ef77566f89aa7afa。通过项包括 R5 无行情输出逐字节一致、真实 TDX 包复算及正式入口行情降级时新闻保全；facts 23/23、operator 19/19、sentiment 309/309、compileall 均通过。生产合同未部署，市场卡继续“资料不足”；未改候选、生产、cron、Astock、P10、CURRENT、SEALED 或 SESSION。
-- 市场温度本窗口仍显示“资料不足”；自写 P11 TDX parser 路线按两轮审计失败规则停止，已改为使用 Astock `astock.tdx` 能力的隔离消费验证。模型解释按第 28 条退场，本窗口使用已过审模板句。09:15 供应核对、09:35 验收简报恢复并挂在本 PM 会话；每日判定和简报待新窗口逐日记录。
+- 市场温度本窗口仍显示“资料不足”；自写 P11 TDX parser 路线按两轮审计失败规则停止，已改为使用 Astock `astock.tdx` 能力的隔离消费验证。模型解释按第 28 条退场，本窗口使用已过审模板句。09:15 供应核对、09:35 验收简报恢复并挂在本 PM 会话；每日判定按交易日更新；12-09 简报为当日后补提交，后续交易日于 09:35 提交。
 - 第 32–34 条行情现状：CN01 的 Astock Daily READY 与 TDX 包均已存在；Owner 选择 TDX 整包单源、TDX 不可用时不回退 Daily，并指定由本地 Astock 容器提供 TDX 能力、P11 仅消费。CN02 Astock 0.9.12 对应 revision `d1d152797a567cfeab05215b6887fc482bbf6080`、wheel SHA256 `f72df0a0229f58414d3139fe4db3ffbcf8d3f372771ea79ad02ff6c0f4db64b2`，镜像 digest `9e2085c66aee5be532626f0094b9e7f11fdf47fe33cdd9ecb27f6be95206c1c7`；0.9.11 回退配置保存在 `/srv/quanthus/config/node/cn02/astock/astock.env.rollback-0.9.11`。Astock `presence` CLI smoke 及后续 D32 一次授权下载均落在 `/srv/quanthus/work/` 规范目录。D32 固定候选 `codex/p11-market-temperature-tdx-d32@8dfebc87edca7935f531a1835051b556360abef5`，tree `8ac5dc9291015fc3c3af9406f833b34aa712fdb9`，以 R5 `b12df522` 为基底；自写 TDX 二进制解析器已删，P11 通过正式 Astock launcher 消费 `astock.tdx` 解析记录，保留本地 5+1 汇总、PIT/封存摘要绑定与严格校验。真实 2026-12-08 包于 12-09 02:59 北京时间收到，早于 09:29 封存；raw SHA256 `b2e9f0785b27b344f469277ff1aa304979af90942163fea16e9503f6540adf6f`，53,340 行、53,023 有价，生成市场事实涨 4,882/跌 306/平 35、沪深股票 5,225 行/5,223 有价、成交额约 1.557 万亿元、五只宽基齐全；事实 SHA256 `fbb8ee0b561f59ee7888c3a3dcfd6cd70206bae757d6181dc13f9db573ba9f0f`。正式 operator build 正例 READY；错日、迟到、bool 类型损坏、缺成员四类反例均只降级市场卡、新闻面与无行情基线逐字段一致。CN02 聚焦 21/21、operator/resend 22/22、sentiment 305/305（R5 同环境 278/278）、compileall 通过、maintenance selected/executed 为空；全仓 pytest 候选与 R5 基线均 147 个收集错误且清单相同，`make check` 两侧同因隔离副本缺 `origin/main` 而失败。D32 修复版第二次独立审计 FAIL，按治理规则停线；定时安排、合同配置生产落位和固定版本接入均未批准，市场温度生产卡保持“资料不足”。12-04/07/08 Daily 定时失败已转记 #808；Owner 保证变更期每日 READY 产出。
 - R5 切换回执：CN02 `/srv/quanthus/work/p11-mvp-r5-cutover-20261209/R5-CUTOVER-RECEIPT.json`，SHA256 `b09532db2f2d2827b0902e5186d8886b2607c0a56deb17580d22e25414a86e16`。固定 HEAD/tree 为 `b12df522`/`7502edef`；`CODE-REVISION` 与 `PRE-RUN.json` 提交/tree 绑定一致，`activate_gate` 与无发送入口 `check` 均通过。仅换代码及两项绑定，cron 摘要仍为 `dee2023d19d2823e8033b85d9df32f066985df82dc2e748bd774167ef879bc2c`；切换瞬间的 12-09 control、SESSION、INPUTS 摘要为 `0b14746a…`、`8fb03701…`、`4f4a0006…`，滚动 control/INPUTS 随原五分钟任务继续更新。R4 代码与两项原绑定留在同一作业目录供原地回退；本次未封存、未发信。
 - 12-09 00:02 北京时间只读核对（历史）：CN02 `CODE-REVISION` 为 R4 `ddd935f9`，三个 cron 条目的摘要为 `dee2023d...`。R5 `b12df522` 的 12-08 同封存样张与通知器传输前正文 SHA256 均为 `17d67fd5…89e802f`；这份只作上线审查材料，不计新窗口日报。PM heartbeat `p11-09-15` 与 `p11-09-35` 已恢复为工作日 09:15、09:35 ACTIVE，目标均为现 PM。12-09 00:36 R5 切换已完成，详见当前检查点。
@@ -81,7 +83,7 @@
 
 每个交易日 09:30 前送达一封中文日报：总判断、四张固定视角卡、一张动态主导事件卡（无合格候选留空），系统性硬风险置顶，持仓和观察清单随后单列；无新增事件、催化或硬风险的观察标的折叠为“无重大变化”。各卡先写事实与影响范围，再写一句解释、证据等级、时间与下一观察点。正文不出现内部哈希、枚举、模型概率或交易建议，输入缺失标 `UNAVAILABLE` 或 `PARTIAL`。
 
-新五日验收日为 12-09、12-10、12-11、12-14、12-15，12-15 收盘后给 MVP 结论，最迟不超过 12-18。12-08 只保留为历史样本，不计入窗口。Owner 已批准 R4→R5，12-09 00:36 切换完成；12-09 正式日报按 R5 计第 1 天，仍待 09:29 运行和 09:35 核对。计数规则、至少三天可用、Owner 点名大事中无“输入里有但未入卡”均不变。每日 09:35 PM 给 Owner 一份简报，包含各板块状态、Owner 一行判定、当天最大问题、下一步修复和预计上线日。
+新五日验收日为 12-09、12-10、12-11、12-14、12-15，12-15 收盘后给 MVP 结论，最迟不超过 12-18。12-08 只保留为历史样本，不计入窗口。Owner 已批准 R4→R5，12-09 00:36 切换完成；12-09 正式日报按 R5 计新窗口第 1 天，负责人判定“部分可用”，不计可用日；09:35 简报于当日后补提交，详见每日判定记录。计数规则、至少三天可用、Owner 点名大事中无“输入里有但未入卡”均不变。每日 09:35 PM 给 Owner 一份简报，包含各板块状态、Owner 一行判定、当天最大问题、下一步修复和预计上线日。
 
 ## 产品板块进度
 
@@ -99,7 +101,7 @@
 | 持仓/观察清单个股卡 | 未实现 | 未实现 | 已实现 | 已实现 | 已实现 | 已配置，折叠为“无重大变化” | 无新增事项维持折叠 |
 | 总判断 | 未实现 | 有内容待改 | 偏向已给、依据待增强 | 点名三项事实和风险 | 已实现 | 偏暖：偏利好 4、偏利空 0、多空冲突 4；未点名主要事实 | R5 影子已点名三视角事实和半导体出口管制风险，待批 |
 | 一句解释 | 未实现 | 模板句 | 模板句 | 模板句 | 隔离样张模型生成，部分暂缺 | 模板句，信息增量有限 | 按第 28 条模型方案退场；R5 保留模板句 |
-| 正文用语自检 | — | — | 含流程词 | 含流程词 | — | 含“高材料性候选”“四维排序”“晋升候选”“入卡”“三个版本” | `5deb9bf6` 独立复审通过，拟 12-10 生效，待单独批准 |
+| 正文用语自检 | — | — | 含流程词 | 含流程词 | — | 含“高材料性候选”“四维排序”“晋升候选”“入卡”“三个版本” | 12-09 R5 正文仍含内部词和人名占位符；下一固定版清理并通过完整日报读者检查，独立审计、单独获 Owner 生产批准 |
 
 ## 停工前 R3 交付与生产边界（历史；当前以第 31 条及检查点为准）
 
@@ -152,7 +154,7 @@
 |---|---|---|---|---|
 | 2026-12-07 | 缺失日 | — | CN02 停机，09:29 未封存、未发信；不追补 | CN02 R2 产出目录、决议第 12 条 |
 | 2026-12-08（历史样本） | 不计入新窗口；历史邮件不追评 | — | R4 正式日报保留作历史样本 | 正式 `sealed/2026-12-08` 与 `operator-mail/2026-12-08/` |
-| 2026-12-09 | 待 09:35 核对及 Owner 一行判定 | 待 Owner 点名 | Owner 已批 R5，00:36 原地切换；09:29 正式日报计新窗口第 1 天，尚待封存与发信 | R5 切换回执 `b09532db…`；正式生产回执待生成 |
+| 2026-12-09 | 部分可用；不计可用日 | 待 Owner 点名 | 按时封存，计新窗口首日；HTTP 200 / `submitted_unverified`，实际收件待确认。正文有人名占位符、内部流程词、芯片事项同卡重复、影响对象落为“其他行业（未映射）”；邮件不回写、不补发 | SEALED c5a7d2a0…，PUBLICATION 842a2de0…，DRAFT 2138f596…，PACKAGE cdb6114b…，TRANSPORT-RECEIPT 7531aa57… |
 | 2026-12-10 | 待 09:35 核对及 Owner 一行判定 | 待 Owner 点名 | 第 2 天；D29 如获单独批准才切换 | 待正式生产回执 |
 | 2026-12-11 | 待 09:35 核对及 Owner 一行判定 | 待 Owner 点名 | 第 3 天，逐板块更新 | 待正式生产回执 |
 | 2026-12-14 | 待 09:35 核对及 Owner 一行判定 | 待 Owner 点名 | 第 4 天，逐板块更新 | 待正式生产回执 |

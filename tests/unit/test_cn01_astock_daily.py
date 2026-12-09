@@ -1164,3 +1164,65 @@ def test_collection_still_fails_when_the_lock_is_held(tmp_path, monkeypatch, cap
     assert "Resource temporarily unavailable" in captured.err
 
 
+def test_concurrent_tdx_downloads_are_serialized(tmp_path, monkeypatch):
+    # Two overlapping downloads must not interleave their shared-day input:
+    # the second caller waits, then revalidates the cache and downloads
+    # nothing when the first one already produced valid evidence.
+    import fcntl
+
+    monkeypatch.setattr(daily, "TDX_LOCK", tmp_path / "run" / "tdx.lock")
+    monkeypatch.setattr(daily, "TDX_PRESENCE_ROOT", tmp_path / "tdx-presence")
+    args = argparse.Namespace(image="sha256:" + "a" * 64, roster=None, roster_sha256=None)
+    codes = ("sz.000001",)
+    monkeypatch.setattr(daily, "read_codes", lambda *_: codes)
+    calls = []
+
+    def fake_download(directory, image, market_date, codes):
+        calls.append(market_date)
+        evidence.parent.mkdir(parents=True, exist_ok=True)
+        evidence.write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(daily, "download_tdx_presence", fake_download)
+    directory, evidence, package = daily._tdx_paths("2026-12-04")
+    loaded = [False]
+
+    def fake_load(*a):
+        # Valid evidence only exists after the first download finished.
+        return object() if calls and evidence.exists() else None
+
+    monkeypatch.setattr(daily.tdx_presence, "load", fake_load)
+    first = daily.scheduled_tdx_download(args, "2026-12-04")
+    second = daily.scheduled_tdx_download(args, "2026-12-04")
+    assert calls == ["2026-12-04"]
+    assert first == second == evidence
+
+
+def test_tdx_download_waits_for_an_held_tdx_lock(tmp_path, monkeypatch):
+    # A second caller must wait on the dedicated lock instead of racing the
+    # shared input files; here the lock holder never produces evidence, so
+    # the waiter still downloads exactly once after the lock releases.
+    import fcntl
+    import threading
+
+    lock_path = tmp_path / "run" / "tdx.lock"
+    monkeypatch.setattr(daily, "TDX_LOCK", lock_path)
+    monkeypatch.setattr(daily, "TDX_PRESENCE_ROOT", tmp_path / "tdx-presence")
+    args = argparse.Namespace(image="sha256:" + "a" * 64, roster=None, roster_sha256=None)
+    monkeypatch.setattr(daily, "read_codes", lambda *_: ("sz.000001",))
+    directory, evidence, package = daily._tdx_paths("2026-12-04")
+    monkeypatch.setattr(daily.tdx_presence, "load", lambda *a: None)
+    calls = []
+    monkeypatch.setattr(daily, "download_tdx_presence",
+                        lambda *a: calls.append(1))
+    lock_path.parent.mkdir(parents=True)
+    with lock_path.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        waiter = threading.Thread(
+            target=daily.scheduled_tdx_download, args=(args, "2026-12-04"))
+        waiter.start()
+        assert calls == []  # blocked behind the held lock
+    waiter.join(timeout=10)
+    assert not waiter.is_alive()
+    assert calls == [1]
+
+

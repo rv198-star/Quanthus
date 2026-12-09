@@ -66,8 +66,8 @@ def test_closed_or_unknown_date_stops_before_market_work(
 
 
 @pytest.mark.parametrize(("arg_date", "instant", "expected"), [
-    ("scheduled", "2026-12-04T09:30:00+00:00", "2026-12-04"),
-    ("scheduled", "2026-12-07T09:30:00+00:00", "2026-12-07"),
+    ("scheduled", "2026-12-04T09:35:00+00:00", "2026-12-04"),
+    ("scheduled", "2026-12-07T09:35:00+00:00", "2026-12-07"),
     ("2026-12-04", "2026-12-04T16:30:00+00:00", "2026-12-04"),
 ])
 def test_open_date_reaches_market_work_with_resolved_date(
@@ -102,7 +102,7 @@ def test_open_date_reaches_market_work_with_resolved_date(
 
 @pytest.fixture
 def job_clock(tmp_path, monkeypatch):
-    clock = [datetime.fromisoformat("2026-12-04T17:30:00+08:00")]
+    clock = [datetime.fromisoformat("2026-12-04T17:35:00+08:00")]
     monkeypatch.setattr(daily, "now", lambda: clock[0])
 
     def advance(seconds):
@@ -120,7 +120,7 @@ def job_clock(tmp_path, monkeypatch):
     return clock
 
 
-@pytest.mark.parametrize(("start", "rounds"), [("17:30", 11), ("20:55", 1), ("21:00", 0)])
+@pytest.mark.parametrize(("start", "rounds"), [("17:35", 11), ("20:55", 1), ("21:00", 0)])
 def test_scheduled_retry_budget_and_cutoff_notice(tmp_path, monkeypatch, job_clock, start, rounds):
     job_clock[0] = datetime.fromisoformat(f"2026-12-04T{start}:00+08:00")
     called, notices = [], []
@@ -169,7 +169,7 @@ def test_interrupted_round_consumes_budget_and_mail_event_is_stable(
     monkeypatch.setattr(daily, "notify_failure", lambda p: notices.append(p.read_bytes()))
     assert daily.main(run_args(tmp_path, "scheduled")) == 1
     assert daily.main(run_args(tmp_path, "scheduled")) == 1
-    assert called == [(11, datetime.fromisoformat("2026-12-04T17:40:00+08:00"))]
+    assert called == [(11, datetime.fromisoformat("2026-12-04T17:45:00+08:00"))]
     assert len(notices) == 2 and notices[0] == notices[1]
 
 

@@ -110,7 +110,10 @@ def _time_env(name: str, default: str) -> time:
 def collection_window() -> tuple[time, time]:
     """Scheduled collection start and cutoff in Asia/Shanghai wall-clock time."""
 
-    start = _time_env("ASTOCK_COLLECTION_START", "17:30")
+    # The default follows the measured BaoStock daily publication window:
+    # 2026-12-09 1d rows first appeared at 17:26 Asia/Shanghai, so 17:35
+    # leaves a small margin instead of burning the first round on EMPTY.
+    start = _time_env("ASTOCK_COLLECTION_START", "17:35")
     cutoff = _time_env("ASTOCK_COLLECTION_CUTOFF", "21:00")
     if start >= cutoff:
         raise ValueError("ASTOCK_COLLECTION_WINDOW_INVALID")

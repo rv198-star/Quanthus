@@ -980,4 +980,61 @@ def test_cutoff_during_pacing_sleep_stops_the_round(tmp_path, monkeypatch, job_c
     # cutoff at 90s ends the round after at most two dispatches.
     assert job_clock[0] <= cutoff + timedelta(seconds=61)
 
+def test_publish_falls_back_to_verified_copy_on_exdev(tmp_path, monkeypatch):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+
+    original_rename = type(work).rename
+    release_target = root / "releases" / work.name
+    def exdev_rename(self, target):
+        if self == work and Path(str(target)) == release_target:
+            raise OSError(18, "Invalid cross-device link")
+        return original_rename(self, target)
+
+    monkeypatch.setattr(type(work), "rename", exdev_rename)
+    release = daily.publish(work, root, completed_summary("2026-12-04"))
+    assert release == root / "releases" / work.name
+    assert not work.exists()
+    manifest = release / "package" / "manifest.json"
+    assert manifest.with_name("READY").read_text().strip() == daily.sha(manifest)
+    for line in (release / "SHA256SUMS").read_text().splitlines():
+        expected, name = line.split(None, 1)
+        assert daily.sha(release / name) == expected
+
+
+def test_copy_member_mismatch_removes_partial_release_and_keeps_work(tmp_path, monkeypatch):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+
+    original_rename = type(work).rename
+    release_target = root / "releases" / work.name
+    def exdev_rename(self, target):
+        if self == work and Path(str(target)) == release_target:
+            raise OSError(18, "Invalid cross-device link")
+        return original_rename(self, target)
+
+    original_copy = daily.shutil.copytree
+    def corrupting_copy(src, dst, *args, **kwargs):
+        # copytree recurses through the same module attribute; only corrupt
+        # after the outermost copy completes, not during nested copies.
+        result = original_copy(src, dst, *args, **kwargs)
+        if Path(str(src)) == work:
+            (Path(str(dst)) / "batch-000" / "stdout.json").write_text("corrupted")
+        return result
+
+    monkeypatch.setattr(type(work), "rename", exdev_rename)
+    monkeypatch.setattr(daily.shutil, "copytree", corrupting_copy)
+    with pytest.raises(ValueError, match="RELEASE_COPY_MEMBER_MISMATCH"):
+        daily.publish(work, root, completed_summary("2026-12-04"))
+    assert work.exists()  # sealed work survives a failed copy
+    assert not list((root / "releases").iterdir())
+
 

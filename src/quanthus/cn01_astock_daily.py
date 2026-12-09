@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import hashlib
 import json
@@ -566,8 +567,24 @@ def publish(work: Path, daily: Path, summary: dict, *, cutoff: datetime | None =
     if cutoff is not None and now() >= cutoff:
         ready.unlink()
         raise ValueError("DAILY_CUTOFF_REACHED")
-    # work and releases share the data device. On EXDEV retain work and stop.
-    work.rename(release)
+    # work and releases usually share the data device, but compose mounts them
+    # as separate bind volumes, which makes rename fail with EXDEV inside the
+    # container. Fall back to a verified copy only in that case: every member
+    # must match its sealed checksum before the original work is removed, so
+    # an interrupted copy leaves the complete sealed workdir untouched.
+    try:
+        work.rename(release)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        shutil.copytree(work, release)
+        for line in (release / "SHA256SUMS").read_text(encoding="ascii").splitlines():
+            expected, name = line.split(None, 1)
+            if sha(release / name) != expected:
+                shutil.rmtree(release)
+                raise ValueError("RELEASE_COPY_MEMBER_MISMATCH") from None
+        shutil.rmtree(work)
+
     if old is None or old["market_date"] <= summary["market_date"]:
         pointer = {
             "schema": "quanthus.astock-daily-current.v1",

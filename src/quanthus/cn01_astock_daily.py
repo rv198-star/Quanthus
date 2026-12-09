@@ -781,7 +781,15 @@ def collection_loop(
         codes = ()
     if codes and not (TDX_PRESENCE_ROOT / market_date.replace("-", "") / "evidence.json").exists():
         print(f"TDX_PRESENCE_UNAVAILABLE market_date={market_date}", file=sys.stderr)
-    max_rounds = _MAX_ROUNDS
+    # The budget conflict check must use the evidence-amplified budget, not
+    # the bare one: rounds consumed by amplified retries are only excessive
+    # when no verified package actually exists.
+    initial_evidence = load_tdx_presence(market_date, codes) if codes else None
+    max_rounds = (
+        _TDX_MAX_ROUNDS
+        if initial_evidence is not None and initial_evidence.has_priced
+        else _MAX_ROUNDS
+    )
     if state["rounds"] > max_rounds:
         raise ValueError("DAILY_RETRY_CHECKPOINT_CONFLICT")
     while codes and state["rounds"] < max_rounds and _in_window(cutoff):

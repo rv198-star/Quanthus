@@ -688,8 +688,9 @@ def test_priced_empty_job_never_publishes_and_evidence_reloads_each_round(
     monkeypatch.setattr(daily, "notify_failure", lambda _: None)
     monkeypatch.setenv("ASTOCK_RETRY_WAIT_SECONDS", "1")
     assert daily.main(run_args(tmp_path, "scheduled")) == 1
-    # PRESENT_PRICED evidence amplifies the budget to the full TDX window.
-    assert len(loads) == 21
+    # PRESENT_PRICED evidence amplifies the budget to the full TDX window:
+    # one admission load plus one reload per round.
+    assert len(loads) == 22
 
 def test_evidenceless_empty_rows_are_blocked_by_collect_pending_itself(
     tmp_path, monkeypatch, job_clock,
@@ -1098,5 +1099,26 @@ def test_truncated_ledger_and_missing_package_files_are_rebuilt(tmp_path):
     (release / "SHA256SUMS").write_text("\n".join(lines) + "\n")
     (release / "package" / "READY").unlink()
     assert not daily.verified_release(release, identity)
+
+def test_amplified_rounds_do_not_conflict_at_resume(tmp_path, monkeypatch, job_clock):
+    from quanthus.tdx_presence import TdxEvidence
+    identity = {
+        "market_date": "2026-12-04", "image": "sha256:" + "a" * 64,
+        "source_revision": "b" * 40, "roster_sha256": "c" * 64,
+    }
+    work = daily.WORK / "astock-daily-20261204-manual"
+    work.mkdir(parents=True)
+    daily.atomic_json(work / "retry.json", {
+        "identity": identity, "rounds": 13, "retry_at": None, "in_progress": False,
+    })
+    evidence = TdxEvidence("2026-12-04", "a" * 64, 1, {"sz.000001": "PRESENT_PRICED"})
+    monkeypatch.setattr(daily, "load_tdx_presence", lambda *a: evidence)
+    monkeypatch.setattr(daily, "collect_pending",
+                        lambda *a, **k: Counter(SUCCESS=2))
+    monkeypatch.setattr(daily, "publish", lambda *a, **k: work)
+    args = argparse.Namespace(image=identity["image"], source_revision=identity["source_revision"],
+                              roster_sha256=identity["roster_sha256"], roster=tmp_path / "roster.json")
+    # rounds consumed inside the amplified budget must not conflict at resume.
+    assert daily.manual_collection(args, "2026-12-04") is not None
 
 

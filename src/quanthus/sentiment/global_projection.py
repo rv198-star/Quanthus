@@ -270,10 +270,7 @@ def _dedupe_key(title: str, event_id: str) -> str:
     # stripping them lets exact follow-up flashes collapse without case keywords.
     normalized = normalized.replace("据悉", "")
     compact = "".join(re.findall(r"[\w]+", normalized, flags=re.UNICODE))
-    # generic particles carry no event identity; only byte-identical remainders merge
-    compact = compact.replace(chr(30340), '').replace(chr(20102), '')
     return "title:" + compact if compact else "missing:" + event_id
-
 
 def _merge_directions(directions: list[str]) -> str:
     significant = {"TAILWIND", "HEADWIND", "CONFLICT"}
@@ -348,7 +345,17 @@ def _merge_pair_group(group: list[tuple[dict[str, Any], dict[str, Any]]]) -> tup
 def merge_duplicate_pairs(
     pairs: list[tuple[dict[str, Any], dict[str, Any]]],
 ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """Collapse same-matter flash rows before ranking or placement."""
+    """Collapse same-matter flash rows before ranking or placement.
+
+    Only titles identical after whitespace, punctuation and wire-service
+    attribution normalization merge. Reworded restatements stay in their
+    own positions: without sealed same-event identity evidence or a
+    versioned controlled tokenizer, no character-level rule can tell a
+    grammatical particle apart from the same character inside a content
+    word or name, and merging distinct subjects, objects or directions
+    corrupts the fact count. Fixing the upstream matter grouping is the
+    evidence path for cross-document restatements.
+    """
     groups: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
     order: list[str] = []
     for pair in pairs:

@@ -477,12 +477,10 @@ def test_grammatical_rewording_of_same_event_merges_but_distinct_events_do_not()
     )
     industry = next(card for card in result["fixed_global_cards"] if card["perspective"] == "industry_supply_chain")
     suspended = [e for e in industry["events"] if "\u6682\u505c" in e["title"]]
-    assert len(suspended) == 1
-    assert suspended[0]["merged_event_count"] == 2
-    assert sorted(suspended[0]["merged_event_ids"]) == ["chip-flash-a", "chip-flash-b"]
+    assert len(suspended) == 2  # reworded restatement: no identity evidence, stays separate
     assert any("\u56fd\u9632\u6cd5\u6848" in e["title"] for e in industry["events"])
     counts = result["overall_assessment"]["direction_fact_counts"]
-    assert counts["HEADWIND"] == 2
+    assert counts["HEADWIND"] == 3  # unproven restatements count separately
 
 def test_same_topic_different_facts_stay_separate():
     first = _card("output-a", "HEADWIND", "512480")
@@ -518,8 +516,7 @@ def test_particle_only_variation_merges_generically():
     )
     all_events = [e for card in result["fixed_global_cards"] for e in card["events"]]
     matched = [e for e in all_events if "\u534a\u5bfc\u4f53\u4e59\u9879\u76ee" in e["title"]]
-    assert len(matched) == 1
-    assert matched[0]["merged_event_count"] == 2
+    assert len(matched) == 2  # narrowest sound rule: exact normalized identity only
 
 def test_unlisted_sector_and_unknown_target_render_honestly():
     other = _card("other-sector-event", "TAILWIND", "OTHER_SECTOR")

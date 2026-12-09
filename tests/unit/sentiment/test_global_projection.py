@@ -488,8 +488,8 @@ def test_same_topic_different_facts_stay_separate():
     first = _card("output-a", "HEADWIND", "512480")
     second = _card("output-b", "TAILWIND", "512480")
     titles = dict(TITLES)
-    titles["output-a"] = "\u67d0\u516c\u53f8\u5ba3\u5e03\u4e0b\u8c03\u5168\u5e74\u4ea7\u91cf\u76ee\u6807"
-    titles["output-b"] = "\u67d0\u516c\u53f8\u5ba3\u5e03\u4e0b\u8c03\u5168\u5e74\u4ea7\u91cf\u6307\u5f15"
+    titles["output-a"] = "\u67d0\u516c\u53f8\u5ba3\u5e03\u4e0b\u8c03\u534a\u5bfc\u4f53\u5168\u5e74\u4ea7\u91cf\u76ee\u6807"
+    titles["output-b"] = "\u67d0\u516c\u53f8\u5ba3\u5e03\u4e0b\u8c03\u534a\u5bfc\u4f53\u5168\u5e74\u4ea7\u91cf\u6307\u5f15"
     blocker = _card("fed-event", "TAILWIND", "000300.SH", score="0.9")
     result = build_global_projection(
         [],
@@ -506,8 +506,8 @@ def test_particle_only_variation_merges_generically():
     first = _card("generic-a", "TAILWIND", "512480")
     second = _card("generic-b", "TAILWIND", "512480")
     titles = dict(TITLES)
-    titles["generic-a"] = "\u7532\u516c\u53f8\u542f\u52a8\u4e86\u4e59\u9879\u76ee\u7684\u6269\u5efa"
-    titles["generic-b"] = "\u7532\u516c\u53f8\u542f\u52a8\u4e59\u9879\u76ee\u6269\u5efa"
+    titles["generic-a"] = "\u7532\u516c\u53f8\u542f\u52a8\u4e86\u534a\u5bfc\u4f53\u4e59\u9879\u76ee\u7684\u6269\u5efa"
+    titles["generic-b"] = "\u7532\u516c\u53f8\u542f\u52a8\u534a\u5bfc\u4f53\u4e59\u9879\u76ee\u6269\u5efa"
     blocker = _card("fed-event", "TAILWIND", "000300.SH", score="0.9")
     result = build_global_projection(
         [],
@@ -517,7 +517,7 @@ def test_particle_only_variation_merges_generically():
         topic_config=TOPIC_CONFIG,
     )
     all_events = [e for card in result["fixed_global_cards"] for e in card["events"]]
-    matched = [e for e in all_events if "\u4e59\u9879\u76ee" in e["title"]]
+    matched = [e for e in all_events if "\u534a\u5bfc\u4f53\u4e59\u9879\u76ee" in e["title"]]
     assert len(matched) == 1
     assert matched[0]["merged_event_count"] == 2
 

@@ -980,4 +980,123 @@ def test_cutoff_during_pacing_sleep_stops_the_round(tmp_path, monkeypatch, job_c
     # cutoff at 90s ends the round after at most two dispatches.
     assert job_clock[0] <= cutoff + timedelta(seconds=61)
 
+def test_publish_falls_back_to_verified_copy_on_exdev(tmp_path, monkeypatch):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+
+    original_rename = type(work).rename
+    release_target = root / "releases" / work.name
+    def exdev_rename(self, target):
+        if self == work and Path(str(target)) == release_target:
+            raise OSError(18, "Invalid cross-device link")
+        return original_rename(self, target)
+
+    monkeypatch.setattr(type(work), "rename", exdev_rename)
+    release = daily.publish(work, root, completed_summary("2026-12-04"))
+    assert release == root / "releases" / work.name
+    assert not work.exists()
+    manifest = release / "package" / "manifest.json"
+    assert manifest.with_name("READY").read_text().strip() == daily.sha(manifest)
+    for line in (release / "SHA256SUMS").read_text().splitlines():
+        expected, name = line.split(None, 1)
+        assert daily.sha(release / name) == expected
+
+
+def test_copy_member_mismatch_removes_partial_release_and_keeps_work(tmp_path, monkeypatch):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+
+    original_rename = type(work).rename
+    release_target = root / "releases" / work.name
+    def exdev_rename(self, target):
+        if self == work and Path(str(target)) == release_target:
+            raise OSError(18, "Invalid cross-device link")
+        return original_rename(self, target)
+
+    original_copy = daily.shutil.copytree
+    def corrupting_copy(src, dst, *args, **kwargs):
+        # copytree recurses through the same module attribute; only corrupt
+        # after the outermost copy completes, not during nested copies.
+        result = original_copy(src, dst, *args, **kwargs)
+        if Path(str(src)) == work:
+            (Path(str(dst)) / "batch-000" / "stdout.json").write_text("corrupted")
+        return result
+
+    monkeypatch.setattr(type(work), "rename", exdev_rename)
+    monkeypatch.setattr(daily.shutil, "copytree", corrupting_copy)
+    with pytest.raises(ValueError, match="RELEASE_COPY_MEMBER_MISMATCH"):
+        daily.publish(work, root, completed_summary("2026-12-04"))
+    assert work.exists()  # sealed work survives a failed copy
+    assert not list((root / "releases").iterdir())
+
+def test_partial_release_is_rebuilt_instead_of_blocking(tmp_path, monkeypatch):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+    # simulate an interrupted copy fallback: partial release dir exists
+    partial = root / "releases" / work.name
+    partial.mkdir()
+    (partial / "stale-fragment").write_text("interrupted")
+    release = daily.publish(work, root, completed_summary("2026-12-04"))
+    assert release == root / "releases" / work.name
+    assert (release / "package" / "manifest.json").is_file()
+    renamed = root / "releases" / (work.name + ".partial")
+    assert (renamed / "stale-fragment").is_file()
+
+def test_partial_copy_release_is_not_verified_and_gets_rebuilt(tmp_path):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+    summary = completed_summary("2026-12-04")
+    release = daily.publish(work, root, summary)
+    identity = {
+        "market_date": "2026-12-04", "image": summary["image"],
+        "source_revision": summary["source_revision"], "roster_sha256": summary["roster_sha256"],
+    }
+    assert daily.verified_release(release, identity)
+    # simulate the audit's case: copytree copied package/ + SHA256SUMS but
+    # died before the batch member arrived.
+    (release / "batch-000" / "stdout.json").unlink()
+    assert not daily.verified_release(release, identity)
+    # a member that exists but no longer matches must fail loudly instead.
+    daily.write_json(release / "batch-000" / "stdout.json", {"schema": "forged"})
+    with pytest.raises(ValueError, match="EXISTING_RELEASE_NOT_VERIFIED"):
+        daily.verified_release(release, identity)
+
+def test_truncated_ledger_and_missing_package_files_are_rebuilt(tmp_path):
+    root = tmp_path / "data" / "daily"
+    (root / "current").mkdir(parents=True)
+    (root / "releases").mkdir()
+    work = tmp_path / "work" / "astock-daily-20261204-test"
+    result, requests, _ = batch_fixture(work)
+    daily.verify_batch(result, requests, work)
+    release = daily.publish(work, root, completed_summary("2026-12-04"))
+    identity = {
+        "market_date": "2026-12-04", "image": "sha256:" + "a" * 64,
+        "source_revision": "b" * 40, "roster_sha256": "c" * 64,
+    }
+    # truncated ledger: dropping the batch line must not vouch for anything.
+    lines = (release / "SHA256SUMS").read_text().splitlines()
+    (release / "SHA256SUMS").write_text("\n".join(lines[:2]) + "\n")
+    assert not daily.verified_release(release, identity)
+    # restore, then remove READY: a copy that died before finishing package/
+    # is incomplete, not corrupt.
+    (release / "SHA256SUMS").write_text("\n".join(lines) + "\n")
+    (release / "package" / "READY").unlink()
+    assert not daily.verified_release(release, identity)
+
 

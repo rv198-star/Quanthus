@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import hashlib
 import json
@@ -560,14 +561,41 @@ def publish(work: Path, daily: Path, summary: dict, *, cutoff: datetime | None =
         raise ValueError("CURRENT_NOT_OWNED_BY_ASTOCK")
     release = daily / "releases" / work.name
     if release.exists():
-        raise FileExistsError("RELEASE_EXISTS")
+        # A verified copy fallback can be interrupted mid-copy, leaving a
+        # partial release behind. The sealed workdir is the authority: an
+        # incomplete or mismatched copy is diagnostic data, not a release,
+        # so it is rebuilt instead of blocking publication forever. A
+        # complete release can never reach this point because the workdir
+        # that produced it was already removed.
+        partial = release.with_name(release.name + ".partial")
+        shutil.rmtree(partial, ignore_errors=True)
+        release.rename(partial)
+        print(f"RELEASE_PARTIAL_RENAMED: {partial}", file=sys.stderr)
     ready = package / "READY"
     ready.write_text(digest + "\n", encoding="ascii")
     if cutoff is not None and now() >= cutoff:
         ready.unlink()
         raise ValueError("DAILY_CUTOFF_REACHED")
-    # work and releases share the data device. On EXDEV retain work and stop.
-    work.rename(release)
+    # work and releases usually share the data device, but compose mounts them
+    # as separate bind volumes, which makes rename fail with EXDEV inside the
+    # container. Fall back to a verified copy only in that case: every member
+    # must match its sealed checksum before the original work is removed, so
+    # an interrupted copy leaves the complete sealed workdir untouched.
+    try:
+        work.rename(release)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        shutil.copytree(work, release)
+        root = release.resolve()
+        for line in (release / "SHA256SUMS").read_text(encoding="ascii").splitlines():
+            expected, name = line.split(None, 1)
+            member = (release / name.strip()).resolve()
+            if not member.is_relative_to(root) or sha(member) != expected:
+                shutil.rmtree(release)
+                raise ValueError("RELEASE_COPY_MEMBER_MISMATCH") from None
+        shutil.rmtree(work)
+
     if old is None or old["market_date"] <= summary["market_date"]:
         pointer = {
             "schema": "quanthus.astock-daily-current.v1",
@@ -627,7 +655,13 @@ def verified_release(release: Path, identity: dict) -> bool:
     if not release.exists():
         return False
     manifest = release / "package" / "manifest.json"
-    if manifest.with_name("READY").read_text().strip() != sha(manifest):
+    ready = manifest.with_name("READY")
+    # Missing pieces are exactly what an interrupted copy leaves behind;
+    # the sealed workdir rebuilds instead of trusting the fragment. Present
+    # but inconsistent pieces are corruption and fail loudly.
+    if not manifest.is_file() or not ready.is_file():
+        return False
+    if ready.read_text().strip() != sha(manifest):
         raise ValueError("EXISTING_RELEASE_NOT_VERIFIED")
     record = json.loads(manifest.read_bytes())
     if (
@@ -636,7 +670,51 @@ def verified_release(release: Path, identity: dict) -> bool:
         or record["inputs"]["roster_sha256"] != identity["roster_sha256"]
     ):
         raise ValueError("EXISTING_RELEASE_INPUT_CHANGED")
-    return True
+    # READY alone cannot prove completeness: an interrupted copy fallback
+    # copies package/ before the batches, so a partial release can carry a
+    # fully consistent manifest and READY while missing data members. Every
+    # member sealed in SHA256SUMS must verify before this release is reused.
+    checksums = release / "SHA256SUMS"
+    if not checksums.is_file():
+        # No ledger at all means the copy never finished its first phase;
+        # the sealed workdir rebuilds it, so this is not a release.
+        return False
+    lines = checksums.read_text(encoding="ascii").splitlines()
+    entries = {}
+    for line in lines:
+        expected, name = line.split(None, 1)
+        entries[name.strip()] = expected
+    # A truncated ledger cannot vouch for missing members: its path set
+    # must exactly match the sealed set - both batch members from the
+    # manifest and the package ledger files themselves.
+    wanted = {"package/manifest.json", "package/collection-summary.json"}
+    wanted.update(record["members"])
+    if set(entries) != wanted:
+        return False
+    # The ledger is only as trustworthy as its anchor: every entry must
+    # match the digest sealed inside the READY-verified manifest, so a
+    # member damaged together with its ledger line cannot pass.
+    anchored = {
+        "package/manifest.json": sha(manifest),
+        "package/collection-summary.json": record["collection_summary_sha256"],
+    }
+    anchored.update({key: meta["sha256"] for key, meta in record["members"].items()})
+    if entries != anchored:
+        raise ValueError("EXISTING_RELEASE_NOT_VERIFIED")
+    incomplete = False
+    root = release.resolve()
+    for name, expected in entries.items():
+        member = (release / name).resolve()
+        if not member.is_relative_to(root):
+            raise ValueError("EXISTING_RELEASE_NOT_VERIFIED")
+        if not member.is_file():
+            # Absent members are exactly what an interrupted copy leaves
+            # behind; the run rebuilds instead of trusting the fragment.
+            incomplete = True
+            continue
+        if sha(member) != expected:
+            raise ValueError("EXISTING_RELEASE_NOT_VERIFIED")
+    return not incomplete
 
 
 def scheduled_tdx_download(args: argparse.Namespace, market_date: str) -> Path:

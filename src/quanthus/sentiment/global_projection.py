@@ -110,7 +110,9 @@ def _impact_labels(card: dict[str, Any]) -> list[str]:
     for scope in card.get("impact_scope", []):
         if str(scope) in ("UNAVAILABLE", "None", ""):
             continue
-        labels.append(TARGET_LABELS.get(str(scope), INSTRUMENT_LABELS.get(str(scope), str(scope))))
+        label = TARGET_LABELS.get(str(scope), INSTRUMENT_LABELS.get(str(scope), str(scope)))
+        if label not in labels:
+            labels.append(label)
     return labels or ["无明确对象"]
 
 
@@ -268,6 +270,8 @@ def _dedupe_key(title: str, event_id: str) -> str:
     # stripping them lets exact follow-up flashes collapse without case keywords.
     normalized = normalized.replace("据悉", "")
     compact = "".join(re.findall(r"[\w]+", normalized, flags=re.UNICODE))
+    # generic particles carry no event identity; only byte-identical remainders merge
+    compact = compact.replace(chr(30340), '').replace(chr(20102), '')
     return "title:" + compact if compact else "missing:" + event_id
 
 

@@ -458,3 +458,85 @@ def test_fixed_perspective_ranking_keeps_sector_material_over_unmapped_brief():
     industry = next(card for card in result["fixed_global_cards"] if card["perspective"] == "industry_supply_chain")
     assert industry["events"][0]["title"] == TITLES["quantum-event"]
 
+
+def test_grammatical_rewording_of_same_event_merges_but_distinct_events_do_not():
+    first = _card("chip-flash-a", "HEADWIND", "512480")
+    second = _card("chip-flash-b", "HEADWIND", "512480")
+    bill = _card("chip-bill", "HEADWIND", "512480")
+    titles = dict(TITLES)
+    titles["chip-flash-a"] = "\u82af\u7247\u7ba1\u5236\u6536\u7d27 \u53f0\u79ef\u7535\u3001\u4e09\u661f\u8fd1\u671f\u6682\u505c\u4e86\u90e8\u5206\u4e2d\u56fd\u5ba2\u6237\u7684\u5148\u8fdb\u5236\u7a0b\u8f66\u89c4\u82af\u7247\u9879\u76ee"
+    titles["chip-flash-b"] = "\u82af\u7247\u7ba1\u5236\u6536\u7d27\uff0c\u53f0\u79ef\u7535\u3001\u4e09\u661f\u8fd1\u671f\u6682\u505c\u90e8\u5206\u4e2d\u56fd\u5ba2\u6237\u7684\u5148\u8fdb\u5236\u7a0b\u8f66\u89c4\u82af\u7247\u9879\u76ee"
+    titles["chip-bill"] = "\u7f8e\u4f17\u8bae\u9662\u63d0\u51fa\u5305\u542b\u82af\u7247\u51fa\u53e3\u7ba1\u5236\u63aa\u65bd\u7684\u56fd\u9632\u6cd5\u6848\u3002"
+    blocker = _card("fed-event", "TAILWIND", "000300.SH", score="0.9")
+    result = build_global_projection(
+        [],
+        result_date="2026-12-09",
+        titles=titles,
+        promotion_pool=[blocker, first, second, bill],
+        topic_config=TOPIC_CONFIG,
+    )
+    industry = next(card for card in result["fixed_global_cards"] if card["perspective"] == "industry_supply_chain")
+    suspended = [e for e in industry["events"] if "\u6682\u505c" in e["title"]]
+    assert len(suspended) == 1
+    assert suspended[0]["merged_event_count"] == 2
+    assert sorted(suspended[0]["merged_event_ids"]) == ["chip-flash-a", "chip-flash-b"]
+    assert any("\u56fd\u9632\u6cd5\u6848" in e["title"] for e in industry["events"])
+    counts = result["overall_assessment"]["direction_fact_counts"]
+    assert counts["HEADWIND"] == 2
+
+def test_same_topic_different_facts_stay_separate():
+    first = _card("output-a", "HEADWIND", "512480")
+    second = _card("output-b", "TAILWIND", "512480")
+    titles = dict(TITLES)
+    titles["output-a"] = "\u67d0\u516c\u53f8\u5ba3\u5e03\u4e0b\u8c03\u5168\u5e74\u4ea7\u91cf\u76ee\u6807"
+    titles["output-b"] = "\u67d0\u516c\u53f8\u5ba3\u5e03\u4e0b\u8c03\u5168\u5e74\u4ea7\u91cf\u6307\u5f15"
+    blocker = _card("fed-event", "TAILWIND", "000300.SH", score="0.9")
+    result = build_global_projection(
+        [],
+        result_date="2026-12-09",
+        titles=titles,
+        promotion_pool=[blocker, first, second],
+        topic_config=TOPIC_CONFIG,
+    )
+    all_events = [e for card in result["fixed_global_cards"] for e in card["events"]]
+    matched = [e for e in all_events if "\u4ea7\u91cf" in e["title"]]
+    assert len(matched) == 2
+
+def test_particle_only_variation_merges_generically():
+    first = _card("generic-a", "TAILWIND", "512480")
+    second = _card("generic-b", "TAILWIND", "512480")
+    titles = dict(TITLES)
+    titles["generic-a"] = "\u7532\u516c\u53f8\u542f\u52a8\u4e86\u4e59\u9879\u76ee\u7684\u6269\u5efa"
+    titles["generic-b"] = "\u7532\u516c\u53f8\u542f\u52a8\u4e59\u9879\u76ee\u6269\u5efa"
+    blocker = _card("fed-event", "TAILWIND", "000300.SH", score="0.9")
+    result = build_global_projection(
+        [],
+        result_date="2026-12-09",
+        titles=titles,
+        promotion_pool=[blocker, first, second],
+        topic_config=TOPIC_CONFIG,
+    )
+    all_events = [e for card in result["fixed_global_cards"] for e in card["events"]]
+    matched = [e for e in all_events if "\u4e59\u9879\u76ee" in e["title"]]
+    assert len(matched) == 1
+    assert matched[0]["merged_event_count"] == 2
+
+def test_unlisted_sector_and_unknown_target_render_honestly():
+    other = _card("other-sector-event", "TAILWIND", "OTHER_SECTOR")
+    unknown = _card("unknown-target-event", "CONFLICT", "UNAVAILABLE")
+    titles = dict(TITLES)
+    titles["other-sector-event"] = "\u5c71\u4e1c\uff1a\u5b9e\u65bd\u5546\u4e1a\u822a\u5929\u8d22\u653f\u5956\u8865"
+    titles["unknown-target-event"] = "\u67d0\u5730\u4eca\u65e5\u53d1\u5e03\u4e00\u5219\u7efc\u5408\u6d88\u606f"
+    blocker = _card("fed-event", "TAILWIND", "000300.SH", score="0.9")
+    result = build_global_projection(
+        [],
+        result_date="2026-12-09",
+        titles=titles,
+        promotion_pool=[blocker, other, unknown],
+        topic_config=TOPIC_CONFIG,
+    )
+    all_events = [e for card in result["fixed_global_cards"] for e in card["events"]]
+    by_title = {e["title"]: e for e in all_events}
+    assert by_title["\u5c71\u4e1c\uff1a\u5b9e\u65bd\u5546\u4e1a\u822a\u5929\u8d22\u653f\u5956\u8865"]["impact"] == "\u5176\u4ed6\u884c\u4e1a"
+    if "\u67d0\u5730\u4eca\u65e5\u53d1\u5e03\u4e00\u5219\u7efc\u5408\u6d88\u606f" in by_title:
+        assert by_title["\u67d0\u5730\u4eca\u65e5\u53d1\u5e03\u4e00\u5219\u7efc\u5408\u6d88\u606f"]["impact"] == "\u65e0\u660e\u786e\u5bf9\u8c61"

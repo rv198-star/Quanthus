@@ -361,3 +361,29 @@ def test_rejects_owner_digest_mismatch(tmp_path):
     with pytest.raises(ValueError, match="OWNER_RETURN_DIGEST_MISMATCH"):
         operator_mail.build(sealed, tmp_path / "mail", control=control)
 
+
+def test_project_card_uses_sealed_target_when_instrument_missing():
+    row = {
+        "matter": "m1",
+        "business_direction": "TAILWIND",
+        "instrument": None,
+        "target": "GOLD",
+    }
+    projected = operator_mail._project_card("v2.6.14", row)
+    assert projected["impact_scope"] == ["GOLD"]
+
+    semi = {"matter": "m2", "business_direction": "HEADWIND", "instrument": "512480", "target": "SEMICONDUCTOR"}
+    projected_semi = operator_mail._project_card("v2.6.14", semi)
+    assert projected_semi["impact_scope"] == ["SEMICONDUCTOR", "512480"]
+
+    bare = {"matter": "m3", "business_direction": "CONFLICT"}
+    assert operator_mail._project_card("v2.6.14", bare)["impact_scope"] == ["UNAVAILABLE"]
+
+def test_merge_cards_unions_version_targets():
+    brief = {
+        "v2.6.13": [],
+        "v2.6.14": [{"matter": "m1", "business_direction": "TAILWIND", "instrument": None, "target": "TELECOM_COMPUTE", "state": "JUDGED", "ordinal": 2}],
+        "v2.6.15": [{"matter": "m1", "business_direction": "TAILWIND", "instrument": None, "target": "OTHER_SECTOR", "state": "JUDGED", "ordinal": 2}],
+    }
+    merged = operator_mail._merge_cards(brief, None)
+    assert merged[0]["impact_scope"] == ["OTHER_SECTOR", "TELECOM_COMPUTE"]

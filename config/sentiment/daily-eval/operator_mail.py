@@ -91,10 +91,11 @@ def _data_missing(card: dict[str, Any]) -> list[str]:
 
 def _project_card(version: str, card: dict[str, Any]) -> dict[str, Any]:
     direction = _value(card, ("business_direction", "direction"), "UNAVAILABLE")
+    impact = [str(value) for value in (card.get("target"), card.get("instrument")) if value not in (None, "")]
     return {
         "version": version,
         "event": _value(card, ("matter", "id", "item_key"), "UNNAMED"),
-        "impact_scope": _value(card, ("instrument", "target", "primary_target"), "UNAVAILABLE"),
+        "impact_scope": impact or ["UNAVAILABLE"],
         "content_sha256": _value(card, ("content_sha256",), ""),
         "direction": direction,
         "confidence": _model_confidence(card),
@@ -125,7 +126,13 @@ def _merge_cards(brief: dict[str, list[dict[str, Any]]], limit: int | None = MAX
         merged.append(
             {
                 "event": event,
-                "impact_scope": sorted({str(row["impact_scope"]) for row in rows}),
+                "impact_scope": sorted(
+                    {
+                        str(scope)
+                        for row in rows
+                        for scope in (row["impact_scope"] if isinstance(row["impact_scope"], list) else [row["impact_scope"]])
+                    }
+                ),
                 "content_sha256": sorted({str(row["content_sha256"]) for row in rows if row.get("content_sha256")}),
                 "ordinal": ordinals,
                 "direction": {row["version"]: row["direction"] for row in rows},

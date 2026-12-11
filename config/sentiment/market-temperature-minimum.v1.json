@@ -1,0 +1,42 @@
+{
+  "schema": "quanthus.sentiment.market-temperature-minimum.v1",
+  "contract_version": "2026-12-11.d44.v1",
+  "purpose": "P11 market-temperature minimum facts: TDX single source consumed only through the pinned Astock service parser. No provider expansion, no collection repair, no fallback to Daily or any other product, no news-derived market facts. Versioned identities of the five broad indexes are frozen in this contract; changing any identity requires a new contract version.",
+  "market_scope": "sse-szse-a-share",
+  "tdx_receipt_root": "/srv/quanthus/receipts/p11-tdx",
+  "source_priority": [
+    "tdx-daily-package"
+  ],
+  "broad_indexes": [
+    {"id": "sse_composite", "name": "上证指数", "market": "sh", "code": "000001"},
+    {"id": "szse_component", "name": "深证成指", "market": "sz", "code": "399001"},
+    {"id": "csi_300", "name": "沪深300", "market": "sh", "code": "000300"},
+    {"id": "chinext", "name": "创业板指", "market": "sz", "code": "399006"},
+    {"id": "star_50", "name": "科创50", "market": "sh", "code": "000688"}
+  ],
+  "stock_code_prefixes": {
+    "sh": ["600", "601", "603", "605", "688"],
+    "sz": ["000", "001", "002", "003", "300", "301", "302"]
+  },
+  "excluded_markets": ["bj"],
+  "units": {
+    "price": "native unadjusted index points or CNY/share as supplied",
+    "price_change": "ratio",
+    "volume": "shares",
+    "amount": "CNY"
+  },
+  "required_index_count": 5,
+  "completeness": {
+    "tdx_min_stock_rows": 5000
+  },
+  "knowledge_rule": "The consumer binds the formal session calendar's previous_session and the effective knowledge cutoff, which is the earliest of the formal decision_cutoff (09:25 Beijing on the result date), the sealed receipt's planned cutoff and its actual sealed_at instant. knowledge_cutoff is the actual complete-package acquisition time recorded by the Astock adapter receipt; source market date remains separate, late seals never widen knowledge, a missing or invalid decision_cutoff never relaxes the gate, and result_date arithmetic is forbidden.",
+  "unavailable_behavior": "If the TDX package for the same complete trading day is missing, late, malformed, below coverage, carries wrong index identities, or lacks required index facts, consumers display 资料不足 for the market-temperature card alone. P11 does not collect outside the approved acquisition path, repair collection, mix packages, fall back to Daily, or use news as a substitute.",
+  "forbidden_paths": [
+    "daily-ready-1d",
+    "daily-tdx-composition",
+    "astock-single-security-quote",
+    "minute-or-5m-input",
+    "news-derived-market-facts",
+    "self-written-tdx-binary-parser"
+  ]
+}

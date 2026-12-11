@@ -534,12 +534,18 @@ def produce_sealed_market_member(
     Astock-parsed package exists; any missing, wrong-day, late, corrupt or
     below-coverage input returns None so the sealer simply omits the member.
     Nothing is collected, parsed, repaired or backfilled here; the receipt
-    directory is read-only input.
+    directory is read-only input. The explicit P11_TDX_RECEIPT_ROOT
+    environment override exists for isolated verification runs only; an
+    unconfigured production path simply omits the member.
     """
 
     if contract_path is None or not contract_path.is_file():
         return None
     root = receipt_root
+    if root is None:
+        override = os.environ.get("P11_TDX_RECEIPT_ROOT", "").strip()
+        if override:
+            root = Path(override)
     if root is None:
         try:
             root_text = load_contract(contract_path).get("tdx_receipt_root")

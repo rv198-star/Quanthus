@@ -242,6 +242,273 @@ def test_dynamic_lead_comes_from_high_ordinal_promotion_pool(tmp_path):
         assert forbidden not in lead["explanation_sentence"]
 
 
+def _market_facts_payload(market_date="2026-11-27", cutoff="2026-11-27T14:24:03+00:00"):
+    return {
+        "schema": "quanthus.sentiment.market-temperature-facts.v1",
+        "market_date": market_date,
+        "knowledge_cutoff": cutoff,
+        "source_used": "tdx-daily-package",
+        "stock_universe": {"rows": 5225, "priced_rows": 5222},
+        "breadth": {"advancing": 1534, "declining": 3554, "unchanged": 134},
+        "turnover": {"amount_cny": "1573883654225.70", "volume_shares": 103469335896},
+        "broad_indexes": [
+            {"id": "sse_composite", "name": "上证指数", "security_id": "sh.000001", "close": "3600.6209", "change_ratio": "-0.004993"},
+            {"id": "szse_component", "name": "深证成指", "security_id": "sz.399001", "close": "10599.238", "change_ratio": "-0.009515"},
+            {"id": "csi_300", "name": "沪深300", "security_id": "sh.000300", "close": "3994.1096", "change_ratio": "-0.002916"},
+            {"id": "chinext", "name": "创业板指", "security_id": "sz.399006", "close": "2301.0727", "change_ratio": "-0.022521"},
+            {"id": "star_50", "name": "科创50", "security_id": "sh.000688", "close": "1328.3672", "change_ratio": "-0.024037"},
+        ],
+    }
+
+
+def _bind_market(sealed, payload=None, *, previous="2026-11-27", cutoff="2026-12-01T09:30:00+08:00",
+                 seal="2026-12-01T09:29:58+08:00", digest_mode="valid", write_file=True, declare_member=None):
+    receipt = json.loads((sealed / "SEALED.json").read_bytes())
+    receipt["previous_session"] = previous
+    receipt["cutoff"] = cutoff
+    receipt["decision_cutoff"] = "2026-12-01T09:25:00+08:00"
+    receipt["sealed_at"] = seal
+    session_bytes = _write(sealed / "SESSION.json", {"previous_session": previous, "result_date": receipt["result_date"]})
+    receipt["members"]["SESSION.json"] = hashlib.sha256(session_bytes).hexdigest()
+    if declare_member and payload is None and write_file:
+        receipt["members"]["MARKET-FACTS.json"] = "b" * 64
+    if payload is not None and write_file:
+        member_bytes = _write(sealed / "MARKET-FACTS.json", payload)
+        receipt["members"]["MARKET-FACTS.json"] = (
+            hashlib.sha256(member_bytes).hexdigest() if digest_mode == "valid" else "0" * 64
+        )
+    elif write_file is False:
+        receipt["members"]["MARKET-FACTS.json"] = "a" * 64
+    receipt_bytes = _write(sealed / "SEALED.json", receipt)
+    publication = {
+        "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+        "published_at": "2026-12-01T09:29:59+08:00",
+        "status": "ON_TIME",
+    }
+    _write(sealed / "PUBLICATION.json", publication)
+    return sealed
+
+
+def _build(sealed, tmp_path, name="out"):
+    return operator_mail.build(sealed, tmp_path / name)
+
+
+def _news_face(package):
+    projection = package["global_projection"]
+    return {
+        "dynamic": projection["dynamic_lead_card"],
+        "hard_risk": projection["hard_risk_alerts"],
+        "news_cards": [
+            card for card in projection["fixed_global_cards"]
+            if card["perspective"] != "market_temperature"
+        ],
+        "cards": package["cards"],
+    }
+
+
+def test_formal_entry_binds_ready_market_facts_with_real_news_cards(tmp_path):
+    sealed = _bind_market(_fixture(tmp_path), _market_facts_payload())
+    package = _build(sealed, tmp_path)
+    projection = package["global_projection"]
+    card = next(c for c in projection["fixed_global_cards"] if c["perspective"] == "market_temperature")
+    assert card["status"] == "READY"
+    assert "上涨 1534 家" in card["fact_summary"]
+    assert "科创50收1328.3672点，涨跌 -2.40%" in card["fact_summary"]
+    assert "2026-11-27 22:24 北京时间" in card["fact_summary"]
+    assert card["market_facts"]["available"] is True
+    binding = package["market_facts_binding"]
+    assert binding["status"] == "READY"
+    assert binding["member_sha256"] == binding["actual_sha256"]
+    assert binding["sealed_member_digest"] == binding["member_sha256"]
+    assert "市场背景" in projection["overall_assessment"]["text"]
+    assert "上涨 1534 家" in projection["overall_assessment"]["text"]
+    assert package["cards"]
+    assert projection["dynamic_lead_card"] is not None
+    markdown = (tmp_path / "out" / "EMAIL-DRAFT.md").read_text()
+    assert "上涨 1534 家" in markdown
+    assert "2026-11-27 22:24 北京时间" in markdown
+
+
+def test_formal_entry_wrong_day_package_degrades_temperature_news_preserved(tmp_path):
+    base_root = tmp_path / "base-root"
+    base_root.mkdir()
+    base = _fixture(base_root)
+    sealed = _fixture(tmp_path)
+    stale_payload = _market_facts_payload(market_date="2026-11-26", cutoff="2026-11-26T14:24:03+00:00")
+    _bind_market(sealed, stale_payload)
+    package = _build(sealed, tmp_path)
+    baseline = _build(base, base_root, name="baseline-out")
+    projection = package["global_projection"]
+    card = next(c for c in projection["fixed_global_cards"] if c["perspective"] == "market_temperature")
+    assert card["status"] == "UNAVAILABLE"
+    assert "资料不足" in card["fact_summary"]
+    assert "MARKET_FACTS" not in card["fact_summary"]
+    assert package["market_facts_binding"]["reason"] == "MARKET_FACTS_MARKET_DATE_MISMATCH"
+    assert _news_face(package) == _news_face(baseline)
+
+
+def test_formal_entry_late_seal_does_not_widen_pit(tmp_path):
+    sealed = _fixture(tmp_path)
+    payload = _market_facts_payload(cutoff="2026-12-01T01:45:00+00:00")
+    _bind_market(sealed, payload, cutoff="2026-12-01T09:30:00+08:00", seal="2026-12-01T10:05:00+08:00")
+    package = _build(sealed, tmp_path)
+    binding = package["market_facts_binding"]
+    assert binding["status"] == "UNAVAILABLE"
+    assert binding["reason"] == "MARKET_FACTS_KNOWLEDGE_AFTER_SEAL"
+    assert binding["effective_cutoff"] == "2026-12-01T09:25:00+08:00"
+
+
+def test_formal_entry_digest_mismatch_missing_member_and_bad_json_degrade(tmp_path):
+    for name, mutate in (
+        ("digest-mismatch", {"digest_mode": "mismatch"}),
+        ("member-missing", {"payload": None}),
+        ("file-missing", {"write_file": False}),
+    ):
+        root = tmp_path / name
+        root.mkdir()
+        sealed = _fixture(root)
+        payload = None if name == "member-missing" else _market_facts_payload()
+        _bind_market(sealed, payload, digest_mode=mutate.get("digest_mode", "valid"), write_file=mutate.get("write_file", True), declare_member=(name == "member-missing"))
+        package = _build(sealed, root)
+        binding = package["market_facts_binding"]
+        assert binding["status"] == "UNAVAILABLE"
+        assert binding["reason"], name
+        card = next(c for c in package["global_projection"]["fixed_global_cards"] if c["perspective"] == "market_temperature")
+        assert card["status"] == "UNAVAILABLE"
+    # corrupt json member with matching digest
+    root = tmp_path / "bad-json"
+    root.mkdir()
+    sealed = _fixture(root)
+    _bind_market(sealed, _market_facts_payload())
+    broken = b"{not-json"
+    (sealed / "MARKET-FACTS.json").write_bytes(broken)
+    receipt = json.loads((sealed / "SEALED.json").read_bytes())
+    receipt["members"]["MARKET-FACTS.json"] = hashlib.sha256(broken).hexdigest()
+    receipt_bytes = _write(sealed / "SEALED.json", receipt)
+    publication = {"receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(), "published_at": "2026-12-01T09:29:59+08:00", "status": "ON_TIME"}
+    _write(sealed / "PUBLICATION.json", publication)
+    package = _build(sealed, root)
+    binding = package["market_facts_binding"]
+    assert binding["status"] == "UNAVAILABLE"
+    assert binding["reason"]
+
+
+def test_formal_entry_type_corrupt_member_degrades_news_preserved(tmp_path):
+    """SHA-valid members with type/value corruption degrade the market card
+    inside the same formal build and never interrupt the news draft."""
+    mutations = {
+        "bool-close": lambda s: s["broad_indexes"][0].update({"close": True}),
+        "bad-amount": lambda s: s["turnover"].update({"amount_cny": "bad"}),
+        "breadth-sum": lambda s: s["breadth"].update({"advancing": 999999}),
+        "breadth-array": lambda s: s.update({"breadth": [1, 2, 3]}),
+    }
+    for name, mutate in mutations.items():
+        root = tmp_path / name
+        root.mkdir()
+        base_root = tmp_path / (name + "-base")
+        base_root.mkdir()
+        baseline = _build(_fixture(base_root), base_root, name="baseline")
+        sealed = _fixture(root)
+        payload = _market_facts_payload()
+        mutate(payload)
+        _bind_market(sealed, payload)
+        package = _build(sealed, root)
+        binding = package["market_facts_binding"]
+        assert binding["status"] == "UNAVAILABLE", name
+        assert binding["reason"], name
+        card = next(c for c in package["global_projection"]["fixed_global_cards"] if c["perspective"] == "market_temperature")
+        assert card["status"] == "UNAVAILABLE", name
+        assert (root / "out" / "EMAIL-DRAFT.md").is_file(), name
+        assert _news_face(package) == _news_face(baseline), name
+
+
+def test_formal_entry_unbound_session_degrades_temperature_news_preserved(tmp_path):
+    sealed = _fixture(tmp_path)
+    package = _build(sealed, tmp_path)
+    card = next(c for c in package["global_projection"]["fixed_global_cards"] if c["perspective"] == "market_temperature")
+    assert card["status"] == "UNAVAILABLE"
+    assert package["cards"]
+    assert package["global_projection"]["dynamic_lead_card"] is not None
+
+
+def test_formal_entry_no_member_is_byte_stable_without_binding(tmp_path):
+    """Without a MARKET-FACTS member the package stays exactly in the R5 shape:
+    no binding field, no market metadata, and the plain reader wording."""
+
+    sealed = _fixture(tmp_path)
+    package = _build(sealed, tmp_path)
+    assert "market_facts_binding" not in package
+    projection = package["global_projection"]
+    assert "market_background" not in projection["overall_assessment"]
+    card = next(c for c in projection["fixed_global_cards"] if c["perspective"] == "market_temperature")
+    assert "market_facts" not in card
+    assert card["fact_summary"].startswith("资料不足：当日没有合格的沪深主要宽基")
+
+
+def test_formal_entry_post_decision_arrival_rejected_despite_valid_member(tmp_path):
+    """A digest-valid member whose knowledge cutoff is 09:26 Beijing is
+    rejected at the consumer: the decision gate does not relax just because a
+    member exists. Only the market card degrades; the news draft is intact."""
+
+    base_root = tmp_path / "post-decision-base"
+    base_root.mkdir()
+    baseline = _build(_fixture(base_root), base_root, name="baseline")
+    sealed = _fixture(tmp_path)
+    payload = _market_facts_payload(cutoff="2026-12-01T01:26:00+00:00")
+    _bind_market(sealed, payload)
+    package = _build(sealed, tmp_path)
+    binding = package["market_facts_binding"]
+    assert binding["status"] == "UNAVAILABLE"
+    assert binding["reason"] == "MARKET_FACTS_KNOWLEDGE_AFTER_SEAL"
+    assert binding["effective_cutoff"] == "2026-12-01T09:25:00+08:00"
+    card = next(c for c in package["global_projection"]["fixed_global_cards"] if c["perspective"] == "market_temperature")
+    assert card["status"] == "UNAVAILABLE"
+    assert (tmp_path / "out" / "EMAIL-DRAFT.md").is_file()
+    assert _news_face(package) == _news_face(baseline)
+    assert "行情快照降级原因" not in card["fact_summary"]
+    assert "MARKET_FACTS" not in card["fact_summary"]
+    draft = (tmp_path / "out" / "EMAIL-DRAFT.md").read_text()
+    assert "MARKET_FACTS" not in draft
+
+
+def test_formal_entry_member_without_bound_session_degrades_news_preserved(tmp_path):
+    """A present member never trusts an unbound or mismatched SESSION digest."""
+
+    base_root = tmp_path / "base-root"
+    base_root.mkdir()
+    baseline = _build(_fixture(base_root), base_root, name="baseline-out")
+    sealed = _fixture(tmp_path)
+    payload = _market_facts_payload()
+    member_bytes = _write(sealed / "MARKET-FACTS.json", payload)
+    session_bytes = _write(sealed / "SESSION.json", {"previous_session": "2026-11-27", "result_date": "2026-12-01"})
+    receipt = json.loads((sealed / "SEALED.json").read_bytes())
+    receipt["previous_session"] = "2026-11-27"
+    receipt["cutoff"] = "2026-12-01T09:30:00+08:00"
+    receipt["sealed_at"] = "2026-12-01T09:29:58+08:00"
+    receipt["members"]["MARKET-FACTS.json"] = hashlib.sha256(member_bytes).hexdigest()
+    receipt_bytes = _write(sealed / "SEALED.json", receipt)
+    publication = {
+        "receipt_sha256": hashlib.sha256(receipt_bytes).hexdigest(),
+        "published_at": "2026-12-01T09:29:59+08:00",
+        "status": "ON_TIME",
+    }
+    _write(sealed / "PUBLICATION.json", publication)
+    package = _build(sealed, tmp_path)
+    binding = package["market_facts_binding"]
+    assert binding["status"] == "UNAVAILABLE"
+    assert binding["reason"] == "PREVIOUS_SESSION_MISSING"
+    assert _news_face(package) == _news_face(baseline)
+
+    # A mismatched SESSION digest is just as untrusted.
+    receipt["members"]["SESSION.json"] = "f" * 64
+    assert hashlib.sha256(session_bytes).hexdigest() != "f" * 64
+    receipt_bytes = _write(sealed / "SEALED.json", receipt)
+    publication["receipt_sha256"] = hashlib.sha256(receipt_bytes).hexdigest()
+    _write(sealed / "PUBLICATION.json", publication)
+    package = _build(sealed, tmp_path, name="out2")
+    assert package["market_facts_binding"]["reason"] == "PREVIOUS_SESSION_MISSING"
+
+
 def test_route_promotion_repair_is_bound_to_sealed_forecasts(tmp_path):
     sealed = _fixture(tmp_path)
     package = operator_mail.build(sealed, tmp_path / "mail")

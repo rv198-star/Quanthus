@@ -139,3 +139,25 @@ CN02 新隔离克隆：`/srv/quanthus/work/p11-mvp-market-tdx-d44-audit-20261211
 | 审计根 `v5-d29-only/positive-20261209-d29-only/out/EMAIL-DRAFT.md` | `6fe6a7f226f6777b8bc88c729a405004729d6935bcb1d879189b3d9f0cdbd2ef` |
 
 独立审计根：`/srv/quanthus/work/p11-mvp-market-tdx-d44-audit-20261211.YKy5Ge/`。
+
+## 路径更正轻量复核回执（2026-12-11 16:26 +08:00）
+
+PM 要求暂停把原 PASS 包作为最终证据，等待执行席修正两份最终 `DRYRUN-MANIFEST.json` 的 `candidate.repo`。本席只复核路径元数据及既有输出是否保持，不改实现、生产或证据。
+
+复核结论：**通过，PASS 证据包恢复可作为最终证据**。两份修正后的 manifest SHA256 与执行席声明完全一致：
+
+| case | manifest SHA256 | candidate.repo | card_status |
+|---|---|---|---|
+| `final-positive-replay-20261209` | `e37cfcdb7231ca033666e153f8093d1d2f269c6f74cd6977f16b319a8f31edf2` | `/srv/quanthus/work/p11-mvp-market-tdx-d44-20261211/fixed-tree/repo` | `READY` |
+| `final-negative-original-window-20261211` | `6ffd0a14ff3a2e80df920bb681bc9905699f16a0ab40564ad6876f6a079b7d4f` | `/srv/quanthus/work/p11-mvp-market-tdx-d44-20261211/fixed-tree/repo` | `UNAVAILABLE` |
+
+逐项核对：
+
+- `/srv/quanthus/work/p11-mvp-market-tdx-d44-20261211/fixed-tree/repo` 存在；HEAD 仍为 `ea27410585dfe680c24197a832bc804767b4fa15`，tree 仍为 `560b317cf8de51d398638263ce76932fc3213a23`。
+- 正例重算文件 SHA：SEALED `7ba842cc…`、PUBLICATION `17062527…`、MARKET-FACTS `de1d96ea…`、EMAIL-PACKAGE `2704ef96…`、EMAIL-DRAFT `93f92484…`，与本报告原表一致。
+- 负例重算文件 SHA：SEALED `25e68cf7…`、PUBLICATION `dddeb599…`、EMAIL-PACKAGE `7bce28af…`、EMAIL-DRAFT `7280e00e…`，与本报告原表一致；MARKET-FACTS 仍不存在。
+- 正例 `EMAIL-PACKAGE.market_data_input.status=READY`，结论为 `READY: digest-bound TDX market facts consumed from the sealed member`，`sealed_member=MARKET-FACTS.json`，`member_sha256=de1d96ea…`。
+- 负例 manifest 的 `build_output.card_status=UNAVAILABLE`；负例包继续使用原静态 UNAVAILABLE 结论。
+- 两例 `no_send_evidence.sender_invoked=false`、`transport_receipt_exists=false`；两个 case 目录内 `TRANSPORT-RECEIPT.json` 计数均为 0。
+
+本轮复核未改代码、未改生产、未重新执行 seal/build，也没有遇到 429 限流。除上述 candidate.repo 元数据修正外，原 PASS 报告的证据、测试和结论不需要改变。

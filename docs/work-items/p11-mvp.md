@@ -14,6 +14,7 @@
 - no-send 证据：两侧均无 TRANSPORT-RECEIPT.json、发送器未调用；EMAIL-PACKAGE 的 send_enabled/transport 是包格式 schema 常量，描述下游 notifier 行为而非本次发送。包级 market_data_input 在成员存在时写实时 READY 绑定，旧静态探测降为 history_probe。
 - 生产未变：crontab SHA `dee2023d…`、12-11 生产 SEALED `efe97888…`、CODE-REVISION `5deb9bf6` 均未变；无 cron/timer/端口/CURRENT/P10/Astock/跨节点改动；未申请上线。
 - 验证：sentiment 全套 314/314、compileall 退出 0、maintenance observing；全仓 147 项收集错误为两侧一致的既有环境缺装，make check 因隔离副本无 origin/main 两侧同因未执行。
+- 路径更正回执（窄复核 PASS，2026-12-11）：两份最终 DRYRUN-MANIFEST 的 candidate.repo 核验为实际存在路径 `/srv/quanthus/work/p11-mvp-market-tdx-d44-20261211/fixed-tree/repo`（含 -mvp- 段）；重写确认后正例 manifest SHA256 `e37cfcdb7231ca033666e153f8093d1d2f269c6f74cd6977f16b319a8f31edf2`、负例 `6ffd0a14ff3a2e80df920bb681bc9905699f16a0ab40564ad6876f6a079b7d4f`；独立窄复核 PASS。正负例状态（READY/UNAVAILABLE）、全部输出 SHA、sender_invoked=false 与生产 D29 未变均保持不变。
 - 待 Owner 批准事项：生产接入（版本化合同 receipt 根落位）、每日封存前 TDX 按时可用性的采集时点与负责方、真实传输送达；候选固定与审计 PASS 均不构成生产切换授权。
 
 

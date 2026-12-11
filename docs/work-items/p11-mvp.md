@@ -2,6 +2,21 @@
 
 状态：`ACTIVE_2026-12-06`。MVP 结论期限：2026-12-18（北京时间）。治理依据：[P11 治理约定](../design/p11-governance-charter.md)，当前执行决议第 7 至 12 条。
 
+
+## D44 行情 TDX 隔离验证状态回执（2026-12-11 补记）
+
+本段仅记录候选 `codex/p11-market-tdx-d44-dryrun` 上的 D44 行情 Dryrun 事实状态，生产不受其影响；文档本体其余 R2 时期段落以 PM 会话现行治理为准。
+
+- 固定候选：`ea27410585dfe680c24197a832bc804767b4fa15` / tree `560b317cf8de51d398638263ce76932fc3213a23`，基底现役 D29 `5deb9bf6` / tree `6e19a8d1`；独立审计 **PASS**，审计固定对象 `32f34361`。版本化合同 `config/sentiment/market-temperature-minimum.v1.json` SHA `8ff350177dcc781f4ae6e086e927f4a197b1ffa0e306428cd7097c4fd000fc16` 已入库，冻结五只宽基身份、09:25 decision_cutoff 知识规则；生产未配置 receipt 根时行为 inert（市场卡继续资料不足）。
+- 证据根：CN02 `/srv/quanthus/work/p11-mvp-market-tdx-d44-20261211/`，最终两份 `dryrun/{final-positive-replay-20261209,final-negative-original-window-20261211}/DRYRUN-MANIFEST.json` 绑定 commit/tree/合同 SHA/输入 SEALED/TDX 回执/输出全套 SHA；可复跑入口 `scripts/p11_market_tdx_dryrun.py`。
+- 正例（及时历史重放）：12-08 实包 × 12-09 生产输入副本，正式 seal 自动写绑定成员 SHA `de1d96eaba51fd1ac913d29eb28664137b937fc9edc22f4db7fd075fb82801ff`，SEALED `7ba842cc…`、PUBLICATION `17062527…`、DRAFT `93f92484…`、PACKAGE `2704ef96…`；build READY，涨 4,882/跌 306/平 35、成交约 15,571 亿元、五宽基齐全。历史 replay LATE 口径：重放执行时刻晚于历史封存时钟，但原窗资格由 TDX 包实际到件时刻 2026-12-09 02:59 北京时间建立、早于正式 09:25 decision_cutoff；这不等于当日生产实际收到该卡，重放样张不构成生产送达证据。
+- 负例（原窗真实迟到）：12-10 实包（实际到件 2026-12-11 13:06 北京时间，晚于 09:25）× 12-11 生产输入副本，正式 seal 正常完成且无 MARKET-FACTS 成员，市场卡 UNAVAILABLE；草稿与生产 D29 正文规范化后逐字节一致（规范化 SHA 两侧均 `c1f244ba…`）。
+- no-send 证据：两侧均无 TRANSPORT-RECEIPT.json、发送器未调用；EMAIL-PACKAGE 的 send_enabled/transport 是包格式 schema 常量，描述下游 notifier 行为而非本次发送。包级 market_data_input 在成员存在时写实时 READY 绑定，旧静态探测降为 history_probe。
+- 生产未变：crontab SHA `dee2023d…`、12-11 生产 SEALED `efe97888…`、CODE-REVISION `5deb9bf6` 均未变；无 cron/timer/端口/CURRENT/P10/Astock/跨节点改动；未申请上线。
+- 验证：sentiment 全套 314/314、compileall 退出 0、maintenance observing；全仓 147 项收集错误为两侧一致的既有环境缺装，make check 因隔离副本无 origin/main 两侧同因未执行。
+- 待 Owner 批准事项：生产接入（版本化合同 receipt 根落位）、每日封存前 TDX 按时可用性的采集时点与负责方、真实传输送达；候选固定与审计 PASS 均不构成生产切换授权。
+
+
 ## Current recovery checkpoint
 
 - 2026-12-07 换席：现 PM `01a24e77-ac70-72d0-8a1c-d855b9811f3d`，从 `origin/codex/p11-mvp@3a350474` 接续；第 7 至 12 条已落档 `16abe19f`。原 PM 和 W2 已停用；原 worktree 保留至 MVP 结论。原 PM 未提交的 R3.3 解释层修法已被决议取代。

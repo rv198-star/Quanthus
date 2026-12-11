@@ -471,6 +471,32 @@ def build(
             "conclusion": raw_evidence.get("conclusion"),
             "candidates": raw_evidence.get("candidates"),
         }
+    if market_bound is not None:
+        # The live binding is the package-level current conclusion. A static
+        # capability probe is demoted to history so a stale UNAVAILABLE probe
+        # never contradicts a digest-bound READY market snapshot.
+        live_evidence = {
+            "status": market_bound.status,
+            "reason": market_bound.reason,
+            "market_date": market_bound.market_date,
+            "effective_cutoff": market_bound.effective_cutoff,
+            "member_sha256": market_bound.member_sha256,
+            "sealed_member": "MARKET-FACTS.json",
+        }
+        if market_bound.status == "READY" and isinstance(market_bound.facts, dict):
+            provenance = market_bound.facts.get("provenance") or {}
+            live_evidence["source"] = market_bound.facts.get("source_used")
+            live_evidence["knowledge_cutoff"] = market_bound.facts.get("knowledge_cutoff")
+            live_evidence["raw_sha256"] = provenance.get("raw_sha256")
+            live_evidence["endpoint"] = provenance.get("endpoint")
+            live_evidence["conclusion"] = "READY: digest-bound TDX market facts consumed from the sealed member"
+        else:
+            live_evidence["conclusion"] = (
+                f"UNAVAILABLE: market facts degrade with reason {market_bound.reason}"
+            )
+        if package_evidence is not None:
+            live_evidence["history_probe"] = package_evidence
+        package_evidence = live_evidence
     counts = receipt.get("counts", {})
     status_label = PUBLICATION_LABELS.get(publication["status"], publication["status"])
     summary = (

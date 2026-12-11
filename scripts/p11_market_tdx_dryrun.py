@@ -202,8 +202,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     manifest_path = case_root / "DRYRUN-MANIFEST.json"
     manifest_path.write_bytes(
-        (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "
-").encode()
+        (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
     )
     print(json.dumps({
         "status": "OK",
